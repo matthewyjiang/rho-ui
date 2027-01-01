@@ -197,8 +197,8 @@ pub use rho_protocol::methods::{BotLook, BotPicture, LookColor, LookDepth, LookI
 pub use rho_protocol::methods::{
     CaptureBudget, RewindAction, RewindConversation, RewindFile, RewoundConversation, RewoundFile,
     RewoundFileResult, SessionRewindPreviewResponse, SessionRewindResponse, SessionTreeRow,
-    TreeNodeId, TreePrompt, TreeRowContent, TreeTurn, TreeTurnEnd, TurnCheckpoint, UntrackedEffect,
-    UntrackedEffectKind,
+    TreeNodeId, TreePrompt, TreePromptSource, TreeRowContent, TreeTurn, TreeTurnEnd,
+    TurnCheckpoint, UntrackedEffect, UntrackedEffectKind,
 };
 /// A session's reports, which [`Daemon::session_report`] reads, as
 /// rho-protocol has them.

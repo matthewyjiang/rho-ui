@@ -1,36 +1,29 @@
-//! The History surface: the session's conversation tree as an outline
-//! ([`SessionTree::outline`]), the current path down the left and each
-//! branch it left after the row it split from, one further in. A row says
-//! what its turn changed, the file changes its checkpoints hold and the
-//! tools a rewind can't undo, and when.
-//!
-//! Clicking a row opens it, and one on the current path also scrolls the
-//! transcript to its prompt. An open row offers the moves of its prompt's
-//! message in the transcript ([`crate::transcript::moves`]): Continue from
-//! here, Edit and resend if the person wrote it, and Rewind; a row off the current path offers to
-//! switch to its branch, from the end of the branch's newest turn. The
-//! session's view reads the tree and carries out the moves; this surface
-//! keeps a copy of what the view shows of it
-//! ([`SessionView::history_shown`]), taken each time the view changes, and
-//! draws from it the rows on screen.
+//! Conversation history, newest first. Only a visible History panel asks
+//! for prompt text beyond the summaries used by the transcript's moves.
 
+mod outline;
+
+use chrono::Local;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{Input, InputEvent, InputState},
     list::ListItem,
     scroll::ScrollableElement as _,
     spinner::Spinner,
-    tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, list, rems, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement as _, Pixels, Render,
-    SharedString, Styled, Subscription, WeakEntity, Window,
+    div, list, rems, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListState,
+    ParentElement as _, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity,
+    Window,
 };
+use outline::{Group, Line};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use rho_ui_core::{
@@ -38,25 +31,32 @@ use rho_ui_core::{
 };
 
 use super::{message, message_with_action};
-use crate::design::{space, Pill as _, TOOL};
+use crate::design::{space, TOOL};
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::sidebar::SidebarView;
-use crate::time::{now_unix, relative_age};
+
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 use crate::updates::UpdateRho;
 use crate::words::counted;
 
-/// How far in each branch of the outline goes, about as far as the dot is
-/// wide and its gap.
-const INDENT_REMS: f32 = 0.875;
-/// How many branches in the outline goes at most: at the panel's narrowest
-/// (`MIN_WIDTH_REMS`, 16), a row's title and its age have 13.4 rems past
-/// the padding (1.5), the dot and its gap (1.1); 4 branches take 3.5 of
-/// them and leave 9.9. Deeper branches line up with the fourth.
+/// One text line per level. Leave the rest of the 16 rem minimum panel
+/// width for the message and its time, including deeply nested branches.
+const INDENT_REMS: f32 = 1.;
 const MAX_INDENT: u16 = 4;
-/// The dot's column, which an open row's moves start after.
-const DOT_REMS: f32 = 0.625;
+
+enum Text {
+    Summary,
+    Reading { _task: Task<()> },
+    Full(SessionTree),
+    Failed,
+}
+
+struct Search {
+    input: Entity<InputState>,
+    count: usize,
+    _events: Subscription,
+}
 
 pub(super) struct HistorySurface {
     /// The session's view, which keeps the tree and makes the moves.
@@ -70,11 +70,12 @@ pub(super) struct HistorySurface {
     sidebar: Entity<SidebarView>,
     /// Draws the rows' ages again as the sidebar does its own.
     _ages: Subscription,
-    /// The outline of the tree [`Self::history`] read, as the list draws
-    /// it: built once for each tree, not for each frame.
-    lines: Rc<[Line]>,
-    /// What the outline holds, "4 turns · 1 branch", counted with it.
-    summary: SharedString,
+    text: Text,
+    lines: Vec<Line>,
+    expanded: HashSet<Group>,
+    query: String,
+    search: Option<Search>,
+    count: usize,
     /// The outline's scroll and its rows' heights. Only the rows on screen
     /// are built: the panel draws on every change of the session's view,
     /// each streamed reply's included, and with rho's longest tree, of 879
@@ -84,16 +85,6 @@ pub(super) struct HistorySurface {
     focus: FocusHandle,
     /// The row opened to show its moves, by ID, so a read keeps it open.
     open: Option<TreeNodeId>,
-}
-
-/// One row of the outline ([`SessionTree::outline`]), owned, for a tree the
-/// surface keeps.
-struct Line {
-    id: TreeNodeId,
-    /// How many branches in from the current path's line it is.
-    indent: usize,
-    /// Whether a branch starts at it.
-    branches: bool,
 }
 
 impl HistorySurface {
@@ -117,8 +108,12 @@ impl HistorySurface {
             }),
             sidebar: sidebar.clone(),
             _ages: cx.observe(sidebar, |_, _, cx| cx.notify()),
-            lines: Rc::from([]),
-            summary: SharedString::default(),
+            lines: Vec::new(),
+            expanded: HashSet::new(),
+            search: None,
+            count: 0,
+            query: String::new(),
+            text: Text::Summary,
             // A closed prompt measured 30.5 px at the default scale. Give
             // unseen rows that space until GPUI replaces it with their real
             // heights, or the scrollbar ends at the last measured row.
@@ -143,42 +138,91 @@ impl HistorySurface {
             (Some(was), Some(now)) => Rc::ptr_eq(&was, &now),
             _ => false,
         };
+        self.history = Some(shown);
         if same_tree {
-            // What an open row offers may have changed, and its height too.
             self.remeasure_open();
         } else {
-            // The row at the top stays there, wherever the new outline lists
-            // it: a move reorders the outline.
-            let mut top = self.list.logical_scroll_top();
-            let at_top = top
-                .item_ix
-                .checked_sub(1)
-                .and_then(|at| self.lines.get(at))
-                .map(|line| line.id.clone());
-            let new = tree(Some(&shown));
-            self.lines = new.as_deref().map_or_else(|| Rc::from([]), lines);
-            self.summary = new
-                .as_deref()
-                .map_or_default(|tree| summary(tree, &self.lines));
-            if let Some(at) = at_top.and_then(|id| self.lines.iter().position(|line| line.id == id))
+            self.text = Text::Summary;
+            self.rebuild();
+        }
+    }
+
+    fn tree(&self) -> Option<&SessionTree> {
+        match (&self.text, &self.history) {
+            (Text::Full(tree), _) => Some(tree),
+            (_, Some(HistoryShown::Read { tree, .. })) => Some(tree),
+            _ => None,
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let Some(tree) = self.tree() else {
+            self.lines.clear();
+            self.list.reset(0);
+            return;
+        };
+        let lines = outline::lines(tree, &self.expanded, &self.query);
+        self.count = tree.rows().filter(TreeRow::is_turn).count();
+        let mut top = self.list.logical_scroll_top();
+        if top.item_ix > 0 {
+            let anchor = self.lines.get(top.item_ix).and_then(Line::entry);
+            if let Some(at) =
+                anchor.and_then(|id| lines.iter().position(|line| line.entry() == Some(id)))
             {
-                top.item_ix = at + 1;
+                top.item_ix = at;
             }
-            // The summary, then the rows.
-            self.list.reset(self.lines.len() + 1);
+        }
+        self.lines = lines;
+        self.list.reset(self.lines.len());
+        top.item_ix = top.item_ix.min(self.lines.len().saturating_sub(1));
+        if top != gpui_kit::ListOffset::default() {
             self.list.scroll_to(top);
         }
-        self.history = Some(shown);
+    }
+
+    fn read_text(&mut self, cx: &mut Context<'_, Self>) {
+        if !matches!(self.text, Text::Summary) {
+            return;
+        }
+        // Old daemons have only summaries. Don't ask them for the same tree twice.
+        if !self.tree().is_some_and(|tree| {
+            tree.rows()
+                .any(|row| row.prompt().is_some_and(|p| p.source.is_some()))
+        }) {
+            return;
+        }
+        let Some((daemon, id)) = super::followed(&self.view, cx) else {
+            return;
+        };
+        // A changed summary drops the task, including an answer in flight.
+        let task = cx.spawn(async move |this, cx| {
+            let text = daemon.history_tree(&id).await;
+            let _ = this.update(cx, |this, cx| {
+                this.text = match text {
+                    Ok(tree)
+                        if tree.current().map(|r| r.id())
+                            == this.tree().and_then(SessionTree::current).map(|r| r.id()) =>
+                    {
+                        Text::Full(tree)
+                    }
+                    _ => Text::Failed,
+                };
+                this.rebuild();
+                cx.notify();
+            });
+        });
+        self.text = Text::Reading { _task: task };
     }
 
     /// Has the list measure the open row again, as its height changes.
     fn remeasure_open(&self) {
-        let at = self
-            .open
-            .as_ref()
-            .and_then(|open| self.lines.iter().position(|line| &line.id == open));
+        let at = self.open.as_ref().and_then(|open| {
+            self.lines
+                .iter()
+                .position(|line| line.entry() == Some(open))
+        });
         if let Some(at) = at {
-            self.list.remeasure_items(at + 1..at + 2);
+            self.list.remeasure_items(at..at + 1);
         }
     }
 
@@ -207,8 +251,13 @@ impl HistorySurface {
         } else {
             self.open = Some(id.clone());
             self.remeasure_open();
+            if let Some(at) = self.lines.iter().position(|line| line.entry() == Some(id)) {
+                self.list.scroll_to_reveal_item(at);
+            }
             if let (Some(message), Some(view)) = (message, self.view.upgrade()) {
-                view.update(cx, |view, cx| view.reveal_message(message, cx));
+                view.update(cx, |view, cx| {
+                    view.reveal_message(message, window, cx);
+                });
             }
         }
         cx.notify();
@@ -216,7 +265,7 @@ impl HistorySurface {
 }
 
 impl Render for HistorySurface {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(history) = &self.history else {
             return empty(message("No session open", None));
         };
@@ -245,49 +294,86 @@ impl Render for HistorySurface {
                 format!("Rho can't show this session's history: {why}"),
                 icon(),
             )),
-            HistoryShown::Read { .. } => self.render_tree(cx),
+            HistoryShown::Read { .. } => self.render_tree(window, cx),
         }
     }
 }
 
 impl HistorySurface {
-    /// The outline [`Self::lines`] holds. GPUI's `list` builds only the
-    /// rows on screen and measures each, as an open row's height is its
-    /// prompt's and its moves'; Kit's lists can't: `List` is a picker
-    /// driven by a delegate, and `v_virtual_list` takes every row's height
-    /// up front.
-    fn render_tree(&self, cx: &Context<'_, Self>) -> AnyElement {
-        if self.lines.is_empty() {
-            return empty(message(
-                "No history yet",
-                Some(Icon::new(Lucide::ListTree).into_any_element()),
-            ));
-        }
-        let summary = self.summary.clone();
-        let render = cx.processor(move |this: &mut Self, at: usize, _: &mut Window, cx| {
-            match at.checked_sub(1) {
-                None => div()
-                    .id("history-summary")
-                    .test_support()
-                    .px_3()
-                    .pt_2()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(summary.clone())
-                    .into_any_element(),
-                Some(at) => this.render_line(at, cx),
+    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        self.read_text(cx);
+        let count = self.count;
+        let hint = || format!("Search {}", counted(count, "message"));
+        let search = self.search.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint()));
+            let events = cx.subscribe(&input, |this, field, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.query = field.read(cx).value().trim().to_lowercase();
+                    this.list.scroll_to(gpui_kit::ListOffset::default());
+                    this.rebuild();
+                    cx.notify();
+                }
+            });
+            Search {
+                input,
+                count,
+                _events: events,
             }
         });
-        div()
-            .id("history-page")
+        if search.count != count {
+            search.count = count;
+            search
+                .input
+                .update(cx, |input, cx| input.set_placeholder(hint(), window, cx));
+        }
+        let field = div()
+            .id("history-search")
             .test_support()
-            .relative()
+            .p_3()
+            .flex_shrink_0()
+            .child(
+                Input::new(&search.input)
+                    .small()
+                    .aria_label("Search history")
+                    .prefix(Icon::new(Lucide::Search).small())
+                    .cleanable(true),
+            );
+        let render = cx.processor(move |this: &mut Self, at: usize, _: &mut Window, cx| {
+            this.render_line(at, cx)
+        });
+        let list = if self.lines.is_empty() {
+            let label = if self.query.is_empty() {
+                "No history yet"
+            } else {
+                "No matches"
+            };
+            empty(message(label, None))
+        } else {
+            div()
+                .id("history-page")
+                .test_support()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::scroll_key))
+                .child(list(self.list.clone(), render).size_full())
+                .vertical_scrollbar(&self.list)
+                .into_any_element()
+        };
+        v_flex()
             .size_full()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::scroll_key))
-            .child(list(self.list.clone(), render).size_full())
-            .vertical_scrollbar(&self.list)
+            .child(field)
+            .when(matches!(self.text, Text::Failed), |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child("Couldn't read history."),
+                )
+            })
+            .child(list)
             .into_any_element()
     }
 
@@ -325,141 +411,160 @@ impl HistorySurface {
         cx.notify();
     }
 
-    /// Line `at` of the outline, as the tree [`Self::history`] read has it.
+    fn render_fold(
+        &self,
+        group: &Group,
+        label: &str,
+        indent: usize,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let surface = cx.weak_entity();
+        let (kind, id) = match group {
+            Group::Branch(id) => ("branch", id),
+            Group::Messages(id) => ("group", id),
+        };
+        let key = SharedString::from(format!("history-{kind}-{id}"));
+        let group = group.clone();
+        let open = self.expanded.contains(&group) || !self.query.is_empty();
+        let row = ListItem::new(key)
+            .pl(inset(indent, 1.))
+            .pr_4()
+            .accessibility_label(label.to_owned())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .flex_1()
+                    .text_color(muted)
+                    .text_xs()
+                    .child(
+                        Icon::new(if open {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        })
+                        .xsmall(),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label.to_owned())),
+            );
+        row.when(self.query.is_empty(), |row| {
+            row.on_click(move |_, window, cx| {
+                let _ = surface.update(cx, |this, cx| {
+                    window.focus(&this.focus, cx);
+                    if !this.expanded.remove(&group) {
+                        this.expanded.insert(group.clone());
+                    }
+                    this.rebuild();
+                    cx.notify();
+                });
+            })
+        })
+        .into_any_element()
+    }
+
     fn render_line(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
-        let (Some(line), Some(HistoryShown::Read { tree, marks, moves })) =
-            (self.lines.get(at), self.history.as_ref())
+        let (Some(line), Some(HistoryShown::Read { marks, moves, .. }), Some(tree)) =
+            (self.lines.get(at), self.history.as_ref(), self.tree())
         else {
             return div().into_any_element();
         };
-        let Some(row) = tree.row(&line.id) else {
+        let muted = cx.theme().muted_foreground;
+        let surface = cx.weak_entity();
+        let (id, indent) = match line {
+            Line::Day(day, indent) => {
+                return div()
+                    .pl(inset(*indent, 1.))
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(muted)
+                    .child(day_label(*day))
+                    .into_any_element();
+            }
+            Line::Fold {
+                group,
+                label,
+                indent,
+            } => {
+                return self.render_fold(group, label, *indent, cx);
+            }
+            Line::Entry { id, indent } => (id, *indent),
+        };
+        let Some(row) = tree.row(id) else {
             return div().into_any_element();
         };
-        // A prompt's moves, as its message offers them, on the current
-        // path alone.
-        let offered = row
-            .prompt()
-            .filter(|_| row.on_current_path())
-            .and_then(|prompt| marks.get(prompt.message.as_str()).copied());
+        let clock = outline::time(row).map(|at| at.format("%-I:%M %p").to_string());
+        if let Some((moves, _)) = row.handoff() {
+            return h_flex()
+                .pl(inset(indent, 1.))
+                .pr_4()
+                .py_1()
+                .text_xs()
+                .text_color(muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.handoff_label(&moves, cx).line()),
+                )
+                .children(clock)
+                .into_any_element();
+        }
+        let open = self.open.as_ref() == Some(id);
+        let prompt = row.prompt().filter(|_| row.on_current_path());
+        let offered = prompt.and_then(|p| marks.get(p.message.as_str()).copied());
         let shown = Shown {
             offered,
-            current: tree.current() == Some(row),
             moves: *moves,
-            now: now_unix(),
         };
-        self.render_row(row, line.indent, shown, cx)
-    }
-
-    /// Row `row`, `indent` branches in, open if it is [`Self::open`], as
-    /// `shown` says.
-    fn render_row(
-        &self,
-        row: TreeRow<'_>,
-        indent: usize,
-        shown: Shown,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let Shown { current, now, .. } = shown;
-        let id = row.id().clone();
-        let open = self.open.as_ref() == Some(&id);
-        let theme = cx.theme();
-        let on_path = row.on_current_path();
-        let message = row
-            .prompt()
-            .filter(|_| on_path)
-            .map(|prompt| prompt.message.as_str().to_owned());
-        let title = if let Some((moves, _)) = row.handoff() {
-            let label = self.handoff_label(&moves, cx);
-            if open {
-                label.wrapped()
-            } else {
-                label.line()
-            }
+        let message = prompt.map(|p| p.message.as_str().to_owned());
+        let title = if open {
+            whole(row).unwrap_or_else(|| title(row))
         } else {
-            let whole = if open { whole(row) } else { None };
-            whole.unwrap_or_else(|| title(row)).into_any_element()
+            title(row)
         };
-        let age = row
-            .wire()
-            .saved_at
-            .and_then(|millis| i64::try_from(millis / 1000).ok())
-            .map(|at| relative_age(now - at));
-        let marker = if current {
-            Tag::secondary()
-                .pill(theme)
-                .flex_none()
-                .child("Current")
-                .into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .children(age)
-                .into_any_element()
-        };
-        let detail = changes(row);
-        let ids = SharedString::from(format!("history-row-{}", id.as_str()));
-        let surface = cx.entity().downgrade();
-        let actions = open.then(|| self.render_actions(row, shown, indent));
-        let item = ListItem::new(ids)
-            // Its padding, which an open row's moves line up with.
-            .px_3()
+        let id = id.clone();
+        let quiet = outline::quiet(row).is_some() || row.prompt().is_none();
+        let header = h_flex()
+            .items_start()
+            .gap_2()
+            .w_full()
+            .text_xs()
+            .text_color(muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!open, Styled::truncate)
+                    .when(!quiet, |d| d.text_sm().text_color(cx.theme().foreground))
+                    .child(title.clone()),
+            )
+            .when(tree.current() == Some(row), |h| h.child("Current"))
+            .children(clock);
+        let item = ListItem::new(SharedString::from(format!("history-row-{id}")))
+            .accessibility_label(title)
+            .pl(inset(indent, 1.))
+            .pr_4()
+            .py_1()
             .selected(open)
             .on_click(move |_, window, cx| {
                 let _ = surface.update(cx, |this, cx| {
                     this.toggle(&id, message.as_deref(), window, cx);
                 });
             })
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(space::SIBLING)
-                    .pl(inset(indent, 0.))
-                    .child(dot(row, shown, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(space::SIBLING)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .when(!open, Styled::truncate)
-                                            .text_sm()
-                                            .when(!on_path, |text| {
-                                                text.text_color(theme.muted_foreground)
-                                            })
-                                            .when(!row.is_turn(), |text| {
-                                                text.text_xs().text_color(theme.muted_foreground)
-                                            })
-                                            .child(title),
-                                    )
-                                    .child(marker),
-                            )
-                            .children(detail.map(|detail| {
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(detail)
-                            })),
-                    ),
-            );
-        // As wide as the list, which lays a row out at the width it asks
-        // for: its title truncates, and its moves wrap, at the panel's edge.
+            .child(v_flex().w_full().gap_1().child(header).when(open, |v| {
+                v.when_some(changes(row), |v, detail| {
+                    v.child(div().text_xs().text_color(muted).child(detail))
+                })
+            }));
         v_flex()
-            .id(SharedString::from(format!(
-                "history-entry-{}",
-                row.id().as_str()
-            )))
             .w_full()
             .child(item)
-            .children(actions)
+            .when(open, |this| {
+                this.child(self.render_actions(row, shown, indent))
+            })
             .into_any_element()
     }
 
@@ -470,7 +575,7 @@ impl HistorySurface {
         let labels = view.as_ref().map(|view| view.read(cx).model_labels(cx));
         labels
             .unwrap_or(ModelLabels::new(None, &[], &[], previews::previews(cx)))
-            .moved("Handed off", moves)
+            .switched(moves)
     }
 
     /// What open row `row` offers: its prompt's moves on the current path,
@@ -529,7 +634,7 @@ impl HistorySurface {
                         .ghost()
                         .with_size(TOOL)
                         .icon(Lucide::Undo2)
-                        .label("Rewind to before…")
+                        .label("Rewind…")
                         .on_click(take(MoveKind::Rewind)),
                 );
             }
@@ -540,7 +645,7 @@ impl HistorySurface {
             .px_3()
             .pb_2()
             .gap(space::SIBLING)
-            .child(div().flex_none().w(inset(indent, DOT_REMS)))
+            .pl(inset(indent, 1.))
             .child(
                 h_flex()
                     .flex_1()
@@ -563,39 +668,7 @@ struct Shown {
     /// What its prompt's message offers, for a row on the current path.
     offered: Option<Marks>,
     /// It is the row the conversation continues from.
-    current: bool,
     moves: Moves,
-    /// Now, in Unix seconds, which its age counts to.
-    now: i64,
-}
-
-/// The outline of `tree`, the session's start left out: it has nothing to
-/// show or do.
-fn lines(tree: &SessionTree) -> Rc<[Line]> {
-    tree.outline()
-        .into_iter()
-        .filter(|outlined| !matches!(outlined.row.wire().content, TreeRowContent::SessionStart))
-        .map(|outlined| Line {
-            id: outlined.row.id().clone(),
-            indent: outlined.indent,
-            branches: outlined.branches,
-        })
-        .collect()
-}
-
-/// "4 turns · 1 branch": what `lines`, the outline of `tree`, holds.
-fn summary(tree: &SessionTree, lines: &[Line]) -> SharedString {
-    let turns = lines
-        .iter()
-        .filter(|line| tree.row(&line.id).is_some_and(|row| row.is_turn()))
-        .count();
-    let branches = lines.iter().filter(|line| line.branches).count();
-    format!(
-        "{} · {}",
-        counted(turns, "turn"),
-        counted(branches, "branch")
-    )
-    .into()
 }
 
 /// `indent` branches in, at most [`MAX_INDENT`], and `more` rems.
@@ -611,24 +684,28 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
     (!text.is_empty()).then(|| text.to_owned().into())
 }
 
-/// What row `row`, but a handoff's, says on its first line: its prompt's
-/// first line, or the compaction it is.
+fn day_label(day: chrono::NaiveDate) -> String {
+    let today = Local::now().date_naive();
+    if day == today {
+        "Today".to_owned()
+    } else if Some(day) == today.pred_opt() {
+        "Yesterday".to_owned()
+    } else {
+        day.format("%A, %b %-d").to_string()
+    }
+}
+
+/// The first nonempty line of a collapsed prompt.
 fn title(row: TreeRow<'_>) -> SharedString {
     match &row.wire().content {
-        TreeRowContent::Compaction(counts) => format!(
-            "Compacted context · {} → {}",
-            counts.previous_messages,
-            counted(counts.current_messages, "message")
-        )
-        .into(),
         TreeRowContent::Turn(_) => {
             match row
                 .prompt()
-                .map(|prompt| prompt.text.lines().next().unwrap_or_default())
+                .map(|prompt| prompt.text.trim_start().lines().next().unwrap_or_default())
             {
                 Some(line) if !line.trim().is_empty() => line.trim().to_owned().into(),
-                Some(_) => "A prompt with no text".into(),
-                None => "A turn with no prompt".into(),
+                Some(_) => "Message with no text".into(),
+                None => "Turn with no message".into(),
             }
         }
         // A newer rho's.
@@ -652,54 +729,19 @@ fn changes(row: TreeRow<'_>) -> Option<String> {
         .flat_map(|checkpoint| &checkpoint.untracked)
     {
         let tool = match effect.kind {
-            UntrackedEffectKind::Shell => "shell commands".to_owned(),
+            UntrackedEffectKind::Shell => "commands".to_owned(),
             _ => effect.tool.clone(),
         };
         if !tools.contains(&tool) {
             tools.push(tool);
         }
     }
-    let files = (files > 0).then(|| counted(files, "file change"));
-    let tools = (!tools.is_empty()).then(|| format!("also ran {}", tools.join(", ")));
-    match (files, tools) {
-        (Some(files), Some(tools)) => Some(format!("{files} · {tools}")),
-        (files, tools) => files.or(tools),
+    let files = (files > 0).then(|| format!("Changed {}", counted(files, "file")));
+    match (files, tools.is_empty()) {
+        (Some(files), false) => Some(format!("{files} and ran {}", tools.join(", "))),
+        (None, false) => Some(format!("Ran {}", tools.join(", "))),
+        (files, true) => files,
     }
-}
-
-/// `row`'s mark at the head of its line: filled on the current path, hollow
-/// off it, in the accent for the current row, and small for a compaction.
-/// Kit's `Tree` nests each row's followers one level in, behind a toggle,
-/// where the outline keeps the current path on one line; so the outline,
-/// and its dot, are drawn by hand.
-fn dot(row: TreeRow<'_>, shown: Shown, cx: &Context<'_, HistorySurface>) -> AnyElement {
-    let current = shown.current;
-    let theme = cx.theme();
-    let size = if row.is_turn() { 0.5 } else { 0.375 };
-    let dot = div()
-        .size(rems(size))
-        .rounded_full()
-        .border_1()
-        .border_color(if current {
-            theme.primary
-        } else {
-            theme.muted_foreground
-        });
-    let dot = if current {
-        dot.bg(theme.primary)
-    } else if row.on_current_path() {
-        dot.bg(theme.muted_foreground)
-    } else {
-        dot
-    };
-    // Centred on the title's line.
-    h_flex()
-        .flex_none()
-        .w(rems(DOT_REMS))
-        .h(rems(1.25))
-        .justify_center()
-        .child(dot)
-        .into_any_element()
 }
 
 /// `body` in place of the outline.

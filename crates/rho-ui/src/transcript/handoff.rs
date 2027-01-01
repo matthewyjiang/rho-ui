@@ -286,6 +286,10 @@ impl<'a> ModelLabels<'a> {
         self.side(&moves.to, &moves.from)
     }
 
+    pub(crate) fn switched(self, moves: &HandoffMove) -> Label {
+        Label::new("Switched to").side(self.to(moves))
+    }
+
     /// `did`, then what `moves` moved the session between: "Handed off ·
     /// A → B", or one name for a handoff that started over on the same
     /// model.
