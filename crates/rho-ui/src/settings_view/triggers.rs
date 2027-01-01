@@ -14,7 +14,6 @@ use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -414,15 +413,13 @@ impl Row {
                 };
                 let (triggers, machine, name) = (triggers.clone(), machine.clone(), name.clone());
                 menu.item(
-                    PopupMenuItem::new("Edit…")
+                    crate::menus::edit()
                         .disabled(!editable)
                         .on_click(move |_, window, cx| edit(window, cx)),
                 )
-                .item(
-                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
-                        ask_to_delete(&triggers, &machine, &name, window, cx);
-                    }),
-                )
+                .item(crate::menus::delete().on_click(move |_, window, cx| {
+                    ask_to_delete(&triggers, &machine, &name, window, cx);
+                }))
             })
     }
 }

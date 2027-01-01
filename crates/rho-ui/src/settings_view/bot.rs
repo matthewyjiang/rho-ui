@@ -675,35 +675,35 @@ impl BotRow {
                 let (delete, disconnect) = (Rc::clone(&delete), Rc::clone(&delete));
                 let (bots, key, revision) = rename.clone();
                 menu.when(!bots.read(cx).can_edit_look(&key), |menu| {
-                    menu.item(
-                        PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
-                            if current(&revision, window, cx) {
-                                add::edit(&bots, &key, window, cx);
-                            }
-                        }),
-                    )
+                    menu.item(crate::menus::rename().on_click(move |_, window, cx| {
+                        if current(&revision, window, cx) {
+                            add::edit(&bots, &key, window, cx);
+                        }
+                    }))
                 })
                 .when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
                         PopupMenuItem::new("Add to server")
+                            .icon(Lucide::Plus)
                             .on_click(move |_, _, cx| cx.open_url(&invite)),
                     )
                     .item(
                         PopupMenuItem::new("Replace token…")
+                            .icon(Lucide::KeyRound)
                             .disabled(waits)
                             .on_click(move |_, window, cx| replace(window, cx)),
                     )
-                    .item(PopupMenuItem::new("Disconnect Discord…").on_click(
-                        move |_, window, cx| {
-                            disconnect(delete::Part::Discord, window, cx);
-                        },
-                    ))
+                    .item(
+                        PopupMenuItem::new("Disconnect Discord…")
+                            .icon(Lucide::Unlink)
+                            .on_click(move |_, window, cx| {
+                                disconnect(delete::Part::Discord, window, cx);
+                            }),
+                    )
                 })
-                .item(
-                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
-                        delete(delete::Part::Bot, window, cx);
-                    }),
-                )
+                .item(crate::menus::delete().on_click(move |_, window, cx| {
+                    delete(delete::Part::Bot, window, cx);
+                }))
             })
     }
 }

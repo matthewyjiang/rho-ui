@@ -23,7 +23,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -547,7 +546,7 @@ fn row_controls(
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let menu = if git {
                         let (configured, row) = (configured.clone(), row.clone());
-                        menu.item(PopupMenuItem::new("Update").on_click(move |_, _, cx| {
+                        menu.item(crate::menus::update().on_click(move |_, _, cx| {
                             row.send(&configured, Change::Update, cx);
                         }))
                     } else {
@@ -555,11 +554,9 @@ fn row_controls(
                     };
                     let (configured, row, removal) =
                         (configured.clone(), row.clone(), removal.clone());
-                    menu.item(
-                        PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                            confirm_removal(&configured, &row, &removal, window, cx);
-                        }),
-                    )
+                    menu.item(crate::menus::remove().on_click(move |_, window, cx| {
+                        confirm_removal(&configured, &row, &removal, window, cx);
+                    }))
                 })
         };
         h_flex()

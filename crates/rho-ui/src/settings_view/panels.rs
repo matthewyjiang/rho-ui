@@ -13,7 +13,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -271,7 +270,7 @@ fn controls(
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let menu = if clone {
                     let (name, view) = (name.clone(), view.clone());
-                    menu.item(PopupMenuItem::new("Update").on_click(move |_, _, cx| {
+                    menu.item(crate::menus::update().on_click(move |_, _, cx| {
                         update(&view, &name, cx);
                     }))
                 } else {
@@ -283,22 +282,20 @@ fn controls(
                     consequence.clone(),
                     view.clone(),
                 );
-                menu.item(
-                    PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                        let (name, view) = (name.clone(), view.clone());
-                        Confirmation {
-                            icon: Lucide::Trash,
-                            stakes: Stakes::Loss,
-                            title: format!("Remove {title}?").into(),
-                            consequence: consequence.clone(),
-                            confirm: "Remove".into(),
-                        }
-                        .ask(window, cx, move |_, cx| {
-                            let change = PanelChange::Remove { name: name.clone() };
-                            send(&view, &name, change, ("Removing…", "Not removed"), cx);
-                        });
-                    }),
-                )
+                menu.item(crate::menus::remove().on_click(move |_, window, cx| {
+                    let (name, view) = (name.clone(), view.clone());
+                    Confirmation {
+                        icon: Lucide::Trash,
+                        stakes: Stakes::Loss,
+                        title: format!("Remove {title}?").into(),
+                        consequence: consequence.clone(),
+                        confirm: "Remove".into(),
+                    }
+                    .ask(window, cx, move |_, cx| {
+                        let change = PanelChange::Remove { name: name.clone() };
+                        send(&view, &name, change, ("Removing…", "Not removed"), cx);
+                    });
+                }))
             });
         h_flex()
             .w(rems(CONTROL_REMS))

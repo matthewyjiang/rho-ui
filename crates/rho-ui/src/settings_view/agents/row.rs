@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
     h_flex,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
     select::Select,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
@@ -248,11 +248,9 @@ impl Controls {
                 let (row, deletion) = (self.row.clone(), self.deletion.clone());
                 let menu = self.menu(options, move |menu| {
                     let (row, deletion) = (row.clone(), deletion.clone());
-                    menu.item(
-                        PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
-                            confirm_deletion(&row, &deletion, window, cx);
-                        }),
-                    )
+                    menu.item(crate::menus::delete().on_click(move |_, window, cx| {
+                        confirm_deletion(&row, &deletion, window, cx);
+                    }))
                 });
                 controls
                     .child(self.opener("edit", "Edit…", options))

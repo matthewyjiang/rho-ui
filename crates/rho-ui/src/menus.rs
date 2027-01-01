@@ -7,9 +7,10 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::Button,
-    menu::{self, PopupMenu},
+    menu::{self, PopupMenu, PopupMenuItem},
     popover::Popover,
     scroll::ScrollableElement as _,
     v_flex,
@@ -20,6 +21,30 @@ use crate::{
     design::space,
     window_fit::{popup_room, Room},
 };
+
+pub(crate) fn delete() -> PopupMenuItem {
+    PopupMenuItem::new("Delete…").icon(Lucide::Trash)
+}
+
+pub(crate) fn remove() -> PopupMenuItem {
+    PopupMenuItem::new("Remove…").icon(Lucide::Trash)
+}
+
+pub(crate) fn update() -> PopupMenuItem {
+    PopupMenuItem::new("Update").icon(Lucide::CircleArrowUp)
+}
+
+pub(crate) fn rename() -> PopupMenuItem {
+    PopupMenuItem::new("Rename…").icon(Lucide::Pencil)
+}
+
+pub(crate) fn edit() -> PopupMenuItem {
+    PopupMenuItem::new("Edit…").icon(Lucide::Pencil)
+}
+
+pub(crate) fn bot_settings() -> PopupMenuItem {
+    PopupMenuItem::new("Bot settings").icon(Lucide::Settings)
+}
 
 /// `menu`, no taller than a phone's page has room for: the rest scrolls.
 #[expect(

@@ -13,7 +13,6 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::PopupMenuItem,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
@@ -61,7 +60,7 @@ impl SettingsView {
                 .accessibility_label(list::control_name("More", machine, cx))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let (view, id, name) = (weak.clone(), id.clone(), name.clone());
-                    let rename = PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                    let rename = crate::menus::rename().on_click(move |_, window, cx| {
                         open(&view, &id, &name, window, cx);
                     });
                     let menu = if renames { menu.item(rename) } else { menu };

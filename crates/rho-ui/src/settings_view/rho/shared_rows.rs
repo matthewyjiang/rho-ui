@@ -666,19 +666,25 @@ fn override_menu(
             .accessibility_label(format!("More: {label}"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let (view, key, machines) = (view.clone(), key.clone(), machines.clone());
-                menu.submenu("Add override…", window, cx, move |menu, window, _| {
-                    let menu = menus::fit(menu, window);
-                    machines.iter().fold(menu, |menu, (machine, name, awake)| {
-                        let (view, key, machine) = (view.clone(), key.clone(), machine.clone());
-                        menu.item(PopupMenuItem::new(name.clone()).disabled(!awake).on_click(
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.override_on(machine.clone(), &key, cx);
-                                });
-                            },
-                        ))
-                    })
-                })
+                menu.submenu_with_icon(
+                    Some(Icon::new(Lucide::Plus)),
+                    "Add override…",
+                    window,
+                    cx,
+                    move |menu, window, _| {
+                        let menu = menus::fit(menu, window);
+                        machines.iter().fold(menu, |menu, (machine, name, awake)| {
+                            let (view, key, machine) = (view.clone(), key.clone(), machine.clone());
+                            menu.item(PopupMenuItem::new(name.clone()).disabled(!awake).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.override_on(machine.clone(), &key, cx);
+                                    });
+                                },
+                            ))
+                        })
+                    },
+                )
             })
             .into_any_element()
     })

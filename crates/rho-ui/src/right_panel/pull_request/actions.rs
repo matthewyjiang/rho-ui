@@ -4,6 +4,7 @@
 //! offers what comes next ([`PullRequestSurface::next_step`]); the PR's menu
 //! has the rest ([`PullRequestSurface::other_steps`]).
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, DropdownButton},
@@ -331,9 +332,13 @@ fn merge_button(
         .dropdown_menu(move |mut menu, _, _| {
             for &(method, words) in &others {
                 let view = view.clone();
-                menu = menu.item(PopupMenuItem::new(words.label).on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| this.confirm_merge(method, cx));
-                }));
+                menu = menu.item(
+                    PopupMenuItem::new(words.label)
+                        .icon(Lucide::GitMerge)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.confirm_merge(method, cx));
+                        }),
+                );
             }
             menu
         });

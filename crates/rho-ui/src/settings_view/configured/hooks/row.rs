@@ -8,7 +8,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -398,18 +397,16 @@ fn menu(button: Button, target: &Target, removal: &SharedString) -> impl IntoEle
         .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let (target, removal) = (target.clone(), removal.clone());
-            menu.item(
-                PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                    let removed = target.clone();
-                    confirm_removal(
-                        &target.key.id,
-                        &removal,
-                        move |cx| removed.remove(cx),
-                        window,
-                        cx,
-                    );
-                }),
-            )
+            menu.item(crate::menus::remove().on_click(move |_, window, cx| {
+                let removed = target.clone();
+                confirm_removal(
+                    &target.key.id,
+                    &removal,
+                    move |cx| removed.remove(cx),
+                    window,
+                    cx,
+                );
+            }))
         })
 }
 

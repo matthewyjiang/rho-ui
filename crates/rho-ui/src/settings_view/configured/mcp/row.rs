@@ -266,28 +266,26 @@ fn menu(
                 .mcp_testing(&target.machine, &target.identity);
             let menu = menu.item(
                 PopupMenuItem::new("Test connection")
+                    .icon(Lucide::Plug)
                     .disabled(testing)
                     .on_click(move |_, window, cx| tested.test(window, cx)),
             );
             let menu = match edit.clone() {
                 Some(edit) => menu.item(
-                    PopupMenuItem::new("Edit…")
-                        .on_click(move |_, window, cx| edit.open(window, cx)),
+                    crate::menus::edit().on_click(move |_, window, cx| edit.open(window, cx)),
                 ),
                 None => menu,
             };
-            menu.item(
-                PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                    let removed = target.clone();
-                    confirm_removal(
-                        &target.identity,
-                        &removal,
-                        move |cx| removed.remove(cx),
-                        window,
-                        cx,
-                    );
-                }),
-            )
+            menu.item(crate::menus::remove().on_click(move |_, window, cx| {
+                let removed = target.clone();
+                confirm_removal(
+                    &target.identity,
+                    &removal,
+                    move |cx| removed.remove(cx),
+                    window,
+                    cx,
+                );
+            }))
         })
 }
 

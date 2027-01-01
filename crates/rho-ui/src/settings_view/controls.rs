@@ -9,7 +9,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::PopupMenuItem,
     setting::RenderOptions,
     spinner::Spinner,
     ActiveTheme as _, Sizable as _,
@@ -103,8 +102,7 @@ impl Controls {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let deletion = Rc::clone(&deletion);
                 menu.item(
-                    PopupMenuItem::new("Delete…")
-                        .on_click(move |_, window, cx| deletion(window, cx)),
+                    crate::menus::delete().on_click(move |_, window, cx| deletion(window, cx)),
                 )
             });
         Some(menu)
