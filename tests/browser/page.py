@@ -155,7 +155,7 @@ class Page:
         self.press("Mod+f")
         self.press("Mod+a")
         self.type(query)
-        self.wait("the settings query", lambda: self.value("settings-view") == query)
+        self.wait("the settings query", lambda: self.value("settings-search") == query)
 
     def choose(self, id, *files):
         """Clicks `id`, and chooses `files` in the browser's file picker."""

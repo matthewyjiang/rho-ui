@@ -236,6 +236,7 @@ impl SettingsView {
             }))
             .child(
                 Input::new(&self.search)
+                    .id("settings-search")
                     .prefix(IconName::Search)
                     .cleanable(true),
             );

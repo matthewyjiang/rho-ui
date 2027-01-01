@@ -11830,7 +11830,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
         .update(|cx| assert_eq!(cx.global::<Settings>().machines, []));
 }
 
-/// rho's own settings show as a page drawn from its daemon's schema. A
+/// Rho settings are grouped across tabs from the machine’s schema. A
 /// switch flipped there changes the daemon's `config.toml`, and a hand
 /// edit of the file shows up on the open page. The reset button asks once
 /// for the settings it would reset, those the search shows, and resets no
@@ -11892,8 +11892,9 @@ fn rho_settings_write_and_follow_the_daemon() {
     ui.click("reset");
     shot_dialog(&mut ui, "Reset", "reset-all");
     assert!(
-        !ui.labels_seen().contains("Permission mode"),
-        "other tabs are not reset"
+        ui.labels_seen().contains("Reset Auto-compact?"),
+        "only the current tab’s override is reset: {}",
+        ui.labels_seen()
     );
     ui.act(|window, cx| window.press("enter", cx));
     ui.settle();
@@ -11915,7 +11916,7 @@ fn rho_settings_write_and_follow_the_daemon() {
     search_settings(&mut ui, "Title model");
     scale_window(&mut ui, 125, (960., 720.));
     ui.shot("narrow");
-    ui.wait_until("jump to title model below the fold", |window, _, _| {
+    ui.wait_until("search reveals the title model", |window, _, _| {
         window
             .try_find("setting-general.title_model")
             .is_some_and(|field| {
