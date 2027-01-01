@@ -16,6 +16,8 @@ use nsh_core::{prelude::*, time};
 use rho_mobile_core::{BotChatRow, Surface, SurfaceNode, SurfaceState, SurfaceTarget, TimelineRow};
 use std::{collections::HashMap, rc::Rc};
 
+const NOT_SENT: &str = "Couldn’t send answer";
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Cards {
     owner: Owner,
@@ -143,11 +145,14 @@ impl Cards {
                 });
                 match result {
                     Ok(links) => {
+                        if open.error.with_untracked(|error| error == NOT_SENT) {
+                            open.error.set(String::new());
+                        }
                         for link in links {
                             drop(open_url(link));
                         }
                     }
-                    Err(_) => open.error.set("Couldn’t send answer".to_owned()),
+                    Err(_) => open.error.set(NOT_SENT.to_owned()),
                 }
             });
         });
@@ -356,6 +361,8 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::{ButtonVariant, SurfaceButton, SurfaceLabel};
+    use rho_ui_core::fake_daemon::{StreamPart, surface::FAILED_EVENT};
+    use serde_json::json;
 
     #[component]
     fn LiveCard() -> impl IntoElement {
@@ -406,7 +413,12 @@ mod tests {
                 open.surfaces.changed(surface);
             }
         });
-        dynamic(move || open.surfaces.row(open, "deploy", &call.get()?))
+        open.error.set("Couldn’t save draft".into());
+        view()
+            .child(dynamic(move || {
+                open.surfaces.row(open, "deploy", &call.get()?)
+            }))
+            .child(text(move || open.error.get()))
     }
 
     #[test]
@@ -414,7 +426,9 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<LiveCard>())).unwrap();
         app.wait_for("label:Cancel")?;
         app.press("label:Cancel")?;
-        app.wait_for("text:Answered")
+        app.wait_for("text:Answered")?;
+        // An answer ends only the failure of an answer.
+        app.wait_for("text:Couldn’t save draft")
     }
 
     #[component]
@@ -493,5 +507,39 @@ mod tests {
         app.press("label:Print")?;
         assert!(app.screen().matches("text:Sent 2")?);
         Ok(())
+    }
+
+    /// A failure that stays after the retry makes one send the answer again.
+    #[test]
+    fn a_retried_answer_clears_the_failure_before_it() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("atlas", "Release");
+        let mut app = crate::tests::phone(&desk, None);
+        app.wait_for("label:Release")?;
+        app.press("label:Release")?;
+        app.wait_for("id:composer")?;
+        desk.begin("atlas", "Publish it");
+        let catalog = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+        let card = json!({"version": "1.0", "createSurface": {"surfaceId": "board",
+        "catalogId": catalog, "components": [
+            {"id": "root", "component": "Row", "children": ["fail", "send"]},
+            {"id": "fail", "component": "Button", "child": "no",
+                "action": {"event": {"name": FAILED_EVENT}}},
+            {"id": "no", "component": "Text", "text": "Fail"},
+            {"id": "send", "component": "Button", "child": "yes",
+                "action": {"event": {"name": "send"}}},
+            {"id": "yes", "component": "Text", "text": "Publish"},
+        ]}});
+        let atlas = "atlas".into();
+        desk.shells()
+            .stream(&atlas, StreamPart::Surface("ui-1", "board", &[card]));
+        desk.end("atlas", "Shall I?");
+        let failed = "text:Couldn’t send answer";
+        app.wait_for("label:Fail")?;
+        app.press("label:Fail")?;
+        app.wait_for(failed)?;
+        app.wait(DOUBLE_TAP)?;
+        app.press("label:Publish")?;
+        app.wait_for_gone(failed, std::time::Duration::from_secs(5))
     }
 }
