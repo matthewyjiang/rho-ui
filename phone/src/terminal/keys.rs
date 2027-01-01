@@ -140,7 +140,16 @@ pub(super) fn keyboard(
                             .items_center()
                             .h(BAR)
                             .rounded(BAR * 0.5)
-                            .bg(chat_fill)
+                            .test_id("terminal-bar")
+                            // Until the shell is back on a link that is, it
+                            // has nothing to show: it only keeps its room.
+                            .bg(move || {
+                                if attached.get() || connection().is_some() {
+                                    chat_fill()
+                                } else {
+                                    AdaptiveColor::TRANSPARENT
+                                }
+                            })
                             .child(when(attached, move || keys.row()).otherwise(move || {
                                 view().flex_grow(KEYS).basis(px(0.)).px(ROW).child(
                                     text(move || connection().unwrap_or_default())

@@ -641,7 +641,11 @@ async fn confirm_close(shell: &Terminal, action: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use crate::tests::phone;
-    use rho_mobile_core::FakeMachine;
+    use nsh_base::button;
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use rho_mobile_core::{FakeMachine, Terminal};
+    use std::sync::Arc;
 
     fn open(desk: &FakeMachine) -> Result<nsh_testing::Headless, String> {
         desk.save_pictures_session("atlas", "Chart routes");
@@ -657,7 +661,6 @@ mod tests {
     /// Clearing the selection must not cancel the clipboard write.
     #[test]
     fn copy_survives_dismissing_the_selection() -> Result<(), String> {
-        use nsh_core::prelude::{point, px};
         let desk = FakeMachine::start_kept();
         let mut app = open(&desk)?;
         desk.shells().print_shell("shell-1", b"pears");
@@ -669,53 +672,90 @@ mod tests {
         })
     }
 
-    /// A listed shell has no input until selected, even on a healthy link.
+    /// Shows a listed shell: it has no input until selected, even on a healthy
+    /// link.
+    fn listed<E: IntoElement>(show: impl Fn(Arc<Terminal>) -> E + 'static) -> impl IntoElement {
+        use rho_mobile_core::Client;
+        let desk = FakeMachine::start_kept();
+        desk.save_pictures_session("atlas", "Chart routes");
+        let shell = signal_with(None, SignalEquals::Never);
+        spawn(async move {
+            let connect = async || {
+                let client = Client::new();
+                client.connect(&desk.machine("desk".into())).unwrap();
+                while !client.can_open_terminal("desk", "atlas") {
+                    client.next_event().await;
+                }
+                client
+            };
+            connect()
+                .await
+                .open_terminal("desk", "atlas", (80, 15))
+                .await
+                .unwrap();
+            let client = connect().await;
+            shell.set(
+                client
+                    .machine_terminals("desk", "atlas")
+                    .await
+                    .unwrap()
+                    .pop(),
+            );
+            stored((client, desk));
+        });
+        dynamic(move || shell.get().map(&show))
+    }
+
     #[test]
     fn waiting_for_a_kept_shell_is_not_a_connection_loss() -> Result<(), String> {
-        use nsh_core::prelude::*;
-        use nsh_engine::{EngineConfig, Root};
-        use rho_mobile_core::Client;
-
         #[component]
         fn Waiting() -> impl IntoElement {
-            let desk = FakeMachine::start_kept();
-            desk.save_pictures_session("atlas", "Chart routes");
-            let shell = signal_with(None, SignalEquals::Never);
-            spawn(async move {
-                let connect = async || {
-                    let client = Client::new();
-                    client.connect(&desk.machine("desk".into())).unwrap();
-                    while !client.can_open_terminal("desk", "atlas") {
-                        client.next_event().await;
-                    }
-                    client
-                };
-                connect()
-                    .await
-                    .open_terminal("desk", "atlas", (80, 15))
-                    .await
-                    .unwrap();
-                let client = connect().await;
-                shell.set(
-                    client
-                        .machine_terminals("desk", "atlas")
-                        .await
-                        .unwrap()
-                        .pop(),
-                );
-                stored((client, desk));
-            });
-            dynamic(move || {
-                shell
-                    .get()
-                    .map(|shell| super::terminal(shell, || None, || false, || {}))
-            })
+            listed(|shell| super::terminal(shell, || None, || false, || {}))
         }
         let mut app =
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<Waiting>())).unwrap();
         app.wait_for("id:terminal-grid")?;
         assert!(!app.screen().matches("text:Connection lost")?);
         Ok(())
+    }
+
+    /// The machine can be back before its shell, while the keyboard is open.
+    #[test]
+    fn a_bar_without_keys_or_words_only_keeps_its_room() -> Result<(), String> {
+        #[component]
+        fn Bar() -> impl IntoElement {
+            let (focused, attached) = (signal(true), signal(true));
+            view()
+                .flex_1()
+                .child(
+                    button()
+                        .child(text("Detach"))
+                        .on_press(move || attached.set(false)),
+                )
+                .child(listed(move |shell| {
+                    let preedit = signal(String::new());
+                    super::keys::keyboard(shell, focused, preedit, attached, || None)
+                }))
+        }
+        let bar = |app: &nsh_testing::Headless| -> Result<_, String> {
+            let (screen, bar) = (app.screen(), "id:terminal-bar");
+            let style = screen.view_style(bar)?.ok_or("no bar")?;
+            Ok((
+                screen.layout(bar)?.map(|l| l.bounds),
+                style.background_color,
+            ))
+        };
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Bar>())).unwrap();
+        app.set_viewport(size(px(874.), px(402.)))?;
+        app.set_environment("sideways", |e| e.keyboard_height = px(209.))?;
+        app.wait_for("id:terminal-keys")?;
+        let (place, fill) = bar(&app)?;
+        assert!(fill.is_some());
+        app.press("text:Detach")?;
+        app.wait_for_gone("id:terminal-keys", std::time::Duration::from_secs(5))?;
+        assert_eq!(bar(&app)?, (place, None));
+        app.press("label:Hide keyboard")?;
+        app.wait_for_gone("id:terminal-bar", std::time::Duration::from_secs(5))
     }
 
     /// A dropped link must take the keys away without losing focus or ending the shell.
@@ -749,7 +789,6 @@ mod tests {
     /// Without the key, a phone on its side has no way back to the header.
     #[test]
     fn hiding_the_keyboard_sideways_brings_the_header_back() -> Result<(), String> {
-        use nsh_core::prelude::{px, size};
         let desk = FakeMachine::start_kept();
         let mut app = open(&desk)?;
         app.press("id:terminal-grid")?;
