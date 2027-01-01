@@ -189,30 +189,28 @@ impl RhoApp {
             );
         }
         let controls = h_flex()
-            .ml_auto()
+            .mb_3()
+            .w_full()
+            .justify_between()
             .min_w_0()
             .gap_2()
             .child(limits.picker(machines, cx))
             .child(self.refresh_button(limits, cx));
-        let mut top = Some(controls);
         let mut list = v_flex()
             .w_full()
             .max_w(PAGE_WIDTH)
             .gap_2()
             .py_4()
-            .when(!compact, gpui_kit::Styled::gap_3);
+            .when(!compact, gpui_kit::Styled::gap_3)
+            .child(controls);
         for (index, provider) in providers.into_iter().enumerate() {
             let mut group = v_flex()
                 .gap_1()
                 .when(!compact, gpui_kit::Styled::gap_1p5)
-                // The first heads the page, beside what acts on all of it.
                 .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(heading(provider.name))
-                        .children(top.take()),
+                    heading(provider.name)
+                        .id(SharedString::from(format!("limits-provider-{index}")))
+                        .test_support(),
                 );
             for block in provider.blocks() {
                 group = group.child(block.render(layout, window, cx));
@@ -221,9 +219,7 @@ impl RhoApp {
                 .children((index > 0).then(Separator::horizontal))
                 .child(group);
         }
-        // Without a provider they have a line of their own.
-        list.children(top.map(|controls| h_flex().w_full().child(controls)))
-            .children(has_notices.then_some(notices))
+        list.children(has_notices.then_some(notices))
     }
 }
 
