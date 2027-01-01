@@ -11,7 +11,7 @@ use gpui_kit::{
     TouchEvent, TouchPhase, Window,
 };
 use rho_ui_core::{
-    fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
+    fake_daemon::{tree_handoff, tree_start, tree_turn, Answers, Script, TreeChange},
     Attachment, Entry, Prompt, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
@@ -733,7 +733,7 @@ fn a_rewind_asks_with_its_plan_then_says_what_it_did() {
 /// the row the user means, by the tree as it then is.
 #[test]
 fn the_history_tab_lists_the_tree_and_moves_along_it() {
-    // start ─ u0 ─┬─ u1b ─ u2b   (a branch left behind)
+    // start ─ u0 ─┬─ switch ─ u1b ─ u2b   (a branch left behind)
     //             └─ u1          (current)
     // The tree's prompts, as the transcript's fake replay doesn't say them.
     let asked = |mut row: rho_ui_core::SessionTreeRow, text: &str| {
@@ -750,8 +750,9 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
             tree_turn("u0", "start", Some("cp0")),
             "Question 0: what does this do?",
         ),
+        tree_handoff("switch", "u0", ("test", "alpha"), ("test", "beta")),
         asked(
-            tree_turn("u1b", "u0", None),
+            tree_turn("u1b", "switch", None),
             "Walk me through the tree it returns, one level at a time, with an example",
         ),
         asked(tree_turn("u2b", "u1b", None), "Now draw it"),
@@ -767,7 +768,9 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
         is_visible(window, "history-row-u1")
     });
     ui.act(|window, _| assert!(!is_visible(window, "history-row-u1b")));
-    ui.click("history-branch-u1b");
+    let branch = ui.label("history-branch-switch").unwrap();
+    assert!(branch.contains("beta"), "{branch}");
+    ui.click("history-branch-switch");
     let order = ui
         .cx
         .update_window(ui.window, |_, window, _| {
@@ -852,7 +855,11 @@ fn history_finds_text_past_the_summary_in_a_folded_group() {
         rows.push(row);
     }
     rows.push(tree_turn("u1", "report", None));
-    let (mut ui, _) = open_with_tree("history-search", rows, "u1");
+    let (mut ui, _) = open_with_tree("history-search", rows.clone(), "u1");
+    // The full read sees a different tip from the summary. Only the retry
+    // can return a matching tree, without another change to the transcript.
+    let session = SessionId::from("old");
+    ui.fake().set_tree(&session, rows.clone(), "report");
     ui.toggle_panel_key();
     open_from_menu(&mut ui, "History");
     ui.wait_until("the folded messages", |window, _, _| {
@@ -861,6 +868,11 @@ fn history_finds_text_past_the_summary_in_a_folded_group() {
     ui.act(|window, _| assert!(!is_visible(window, "history-row-report")));
     ui.click("history-search");
     ui.act(|window, cx| window.input("Touchdown", cx));
+    ui.wait_until("retry after a stale read", |window, _, _| {
+        is_visible(window, "history-retry")
+    });
+    ui.fake().set_tree(&session, rows, "u1");
+    ui.click("history-retry");
     ui.wait_until("only the matching message", |window, _, _| {
         is_visible(window, "history-row-report") && !is_visible(window, "history-row-u1")
     });
