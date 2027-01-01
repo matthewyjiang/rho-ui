@@ -22,6 +22,7 @@ struct Stack {
     /// The height of a request that nothing limits. The scroll view starts
     /// from it: what it gets of that is the request's limit in turn.
     request: Signal<Option<Points>>,
+    open: Open,
 }
 
 impl Stack {
@@ -29,6 +30,35 @@ impl Stack {
     fn rest(self) -> Points {
         self.extras.get() + GROUP
     }
+}
+
+/// Room for the request above the composer. The stack scroll sizes itself to
+/// the card, so its viewport cannot be this cap: that shrinks the card, then
+/// the stack, then the card again, and the first option ends as a sliver.
+fn room_for_card(stack: Stack) -> Points {
+    let header = if crate::composer::hide_header(stack.open) {
+        px(0.)
+    } else if crate::composer::compact(stack.open) {
+        px(44.)
+    } else {
+        crate::composer::header_height()
+    };
+    let composer = px(48.).max(px(22.) * font_scale() + px(26.)) + safe_area().bottom;
+    let below = if stack.open.writable() {
+        stack.open.message_box.get().max(composer)
+    } else if keyboard_height() > px(0.) {
+        px(0.)
+    } else {
+        safe_area().bottom
+    };
+    (window().height
+        - keyboard_height()
+        - safe_area().top
+        - header
+        - below
+        - stack.extras.get()
+        - GROUP)
+        .max(px(0.))
 }
 
 /// The input stays below this viewport, even when the approval and the quote
@@ -39,6 +69,7 @@ pub(crate) fn stack(open: Open, extras: View) -> impl IntoElement {
         viewport: signal(px(0.)),
         extras: signal(px(0.)),
         request: signal(None),
+        open,
     };
     provide_context(stack);
     let current = computed(move || open.inputs.with(|q| q.first().map(|p| p.id)));
@@ -418,10 +449,6 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
         gap,
     } = room;
     const PAD: Points = px(16.);
-    let more = || nsh_core::FadingEdge {
-        start: px(0.),
-        end: BODY * font_scale(),
-    };
     let stack = use_context::<Stack>();
     let outer = stack.map_or_else(element_ref, |s| s.scroll);
     let details = element_ref();
@@ -429,16 +456,20 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
     let actions = signal(px(0.));
     let fixed = move || actions.get() + PAD * 2. + gap;
     let minimum = move || {
-        let title = question.get().min(px(44.) * font_scale());
+        // The title and one choice stay readable. Capping the title let the
+        // first option sit as a faded sliver under the actions at large type.
+        let title = question.get();
+        let choice = px(44.).max(px(22.) * font_scale() + px(16.));
         fixed()
             + if let Field::Inside(_) = field {
                 title.max(asked.get()).max(controls::field_height())
             } else {
-                title
+                title + choice
             }
     };
-    let room =
-        computed(move || stack.map_or_else(|| viewport.get(), |s| s.viewport.get() - s.rest()));
+    // The stack sizes itself from this card, so its viewport cannot be the
+    // cap: that shrinks the card, then the stack, then the card again.
+    let room = computed(move || stack.map_or_else(|| viewport.get(), room_for_card));
     let pinned = computed(move || room.get() >= minimum());
     effect(move || {
         if !pinned.get() {
@@ -461,10 +492,7 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
             outer.scroll_to_offset(over + content.get() + gap + top.get(), false);
         }
     });
-    let height = move || {
-        let cap = (window().height - keyboard_height()) * 0.65;
-        (content.get() + fixed()).min(cap.max(minimum()))
-    };
+    let height = move || (content.get() + fixed()).min(room.get().max(minimum()));
     if let Some(stack) = stack {
         effect(move || stack.request.set(Some(height())));
         cleanup(move || stack.request.set(None));
@@ -476,11 +504,10 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
         .child(
             scroll()
                 .element_ref(&details)
-                .fading_edge_length(more)
                 .scrollable(move || pinned.get())
                 .max_h(move || {
                     if pinned.get() {
-                        viewport.get() - fixed()
+                        (room.get() - fixed()).max(px(0.))
                     } else {
                         content.get()
                     }
@@ -519,7 +546,10 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
             if field.focused() {
                 Default::default()
             } else {
-                more()
+                nsh_core::FadingEdge {
+                    start: px(0.),
+                    end: BODY,
+                }
             }
         })
         .keyboard_taps(KeyboardTaps::Handled)
@@ -1171,5 +1201,46 @@ mod tests {
         app.press("label:Rust")?;
         app.press("id:request >> label:Send")?;
         app.wait_for_gone("id:request", std::time::Duration::from_secs(5))
+    }
+
+    /// The first choice stays readable at large type, not a faded sliver under the title.
+    #[test]
+    fn the_first_choice_stays_readable_at_large_type() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = crate::tests::phone(&desk, None);
+        app.set_viewport(size(px(393.), px(852.)))?;
+        app.set_environment("xxl", |e| {
+            e.safe_area.top = px(59.);
+            e.safe_area.bottom = px(34.);
+            e.font_scale = 47. / 17.;
+        })?;
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        desk.ask("atlas", "Configure the project");
+        app.wait_for("label:Rust")?;
+        let title = app
+            .screen()
+            .layout("text:Which language should the tool use?")?
+            .unwrap()
+            .bounds;
+        let rust = app.screen().layout("label:Rust")?.unwrap().bounds;
+        let composer = app.screen().layout("id:composer")?.unwrap().bounds;
+        let send = app
+            .screen()
+            .layout("id:request >> label:Send")?
+            .unwrap()
+            .bounds;
+        let line = px(22.) * (47. / 17.);
+        assert!(
+            rust.top() >= title.bottom(),
+            "Rust starts under the question title: title {title:?} rust {rust:?}"
+        );
+        assert!(
+            rust.top() + line <= send.top().min(composer.top()),
+            "Rust is clipped under the title or the actions: title {title:?} rust {rust:?} send {send:?} composer {composer:?}"
+        );
+        Ok(())
     }
 }

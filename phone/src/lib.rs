@@ -642,8 +642,8 @@ fn page_notices(open: session::Open) -> View {
                             .flex_1()
                             .min_w(px(0.))
                             .text_size(SMALL)
-                            .text_color(ink)
-                            .truncate(),
+                            .line_height(px(20.))
+                            .text_color(ink),
                     )
             },
         ))
@@ -1158,6 +1158,45 @@ mod tests {
             "Filter should grow with Dynamic Type: {filter:?}"
         );
         Ok(())
+    }
+
+    /// The last session row can scroll fully above Search, including the stacked bar.
+    #[test]
+    fn home_rows_scroll_above_search_at_large_type() -> Result<(), String> {
+        let desk = FakeMachine::start();
+        for (id, title) in [
+            ("atlas", "Chart routes"),
+            ("first", "first"),
+            ("garden", "Garden"),
+            ("harbor", "Harbor"),
+            ("meadow", "Meadow"),
+        ] {
+            desk.save_session(id, title);
+        }
+        let mut app = phone(&desk, None);
+        app.set_viewport(size(px(393.), px(852.)))?;
+        app.set_environment("xxl", |e| {
+            e.safe_area.top = px(59.);
+            e.safe_area.bottom = px(34.);
+            e.font_scale = 47. / 17.;
+        })?;
+        app.wait_for("id:home-list")?;
+        app.wait_for("label:Meadow")?;
+        let clear = |app: &mut Headless, cover: &str, row: &str| -> Result<(), String> {
+            if let Err(err) = app.scroll("id:home-list", px(10000.))
+                && !err.contains("cannot scroll")
+            {
+                return Err(err);
+            }
+            let cover = app.screen().layout(cover)?.unwrap().bounds;
+            let row = app.screen().layout(row)?.unwrap().bounds;
+            assert!(row.bottom() <= cover.top(), "{row:?} stays under {cover:?}");
+            Ok(())
+        };
+        clear(&mut app, "label:Search", "label:Chart routes")?;
+        app.press("label:Search")?;
+        app.wait_for("id:search-input")?;
+        clear(&mut app, "id:search-input", "label:Chart routes")
     }
 
     #[test]

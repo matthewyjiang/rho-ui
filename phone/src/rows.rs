@@ -302,7 +302,11 @@ pub fn rows(
     )
     .keys(move || lines.with(|lines| lines.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()))
     .estimated_item_size(scale(px(60.)))
-    .content_padding_bottom(move || keyboard_height() + controls.get() + actions.height.get())
+    .content_padding_bottom(move || {
+        keyboard_height()
+            + controls.get().max(crate::search::overlay_height())
+            + actions.height.get()
+    })
     .flex_1()
     .content_padding_top(px(4.))
     .fading_edge_length(|| nsh_core::FadingEdge {

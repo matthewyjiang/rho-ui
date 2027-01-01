@@ -26,6 +26,24 @@ fn field_height() -> Points {
     HEIGHT.max(px(22.) * font_scale() + px(26.))
 }
 
+/// The home list reserves this much, so its last row can scroll fully above
+/// Search. Large type stacks Filter and Cancel, which is taller than the
+/// idle bar; the list keeps that room so opening Search does not cover a row.
+pub(crate) fn overlay_height() -> Points {
+    let field = field_height();
+    let bar = if font_scale() > 1.3 {
+        field + SIBLING + field
+    } else {
+        field.max(HEIGHT)
+    };
+    let below = if keyboard_height() > px(0.) {
+        px(10.)
+    } else {
+        safe_area().bottom
+    };
+    px(24.) + bar + below
+}
+
 pub fn controls(
     query: Signal<String>,
     filter: Signal<Option<Filter>>,
