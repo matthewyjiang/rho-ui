@@ -16,27 +16,6 @@ mod exit;
 mod experimental;
 mod extensions;
 
-enum Detail {
-    Runtime(runtimes::Detail),
-    Extension(extensions::Detail),
-}
-
-impl Detail {
-    fn tab(&self) -> Tab {
-        match self {
-            Self::Runtime(_) => Tab::Runtimes,
-            Self::Extension(_) => Tab::Extensions,
-        }
-    }
-
-    fn title(&self) -> SharedString {
-        match self {
-            Self::Runtime(detail) => detail.runtime.name().into(),
-            Self::Extension(detail) => detail.name.clone(),
-        }
-    }
-}
-
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -131,6 +110,27 @@ pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use triggers::TriggersFields;
 use worktrees::WorktreesFields;
+
+enum Detail {
+    Runtime(runtimes::Detail),
+    Extension(extensions::Detail),
+}
+
+impl Detail {
+    fn tab(&self) -> Tab {
+        match self {
+            Self::Runtime(_) => Tab::Runtimes,
+            Self::Extension(_) => Tab::Extensions,
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::Runtime(detail) => detail.runtime.name().into(),
+            Self::Extension(detail) => detail.name.clone(),
+        }
+    }
+}
 
 /// How much of the window the dialog takes in each direction, so a large
 /// window gets a large dialog: 900 x 600 px in the default 1200 x 800 window.

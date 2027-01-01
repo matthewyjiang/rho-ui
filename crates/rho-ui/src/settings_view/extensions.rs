@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, App, Context, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, WeakEntity,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
