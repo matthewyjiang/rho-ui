@@ -33,7 +33,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord, SessionId};
 
@@ -518,12 +518,8 @@ fn away_row(
     let keywords = [bot.name.clone()];
     SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
-        let name = div()
-            .min_w_0()
-            .truncate()
-            .font_semibold()
-            .child(bot.name.clone());
-        let line = h_flex().h_6().gap(space::SIBLING).child(name);
+        let name = div().min_w_0().font_semibold().child(bot.name.clone());
+        let on = tag.clone().map(|tag| on_machine(tag, cx));
         let why = why.clone().map(|why| {
             div()
                 .id(key.element("bot-away"))
@@ -532,20 +528,15 @@ fn away_row(
                 .text_color(theme.muted_foreground)
                 .child(why)
         });
-        let body = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(space::PART)
-            .child(line.children(tag.clone().map(|tag| on_machine(tag, cx))))
-            .children(why);
-        head(
-            face(Portrait::new(bot.face, bot.look.as_ref()), FACE),
-            body,
-            div(),
-        )
-        .id(key.element("bot-row"))
-        .test_support()
-        .aria_label(bot.name.clone())
+        let under = [
+            on.map(IntoElement::into_any_element),
+            why.map(IntoElement::into_any_element),
+        ];
+        let mark = face(Portrait::new(bot.face, bot.look.as_ref()), FACE);
+        bot_head(mark, name, div(), under)
+            .id(key.element("bot-row"))
+            .test_support()
+            .aria_label(bot.name.clone())
     })
     .keywords(keywords)
 }
@@ -642,19 +633,32 @@ impl BotRow {
             Some(_) => theme.danger,
             None => theme.muted_foreground,
         };
-        let name = SharedString::from(self.bot.name.clone());
-        let narrow = options.layout().is_vertical();
         let on = self.tag.clone().map(|tag| on_machine(tag, cx));
         let status = status.map(|status| {
             div()
                 .id(self.machine.element("bot-status"))
                 .test_support()
                 .aria_label(status)
-                .flex_shrink_0()
                 .text_color(color)
                 .child(status)
         });
-        let notes = [
+        let facts = (status.is_some() || on.is_some()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_x(space::SIBLING)
+                .children(status)
+                .children(on)
+                .into_any_element()
+        });
+        // Beside the name it would leave that little room.
+        let narrow = options.layout().is_vertical();
+        let (below, beside) = if narrow {
+            (self.button(), None)
+        } else {
+            (None, self.button())
+        };
+        let under = [
+            facts,
             why.cloned().map(|why| {
                 div()
                     .id(self.machine.element("bot-why"))
@@ -681,49 +685,27 @@ impl BotRow {
                     .render(cx)
                     .into_any_element()
             }),
+            // Kit would stretch it over the row.
+            below.map(|button| h_flex().child(button).into_any_element()),
         ];
-        let notes = notes.into_iter().flatten();
+        let end = h_flex()
+            .flex_shrink_0()
+            .gap(space::SIBLING)
+            .children(beside)
+            .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
+                end.child(self.edit())
+            })
+            .child(self.menu());
         let mark = face(Portrait::from(&self.bot), FACE);
-        let end = |button: Option<Button>| {
-            h_flex()
-                .flex_shrink_0()
-                .gap(space::SIBLING)
-                .children(button)
-                .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
-                    end.child(self.edit())
-                })
-                .child(self.menu())
-        };
-        let line = h_flex().min_h_6().child(self.title(options));
-        let body = v_flex().gap(space::PART);
-        let row = if narrow {
-            // All but the name goes under it, across the row.
-            let under = body
-                .pl(rems(FACE.0 + space::PART.0))
-                .text_sm()
-                .children(status)
-                .children(on)
-                .children(notes)
-                // Kit would stretch it over the row.
-                .children(self.button().map(|button| h_flex().child(button)));
-            let name = line.flex_1().min_w_0();
-            (v_flex().w_full().gap(space::PART))
-                .child(head(mark, name, end(None)))
-                .child(under)
-        } else {
-            let line = line.gap(space::SIBLING).children(status).children(on);
-            let body = body.flex_1().min_w_0().child(line).children(notes);
-            head(mark, body, end(self.button()))
-        };
-        row.id(self.machine.element("bot-row"))
+        bot_head(mark, self.title(), end, under)
+            .id(self.machine.element("bot-row"))
             .test_support()
-            .aria_label(name)
+            .aria_label(self.bot.name.clone())
             .into_any_element()
     }
 
-    /// Its name, which opens its Rho chat, and wraps where the row is narrow.
-    fn title(&self, options: &RenderOptions) -> Button {
-        let narrow = options.layout().is_vertical();
+    /// Its name, which opens its Rho chat.
+    fn title(&self) -> Button {
         let name = SharedString::from(self.bot.name.clone());
         let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
         Button::new(self.machine.element("bot-open"))
@@ -735,9 +717,8 @@ impl BotRow {
             .child(
                 div()
                     .min_w_0()
+                    .whitespace_normal()
                     .font_semibold()
-                    .when(narrow, Styled::whitespace_normal)
-                    .when(!narrow, Styled::truncate)
                     .child(name),
             )
             .on_click(move |_, window, cx| {
@@ -886,6 +867,32 @@ fn head(mark: impl IntoElement, body: impl IntoElement, end: impl IntoElement) -
         .child(mark)
         .child(body)
         .child(end)
+}
+
+/// The row of a bot: its `name` whole beside the `end`, and what is `under`
+/// it across the row.
+fn bot_head(
+    mark: impl IntoElement,
+    name: impl IntoElement,
+    end: impl IntoElement,
+    under: impl IntoIterator<Item = Option<AnyElement>>,
+) -> Div {
+    let name = h_flex().flex_1().min_w_0().min_h_6().child(name);
+    let mut under = under.into_iter().flatten().peekable();
+    let some = under.peek().is_some();
+    v_flex()
+        .w_full()
+        .gap(space::PART)
+        .child(head(mark, name, end))
+        .when(some, |row| {
+            row.child(
+                v_flex()
+                    .pl(rems(FACE.0 + space::PART.0))
+                    .gap(space::PART)
+                    .text_sm()
+                    .children(under),
+            )
+        })
 }
 
 /// The page a row changes.
