@@ -563,7 +563,7 @@ impl HistorySurface {
             .pl(inset(indent, 0.5))
             .pr_2()
             .py_1()
-            .when(open, |item| item.py_2())
+            .when(open, Styled::py_2)
             .rounded(cx.theme().radius)
             .selected(open)
             .on_click(move |_, window, cx| {
@@ -580,7 +580,7 @@ impl HistorySurface {
         v_flex()
             .w_full()
             .px_2()
-            .when(open, |v| v.py_1())
+            .when(open, Styled::py_1)
             .child(item)
             .into_any_element()
     }
@@ -656,7 +656,7 @@ impl HistorySurface {
                     button
                         .secondary()
                         .with_size(TOOL)
-                        .compact()
+                        .px_1()
                         .disabled(shown.moves == Moves::Wait)
                 }))
                 .into_any_element()
