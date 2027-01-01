@@ -113,8 +113,6 @@ impl Pair {
     pub fn empty(self) -> impl IntoElement {
         view()
             .flex_1()
-            .pl(|| safe_area().left)
-            .pr(|| safe_area().right)
             .pb(move || safe_area().bottom)
             .child(panel(Step::Ready, true, move || self.show(None)))
     }

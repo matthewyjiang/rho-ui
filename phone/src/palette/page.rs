@@ -1,8 +1,8 @@
 use super::{Choice, Paint, apply, group};
 use crate::{
     controls::{
-        MARGIN, page_scroll, page_width, row as page_row, row_chevron, row_detail, row_title,
-        segmented, segments_fit, sides,
+        page_scroll, page_width, row as page_row, row_chevron, row_detail, row_title, segmented,
+        segments_fit, sides,
     },
     design::{GROUP, Icon, PART, SIBLING, SMALL, chat_fill, icon, ink, quiet, shows_on},
 };
@@ -66,25 +66,28 @@ pub(crate) fn page() -> impl IntoElement {
     let tab = signal(None);
     let shown = move || tab.get().unwrap_or_else(dark);
     page_scroll(
-        sides(view())
-            .pt(SIBLING)
-            .child(segmented(
-                &APPEARANCES,
-                move || pair.get().mode,
-                || segments_fit(&APPEARANCES.map(|(_, label)| label), page_width()),
-                move |mode| {
-                    apply(
-                        pair,
-                        Choice {
-                            mode,
-                            ..pair.get_untracked()
+        view()
+            .child(
+                sides(view())
+                    .pt(SIBLING)
+                    .child(segmented(
+                        &APPEARANCES,
+                        move || pair.get().mode,
+                        || segments_fit(&APPEARANCES.map(|(_, label)| label), page_width()),
+                        move |mode| {
+                            apply(
+                                pair,
+                                Choice {
+                                    mode,
+                                    ..pair.get_untracked()
+                                },
+                            );
+                            tab.set(None)
                         },
-                    );
-                    tab.set(None)
-                },
-            ))
-            .child(dynamic(move || sample(pair.get().paint(shown()), shown())))
-            .child(halves(pair, tab))
+                    ))
+                    .child(dynamic(move || sample(pair.get().paint(shown()), shown())))
+                    .child(halves(pair, tab)),
+            )
             .child(dynamic(move || list(pair, shown()))),
     )
 }
@@ -136,42 +139,38 @@ fn halves(pair: Signal<Choice>, tab: Signal<Option<bool>>) -> impl IntoElement {
 }
 
 fn list(pair: Signal<Choice>, d: bool) -> impl IntoElement {
-    view()
-        .pt(SIBLING)
-        // The rows have side margins of their own, as all rows do.
-        .mx(-MARGIN)
-        .children(group(d).iter().map(move |p| {
-            let selected = move || pair.get().paint(d).name == p.name;
-            page_row(button())
-                .accessibility_label(p.name.clone())
-                .selected(selected)
-                .gap(px(14.))
-                .active(|s| s.opacity(0.65))
-                .on_press(move || {
-                    let mut next = pair.get_untracked();
-                    next.select(d, p);
-                    apply(pair, next)
-                })
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(PART)
-                        .px_2()
-                        .h(px(28.))
-                        .rounded(px(8.))
-                        .bg(p.role("background"))
-                        .border_1()
-                        .border_color(p.role("border"))
-                        .children(
-                            ["primary", "keyword", "string", "red"]
-                                .map(|k| view().size(px(9.)).rounded_full().bg(p.role(k))),
-                        ),
-                )
-                .child(row_title(p.name.clone()).flex_1())
-                .child(when(selected, || icon(Icon::Check, 20., ink)))
-        }))
+    view().pt(SIBLING).children(group(d).iter().map(move |p| {
+        let selected = move || pair.get().paint(d).name == p.name;
+        page_row(button())
+            .accessibility_label(p.name.clone())
+            .selected(selected)
+            .gap(px(14.))
+            .active(|s| s.opacity(0.65))
+            .on_press(move || {
+                let mut next = pair.get_untracked();
+                next.select(d, p);
+                apply(pair, next)
+            })
+            .child(
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(PART)
+                    .px_2()
+                    .h(px(28.))
+                    .rounded(px(8.))
+                    .bg(p.role("background"))
+                    .border_1()
+                    .border_color(p.role("border"))
+                    .children(
+                        ["primary", "keyword", "string", "red"]
+                            .map(|k| view().size(px(9.)).rounded_full().bg(p.role(k))),
+                    ),
+            )
+            .child(row_title(p.name.clone()).flex_1())
+            .child(when(selected, || icon(Icon::Check, 20., ink)))
+    }))
 }
 
 /// A chat in the theme `p`.
