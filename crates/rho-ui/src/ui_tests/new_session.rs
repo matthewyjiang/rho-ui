@@ -752,7 +752,7 @@ fn send_waits_for_the_machine_to_clone_the_project() {
         },
     );
     ui.wait_until("connected", |w, _, _| is_visible(w, "session-studio-s1"));
-    ui.click("new-session");
+    ui.choose_new("Session");
     open_project_window(&mut ui);
     let row: &'static str = format!("project-local:{}", local.display()).leak();
     ui.wait_until("origin", |w, _, _| {
@@ -1258,9 +1258,7 @@ fn tab_out_of_the_project_search_clears_its_highlight() {
 /// keystroke from the session being written in.
 #[test]
 fn finishing_a_closed_clone_keeps_the_session_and_its_keyboard() {
-    check_closed_clone("ns-closed-palette", |ui| {
-        ui.act(|w, cx| w.dispatch_action(Box::new(crate::keys::AddProject), cx));
-    });
+    check_closed_clone("ns-closed-menu", |ui| ui.choose_new("Project"));
 }
 
 #[test]
@@ -1292,7 +1290,7 @@ fn check_closed_clone(name: &'static str, open: impl FnOnce(&mut Harness)) {
         },
     );
     ui.wait_until("saved session", |w, _, _| is_visible(w, "session-local-s1"));
-    ui.click("new-session");
+    ui.choose_new("Session");
     ui.wait_until("empty draft", |w, _, _| is_visible(w, "draft-add-project"));
     open(&mut ui);
     ui.wait_until("add a project", |w, _, _| is_visible(w, "add-project"));

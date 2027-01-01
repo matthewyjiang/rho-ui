@@ -1755,7 +1755,7 @@ fn new_session_runs_a_turn_through_an_approval() {
 
     ui.click("new");
     ui.wait_until("the New menu", |window, _, _| {
-        menu_labels(window) == ["Session", "Lead", "Bot"]
+        menu_labels(window) == ["Session", "Lead", "Bot", "Project"]
     });
     ui.shot("new");
     ui.act(|window, cx| window.press("enter", cx));

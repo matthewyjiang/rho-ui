@@ -2,6 +2,8 @@
 title: Projects
 ---
 
+Choose **New → Project** to clone a repository or open a folder. In the command palette, choose **Add a project…**.
+
 Every folder in a machine's clone folder is a project. The clone folder is `$RHO_HOME/projects` unless you set another in **Settings → Machines**. Rho UI looks again each time you start a new session, and skips hidden folders. Since the folder puts a project on the list, removing it from the list does nothing: move or delete the folder instead.
 
 Cloning uses the selected machine's Git credentials. `owner/repo` and `github.com/owner/repo` mean GitHub over HTTPS. Hidden folders appear only when you type a name starting with `.`.

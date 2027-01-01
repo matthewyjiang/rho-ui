@@ -1,4 +1,4 @@
-//! The same choices above the sidebar and on an empty page.
+//! The sidebar’s New menu and the three choices it shares with the empty page.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::SelectDown;
@@ -125,37 +125,50 @@ pub(crate) fn button() -> impl IntoElement {
             let inset = (space::PART + space::SIBLING).to_pixels(window.rem_size());
             let content = (width - inset * 2.).max(gpui_kit::Pixels::ZERO);
             let menu = menu.accessibility_label("New").min_w(width).max_w(width);
-            choices().into_iter().fold(menu, |menu, choice| {
-                let Choice {
-                    name,
-                    caption,
-                    icon,
-                    action,
-                    ..
-                } = choice;
-                // The key belongs on the title line so the caption can wrap across the full row.
-                let binding = action.boxed_clone();
-                menu.item(
-                    PopupMenuItem::element(move |window, cx| {
-                        let shortcut =
-                            Kbd::binding_for_action(binding.as_ref(), Some("RhoApp"), window);
-                        h_flex()
-                            .gap(space::GROUP)
-                            .min_w_0()
-                            .w(content)
-                            .px(space::PART)
-                            .pt_1p5()
-                            .pb(space::SIBLING)
-                            .child(icon(rems(1.25)))
-                            .child(label(name, caption, shortcut, cx))
-                    })
-                    .accessibility_label(name)
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    }),
-                )
-            })
+            let menu = choices().into_iter().fold(menu, |menu, choice| {
+                menu.item(menu_item(
+                    choice.name,
+                    choice.caption,
+                    choice.icon,
+                    choice.action,
+                    content,
+                ))
+            });
+            menu.separator().item(menu_item(
+                "Project",
+                "Clone a repo or open a folder",
+                |size| Icon::new(IconName::Folder).size(size).into_any_element(),
+                Box::new(crate::keys::AddProject),
+                content,
+            ))
         })
+}
+
+fn menu_item(
+    name: &'static str,
+    caption: &'static str,
+    icon: fn(Rems) -> AnyElement,
+    action: Box<dyn Action>,
+    content: gpui_kit::Pixels,
+) -> PopupMenuItem {
+    // The key belongs on the title line so the caption can wrap across the full row.
+    let binding = action.boxed_clone();
+    PopupMenuItem::element(move |window, cx| {
+        let shortcut = Kbd::binding_for_action(binding.as_ref(), Some("RhoApp"), window);
+        h_flex()
+            .gap(space::GROUP)
+            .min_w_0()
+            .w(content)
+            .px(space::PART)
+            .pt_1p5()
+            .pb(space::SIBLING)
+            .child(icon(rems(1.25)))
+            .child(label(name, caption, shortcut, cx))
+    })
+    .accessibility_label(name)
+    .on_click(move |_, window, cx| {
+        window.dispatch_action(action.boxed_clone(), cx);
+    })
 }
 
 pub(crate) fn empty(root: &FocusHandle, window: &Window, cx: &App) -> impl IntoElement {

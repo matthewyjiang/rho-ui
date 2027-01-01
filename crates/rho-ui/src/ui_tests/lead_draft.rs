@@ -482,7 +482,7 @@ fn a_lead_can_uncheck_a_project_while_cloning_it() {
     remote.daemon.hold(Answers::Clones);
     let gpu = Remote::start();
     let mut ui = open_on_three_machines(Projects::of([&local]), tmp.path(), &remote, &gpu);
-    ui.click("new-lead");
+    ui.choose_new("Lead");
     ui.wait_until("new lead", draft_on(MachineId::local()));
     show_window(&mut ui);
     let row = project_row(&MachineId::local(), &local);
