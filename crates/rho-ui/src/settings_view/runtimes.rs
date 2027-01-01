@@ -345,6 +345,7 @@ fn built_in(view: WeakEntity<SettingsView>) -> Section {
                     )
                     .child(
                         Button::new("runtime-choose-models")
+                            .ml_auto()
                             .outline()
                             .with_size(options.size())
                             .label("Choose models…")
