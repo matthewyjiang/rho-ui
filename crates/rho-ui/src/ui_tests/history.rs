@@ -807,3 +807,24 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
     click(&mut ui, "history-continue-u0".into());
     wait_for_changes(&mut ui, &[select("u2b"), select("u0")]);
 }
+
+/// A wheel fling must reach prompts that have never been drawn. Otherwise
+/// the measured part of a long history acts like the whole conversation.
+#[test]
+fn history_scrolls_past_the_first_screen() {
+    let mut rows = vec![tree_start("start"), tree_turn("u0", "start", None)];
+    for n in 1..1000 {
+        rows.push(tree_turn(&format!("u{n}"), &format!("u{}", n - 1), None));
+    }
+    let (mut ui, _) = open_with_tree("long-history", rows, "u999");
+    ui.toggle_panel_key();
+    open_from_menu(&mut ui, "History");
+    ui.wait_until("the first prompt", |window, _, _| {
+        is_visible(window, "history-row-u0")
+    });
+    let height = ui.bounds_of("history-row-u0").size.height;
+    let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(Pixels::ZERO, -height * 1001.));
+    ui.act(|window, cx| window.scroll("history-page", down, cx));
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "history-row-u999")));
+}
