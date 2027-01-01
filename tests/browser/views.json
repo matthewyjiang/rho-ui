@@ -77,6 +77,7 @@
   "settings-mcp-add": { "from": "settings-mcp", "open": ["mcp-add"], "shows": "mcp-name" },
   "settings-hooks": { "from": "settings-mcp", "open": ["Hooks"], "shows": "hooks-file-user" },
   "settings-extensions": { "from": "settings", "open": ["Extensions"], "shows": "extension-open-user/rtk" },
+  "settings-extension-add": { "from": "settings-extensions", "open": ["extension-add"], "shows": "extension-continue" },
   "settings-extension-detail": { "from": "settings-extensions", "open": ["extension-open-user/rtk"], "shows": "extension-user/rtk-show_note" },
   "settings-extension-choice": { "from": "settings-extension-detail", "open": ["extension-user/rtk-detail"], "shows": "full" },
   "settings-extension-review": { "from": "settings-extensions", "open": ["extension-toggle-user/advisor"], "shows": "confirm-ok" },

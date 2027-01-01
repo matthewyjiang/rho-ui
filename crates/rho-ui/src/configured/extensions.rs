@@ -12,6 +12,10 @@ pub(crate) enum ExtensionChange {
 }
 
 pub(crate) enum ExtensionWrite {
+    Apply(
+        rho_ui_core::ExtensionsApplyParams,
+        futures::channel::oneshot::Sender<()>,
+    ),
     Approval(ExtensionsSetEnabledParams),
     Setting(ExtensionsSetSettingParams),
 }
@@ -49,7 +53,15 @@ impl Configured {
         cx.spawn(async move |this, cx| {
             let mut write = write;
             loop {
+                let mut applied = None;
                 let (workspace, result) = match write {
+                    ExtensionWrite::Apply(params, done) => {
+                        applied = Some(done);
+                        (
+                            params.request.workspace.clone(),
+                            daemon.apply_extension(&params).await,
+                        )
+                    }
                     ExtensionWrite::Approval(params) => (
                         params.workspace.clone(),
                         daemon.set_extension_enabled(params).await,
@@ -77,6 +89,9 @@ impl Configured {
                                 .filter(|read| read.workspace == workspace)
                             {
                                 read.extensions = Answer::Listed(entries);
+                                if let Some(done) = applied {
+                                    let _ = done.send(());
+                                }
                                 cx.notify();
                                 return None;
                             }

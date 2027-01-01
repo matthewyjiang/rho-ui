@@ -140,7 +140,7 @@ pub(crate) struct Reading {
     /// The hooks of each file listed, which Add and Edit start from.
     pub(crate) hook_entries: HookEntries,
     pub(crate) plugins: Answer<Vec<Plugin>>,
-    pub(crate) extensions: Answer<Vec<rho_ui_core::ExtensionEntry>>,
+    pub(crate) extensions: Answer<rho_ui_core::ExtensionsListResponse>,
     pub(crate) agents: Answer<AgentsListResponse>,
     pub(crate) instructions: Answer<InstructionsFileGetResponse>,
     pub(crate) prompts: Answer<PromptTemplatesListResponse>,

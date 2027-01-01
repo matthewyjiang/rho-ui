@@ -140,6 +140,8 @@ const VIEWPORT_SHARE: f32 = 0.75;
 /// also has to leave the controls ([`CONTROL_REMS`]) their 2/5. Kit's dialog
 /// still shrinks below this to fit a smaller window.
 const MIN_WIDTH_REMS: f32 = 52.;
+/// Room for a GitHub repository URL in a plugin or extension source dialog.
+const SOURCE_WIDTH_REMS: f32 = 34.;
 // At 150% the twelve sidebar rows occupy 504 px and the search, machine
 // picker and insets occupy 144 px. The list scrolls in shorter windows.
 const MIN_HEIGHT_REMS: f32 = 27.;

@@ -123,10 +123,9 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         Permission::new("Runs", &d.runs, runs),
         Permission::new("Writes to", &d.writes, writes),
     ];
-    let warning = (!d.runs.is_empty()).then_some(
-        "These programs run with your permissions before command approval. They are not sandboxed.",
-    );
+    let warning = (!d.runs.is_empty()).then_some(WARNING);
     Review {
+        stakes: crate::confirm::Stakes::Change,
         icon: Lucide::FileCode,
         title: title.into(),
         confirm: "Turn on".into(),
@@ -153,4 +152,180 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
             target.send(ExtensionWrite::Approval(request), cx);
         },
     );
+}
+
+use crate::confirm::Stakes;
+use rho_ui_core::{
+    ExtensionAction as Action, ExtensionReview, ExtensionsApplyParams,
+    ExtensionsPrepareParams as Request,
+};
+
+const WARNING: &str =
+    "These programs run with your permissions before command approval. They are not sandboxed.";
+const OFF: &str = "Stays off until you turn it on.";
+
+pub(super) fn change(
+    target: Target,
+    request: Request,
+    preview: ExtensionReview,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (confirm, stakes, icon) = match request.action {
+        Action::Add { .. } => ("Add", Stakes::Change, Lucide::Plus),
+        Action::Update { .. } => ("Update", Stakes::Change, Lucide::FileCode),
+        Action::Remove { .. } => ("Remove", Stakes::Loss, Lucide::Trash),
+        _ => return,
+    };
+    let name = preview
+        .id
+        .split_once('/')
+        .map_or(preview.id.as_str(), |(_, name)| name);
+    let title = format!("{confirm} {name}?").into();
+    let id = preview.id.clone();
+    let change = ExtensionsApplyParams::new(request, preview.revision.clone());
+    let removing = stakes == Stakes::Loss;
+    Review {
+        icon,
+        stakes,
+        title,
+        confirm: confirm.into(),
+        other: None,
+    }
+    .ask(
+        window,
+        cx,
+        move |window, cx| {
+            let mut body = v_flex()
+                .text_sm()
+                .gap(space::SIBLING)
+                .text_color(cx.theme().muted_foreground);
+            if removing {
+                if preview.install.script_changed {
+                    body = body.child(
+                        div()
+                            .text_color(cx.theme().warning)
+                            .child("This copy differs from its recorded source."),
+                    );
+                }
+            } else {
+                body = body.child(declaration(&preview, window, cx));
+            }
+            body = body.child(metadata(&preview, stakes, window, cx));
+            let outcome = if removing {
+                preview.settings_path.as_ref().map_or_else(
+                    || "Settings are kept.".to_owned(),
+                    |path| format!("Settings are kept at {}.", path.display()),
+                )
+            } else if preview.update.as_ref().is_some_and(|u| u.enabled) {
+                if !preview.definition.runs.is_empty() {
+                    body = body.child(div().text_color(cx.theme().warning).child(WARNING));
+                }
+                "Stays on with these permissions.".into()
+            } else {
+                OFF.into()
+            };
+            body.child(div().text_color(cx.theme().foreground).child(outcome))
+        },
+        move |window, cx| target.apply(change, id, window, cx),
+    );
+}
+
+fn declaration(preview: &ExtensionReview, window: &Window, cx: &App) -> Div {
+    let d = &preview.definition;
+    let before = preview.update.as_ref().map(|u| &u.previous);
+    let width = text_width("Writes to", rems(0.875), window);
+    let mut body = v_flex().gap(space::PART);
+    if let Some(update) = &preview.update {
+        let changed = update.previous.runs != d.runs || update.previous.writes != d.writes;
+        let permissions = if changed {
+            "Permissions changed."
+        } else {
+            "Permissions unchanged."
+        };
+        let script = if update.script_changed {
+            "Script changed."
+        } else {
+            "Only other files changed."
+        };
+        body = body.child(
+            div()
+                .text_color(if changed {
+                    cx.theme().warning
+                } else {
+                    cx.theme().foreground
+                })
+                .child(format!("{permissions} {script}")),
+        );
+    } else if !d.description.is_empty() {
+        body = body.child(d.description.clone());
+    }
+    body.child(Permission::new("Runs", &d.runs, before.map(|d| d.runs.as_slice())).row(width, cx))
+        .child(
+            Permission::new("Writes to", &d.writes, before.map(|d| d.writes.as_slice()))
+                .row(width, cx),
+        )
+}
+
+fn transition(previous: Option<&str>, now: &str) -> String {
+    previous
+        .filter(|old| *old != now)
+        .map_or_else(|| now.to_owned(), |old| format!("{old} → {now}"))
+}
+
+fn metadata(p: &ExtensionReview, stakes: Stakes, window: &Window, cx: &App) -> Div {
+    let update = p.update.as_ref();
+    let width = text_width("Destination", rems(0.875), window);
+    let row = |label, value: String| {
+        Permission {
+            label,
+            value,
+            before: None,
+        }
+        .row(width, cx)
+    };
+    let mut body = v_flex().gap(space::PART);
+    if stakes != Stakes::Loss && !p.definition.version.is_empty() {
+        body = body.child(row(
+            "Version",
+            transition(
+                update.map(|u| u.previous.version.as_str()),
+                &p.definition.version,
+            ),
+        ));
+    }
+    if update.is_none() {
+        let scope = if p.id.starts_with("project/") {
+            "Only this project"
+        } else {
+            "All projects"
+        };
+        body = body.child(row("Applies to", scope.into()));
+    }
+    body = body.child(row("Source", p.install.source.clone()));
+    if let Some(path) = &p.install.path {
+        body = body.child(row("Path", path.clone()));
+    }
+    if let Some(commit) = &p.install.commit {
+        body = body.child(row(
+            "Commit",
+            transition(update.and_then(|u| u.previous_commit.as_deref()), commit),
+        ));
+    }
+    if let Some(url) = update
+        .and_then(|u| u.compare_url.as_ref())
+        .filter(|url| url.starts_with("https://github.com/"))
+    {
+        body = body.child(
+            gpui_kit::component::link::Link::new("extension-compare")
+                .href(url.clone())
+                .child("Compare"),
+        );
+    }
+    let label = if stakes == Stakes::Loss || update.is_some() {
+        "File"
+    } else {
+        "Destination"
+    };
+    body.child(row(label, p.destination.display().to_string()))
 }
