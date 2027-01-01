@@ -10371,6 +10371,86 @@ fn a_message_refused_after_stop_goes_back_in_the_composer() {
     assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
+fn arm_stop(ui: &mut Harness) {
+    ui.act(|window, cx| window.press("escape", cx));
+    assert_eq!(
+        ui.label("composer-stop").as_deref(),
+        Some("Press Escape again to stop")
+    );
+}
+
+fn stop_by_key(ui: &mut Harness) {
+    arm_stop(ui);
+    ui.act(|window, cx| window.press("escape", cx));
+}
+
+/// Holding Escape must not stop the turn, nor may a second press after expiry.
+#[test]
+fn only_two_distinct_escapes_close_together_stop_a_turn() {
+    use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+    let mut ui = Harness::start("esc-stop", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("a running turn", |s| s.running_turn().is_some());
+    ui.wait_for_answer();
+    let before = ui.bounds_of("composer-stop");
+    arm_stop(&mut ui);
+    assert_eq!(ui.bounds_of("composer-stop"), before);
+    ui.act(|window, cx| {
+        let repeat = KeyDownEvent {
+            keystroke: Keystroke::parse("escape").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(repeat.to_platform_input(), cx);
+    });
+    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.frame();
+    assert_eq!(ui.label("composer-stop").as_deref(), Some("Stop"));
+    assert!(ui.session().state().is_busy());
+    stop_by_key(&mut ui);
+    ui.wait_for_session("the stopped turn", |s| s.state() == &RunState::Cancelled);
+}
+
+/// After typing, sending or switching sessions, the next Escape must arm
+/// Stop again rather than cancel the turn. A click still stops it at once.
+#[test]
+fn changing_the_draft_or_leaving_the_session_disarms_stop() {
+    let mut ui = Harness::start("esc-draft", Script::default());
+    ui.wait_until("the session", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("attached", |s| !s.is_replaying());
+    ui.send("stream");
+    ui.wait_for_session("a running turn", |s| s.running_turn().is_some());
+    ui.wait_for_answer();
+    arm_stop(&mut ui);
+    ui.type_in("Wait for the tests");
+    assert_eq!(
+        ui.label("composer-send").as_deref(),
+        Some("Send after this step")
+    );
+    arm_stop(&mut ui);
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_session("the message, without stopping", |s| {
+        s.running_turn().is_some() && s.queue().messages.len() == 1
+    });
+    assert_eq!(ui.label("composer-stop").as_deref(), Some("Stop"));
+    arm_stop(&mut ui);
+    ui.click("session-local-old");
+    ui.click("session-local-s1");
+    ui.wait_until("the running session again", |window, _, _| {
+        is_visible(window, "composer-stop")
+    });
+    assert_eq!(ui.label("composer-stop").as_deref(), Some("Stop"));
+    ui.focus_composer();
+    arm_stop(&mut ui);
+    ui.click("composer-stop");
+    ui.wait_for_session("stopped by one click", |s| {
+        s.state() == &RunState::Cancelled
+    });
+}
+
 /// Stopped before its turn began, a message never ran: it comes back whole,
 /// above the draft typed since, and the user's own stop shows as no failure.
 #[test]
@@ -10389,7 +10469,7 @@ fn a_message_stopped_before_its_turn_began_comes_back_without_an_error() {
     ui.wait_for_session("its turn", |session| session.state().is_busy());
     ui.type_in("typed since");
     ui.paste(pasted_png(64, 36, BLUE));
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     ui.wait_until("the stop", |_, cx, app| {
         app.active_session()
             .is_some_and(|view| view.read(cx).session().state() == &RunState::Cancelled)
@@ -11513,8 +11593,8 @@ fn the_composer_completes_commands_and_skills() {
         &RunState::NeedsAction,
         "the turn runs on"
     );
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.wait_for_session("the next Escape to stop the turn", |session| {
+    stop_by_key(&mut ui);
+    ui.wait_for_session("two more presses to stop the turn", |session| {
         session.state() != &RunState::NeedsAction
     });
 }

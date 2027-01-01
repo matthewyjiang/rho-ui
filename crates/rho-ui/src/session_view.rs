@@ -51,6 +51,7 @@
 
 mod back;
 mod command_refresh;
+mod escape;
 mod find_bar;
 mod header_menu;
 pub(crate) mod held_rows;
@@ -68,6 +69,7 @@ mod quote;
 mod reactions;
 mod recovery;
 mod unread;
+use escape::{Stop, StopBy};
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use hooks_notice::ClosedHooksNotices;
 use hooks_notice::Conversation;
@@ -306,19 +308,6 @@ pub(crate) struct Follow {
     pub(crate) cursor: Option<Cursor>,
     /// A subagent's session is observed, not attached to.
     pub(crate) observe: bool,
-}
-
-/// A turn, or a model change's handoff, the user asked to stop.
-enum StoppingTurn {
-    /// The one a sent prompt starts, before the daemon said its ID.
-    Unnamed,
-    Named(TurnId),
-    /// It runs in no turn. `refuses` while this view's own model change
-    /// waits on it, whose refusal then says only that it was stopped.
-    Handoff {
-        id: HandoffId,
-        refuses: bool,
-    },
 }
 
 /// When a message was sent, for one its turn may turn away.
@@ -581,7 +570,7 @@ pub(crate) struct SessionView {
     pace: Pace,
     /// What the user asked to stop, until another turn runs or the daemon
     /// couldn't stop it.
-    stopping_turn: Option<StoppingTurn>,
+    stop: Stop,
     /// How often the user asked to stop a turn: a message sent before the
     /// last starts none.
     stops: usize,
@@ -792,7 +781,7 @@ impl SessionView {
             drop_said: DropSaid::No,
             attachments: 0,
             pace: Pace::CaughtUp,
-            stopping_turn: None,
+            stop: Stop::Idle,
             stops: 0,
             unread: unread::UnreadMessages::default(),
             followed: TurnState::Idle,
@@ -1901,11 +1890,11 @@ impl SessionView {
     /// Whether the user stopped the running turn or handoff, which has yet
     /// to end.
     fn is_stopping(&self) -> bool {
-        match &self.stopping_turn {
-            None => false,
-            Some(StoppingTurn::Unnamed) => self.session.running_turn().is_none(),
-            Some(StoppingTurn::Named(turn)) => self.session.running_turn() == Some(turn),
-            Some(StoppingTurn::Handoff { id, .. }) => self.handing_off().as_ref() == Some(id),
+        match &self.stop {
+            Stop::Idle | Stop::Armed { .. } => false,
+            Stop::Unnamed => self.session.running_turn().is_none(),
+            Stop::Named(turn) => self.session.running_turn() == Some(turn),
+            Stop::Handoff { id, .. } => self.handing_off().as_ref() == Some(id),
         }
     }
 
@@ -2506,6 +2495,7 @@ impl SessionView {
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.check_confirmation(cx);
         let replaying = self.session.is_replaying();
         let replaced = matches!(self.loading, Loading::Replaying { .. });
         if !replaying {
@@ -2775,6 +2765,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.disarm(cx);
         // Until a connection follows the session, the message stays in the
         // composer; while one is on its way back, only a prompt goes, and
         // waits for it (see `send_prompt`): a steer or a side question
@@ -3021,8 +3012,8 @@ impl SessionView {
                 this.outgoing = None;
                 // A stop that came before the turn may not have reached it,
                 // so Stop works again while the turn runs.
-                if matches!(this.stopping_turn, Some(StoppingTurn::Unnamed)) {
-                    this.stopping_turn = None;
+                if matches!(this.stop, Stop::Unnamed) {
+                    this.stop = Stop::Idle;
                 }
                 let waits = this.goes_again(&result, sent.stops);
                 if let Ok(Some(Prompted::Began(turn) | Prompted::Queued(turn))) = &result {
@@ -3423,7 +3414,10 @@ impl SessionView {
 
     /// Stops the running turn. The message held for its end goes back in
     /// the composer, and starts no other.
-    fn stop(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn stop(&mut self, by: StopBy, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if matches!(by, StopBy::Click) {
+            self.disarm(cx);
+        }
         if self.withdraw_follow_up(window, cx) {
             return;
         }
@@ -3446,6 +3440,9 @@ impl SessionView {
             self.give_back_waiting(window, cx);
             return;
         }
+        if matches!(by, StopBy::Escape) && (self.is_stopping() || !self.confirmed(cx)) {
+            return;
+        }
         self.stops += 1;
         if self.preparing() {
             self.cancel_upload(window, cx);
@@ -3459,15 +3456,15 @@ impl SessionView {
         let id = self.session.id().clone();
         let turn = self.session.running_turn().cloned();
         self.stopped.clone_from(&turn);
-        self.stopping_turn = Some(match turn.clone() {
-            Some(turn) => StoppingTurn::Named(turn),
-            None => StoppingTurn::Unnamed,
-        });
+        self.stop = match turn.clone() {
+            Some(turn) => Stop::Named(turn),
+            None => Stop::Unnamed,
+        };
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = daemon.cancel(&id, turn.as_ref()).await {
                 let _ = this.update(cx, |this, cx| {
-                    this.stopping_turn = None;
+                    this.stop = Stop::Idle;
                     this.stopped = None;
                     this.error = Some(format!("Couldn't stop the turn: {error}"));
                     cx.notify();
@@ -3483,14 +3480,14 @@ impl SessionView {
             return;
         }
         let refuses = self.settings.read(cx).changing();
-        self.stopping_turn = Some(StoppingTurn::Handoff { id, refuses });
+        self.stop = Stop::Handoff { id, refuses };
         cx.notify();
         let daemon = self.daemon.clone();
         let session = self.session.id().clone();
         cx.spawn(async move |this, cx| {
             if let Err(error) = daemon.cancel(&session, None).await {
                 let _ = this.update(cx, |this, cx| {
-                    this.stopping_turn = None;
+                    this.stop = Stop::Idle;
                     this.error = Some(format!("Couldn't stop the handoff: {error}"));
                     cx.notify();
                 });
@@ -3502,7 +3499,7 @@ impl SessionView {
     /// Whether the user's own stop is why the daemon refused `switch`. Only
     /// the first answer after the stop is that one's.
     fn stopped_switch(&mut self, switch: Option<&RefusedSwitch>) -> bool {
-        let Some(StoppingTurn::Handoff { refuses, .. }) = &mut self.stopping_turn else {
+        let Stop::Handoff { refuses, .. } = &mut self.stop else {
             return false;
         };
         std::mem::take(refuses) && matches!(switch, Some(RefusedSwitch::Handoff(_)))
@@ -4638,7 +4635,7 @@ impl SessionView {
     /// the last prompt's answer we don't know whether it will steer or start a turn.
     fn draft_mode(&self, cx: &App) -> ComposerMode {
         let mode = self.composer_mode();
-        if mode != ComposerMode::Stop || !self.has_composer() {
+        if mode != ComposerMode::Stop || !self.has_composer() || self.stop.ring().is_some() {
             return mode;
         }
         let Some(prompt) = self.composer.read(cx).sendable(cx) else {
@@ -4675,7 +4672,7 @@ impl SessionView {
         let send_view = cx.entity().downgrade();
         let stop_view = send_view.clone();
         let stop = move |window: &mut Window, cx: &mut App| {
-            let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
+            let _ = stop_view.update(cx, |this, cx| this.stop(StopBy::Click, window, cx));
         };
         let composer = Composer::new(
             &self.composer,
@@ -4685,6 +4682,7 @@ impl SessionView {
             },
             stop,
         )
+        .stop_key(self.stop_key())
         .on_queue(self.offers_queue().then(|| {
             let view = cx.entity().downgrade();
             move |window: &mut Window, cx: &mut App| {

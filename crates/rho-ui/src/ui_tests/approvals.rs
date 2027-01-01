@@ -253,7 +253,7 @@ fn a_new_approval_takes_no_stray_key() {
 }
 
 /// Esc in a card moves the keyboard to the composer and keeps the card as
-/// the user filled it in; Esc again stops the turn.
+/// the user filled it in; two more presses stop the turn.
 #[test]
 fn esc_leaves_a_card_before_it_stops_the_turn() {
     let mut ui = Harness::start("esc-card", Script::default());
@@ -280,7 +280,7 @@ fn esc_leaves_a_card_before_it_stops_the_turn() {
     ui.act(|window, cx| window.press("escape", cx));
     assert!(composer_focused(&mut ui));
     assert_eq!(ui.session().state(), &RunState::NeedsAction);
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     ui.wait_for_session("the stopped turn", |session| {
         session.state() == &RunState::Cancelled && session.inputs().is_empty()
     });

@@ -313,7 +313,7 @@ fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
         }
         if stops {
             ui.type_in("typed since");
-            ui.act(|window, cx| window.press("escape", cx));
+            stop_by_key(&mut ui);
         } else {
             remote.finish(TUI_SESSION);
         }
@@ -443,7 +443,7 @@ fn a_new_command_cant_retarget_a_file_after_the_turn_ends() {
     ui.wait_until("send awaiting refresh", |_, _, _| {
         remote.waiting(Answers::CommandReads) == 1
     });
-    ui.act(|window, cx| window.press("escape", cx));
+    stop_by_key(&mut ui);
     ui.wait_for_session("ended", |s| !s.state().is_busy());
     remote.release(Answers::CommandReads);
     ui.wait_until("turn changed", |w, _, _| is_visible(w, "composer-refusal"));
