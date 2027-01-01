@@ -119,6 +119,9 @@ pub struct Open {
     pub timeline: Signal<Option<SessionTimeline>>,
     pub draft: Signal<String>,
     pub reply: Signal<Option<Reply>>,
+    /// What Stop takes out of the queue, until Rho answers. It is saved with
+    /// the draft by then, for the app may close first.
+    stopping: Signal<Option<(String, Option<Reply>)>>,
     pub(crate) menu: crate::bot_chat::actions::Menu,
     pub attachments: crate::attachments::Attachments,
     pub messaging: Signal<Messaging>,
@@ -174,6 +177,7 @@ impl Open {
             timeline: signal(None),
             draft: signal(text),
             reply: signal(reply),
+            stopping: signal(None),
             menu: crate::bot_chat::actions::Menu::new(),
             attachments: crate::attachments::Attachments::new(),
             messaging: signal(Messaging::Unknown),
@@ -391,30 +395,66 @@ impl Open {
         self.save(text);
     }
 
-    fn save(self, text: &str) {
+    /// Saves the draft with Stop's messages. `false` if it can't.
+    fn save_stopped(self) -> bool {
+        // Only a restored draft whose files are missing still reads as one.
+        if !self.untouched.get() || !self.attachments.missing.get() {
+            return self.save(&self.draft.get());
+        }
+        let (machine, session) = self.target.get();
+        let (text, reply) = self.with_stopping(self.draft.get());
+        let saved = self.client.get().machine_pairing(&machine) == self.pairing
+            && crate::saved::BoxId::Session { machine, session }
+                .return_held(&text, reply)
+                .is_ok();
+        if !saved {
+            self.untouched.set(false);
+            self.error.set("Couldn’t save draft".into());
+        }
+        saved
+    }
+
+    /// The draft `text` as it is once Stop's messages are back in the box.
+    fn with_stopping(self, text: String) -> (String, Option<Reply>) {
+        match self.stopping.get() {
+            Some((back, quote)) => {
+                let text = if back.is_empty() {
+                    text
+                } else {
+                    joined(back, &text)
+                };
+                (text, quote.or(self.reply.get()))
+            }
+            None => (text, self.reply.get()),
+        }
+    }
+
+    fn save(self, text: &str) -> bool {
         self.untouched.set(false);
         let (machine, session) = self.target.get();
         if self.client.get().machine_pairing(&machine) != self.pairing {
-            return;
+            return false;
         }
+        let (text, own_reply) = self.with_stopping(text.to_owned());
         let target = crate::saved::BoxId::Session { machine, session };
         let kept = self.sending.with(Option::is_some);
         let attached = self.attachments.missing.get() || !self.attachments.is_empty();
         let saved = if let Some(send) = self.retry.get()
-            && let Some(later) = send.receipt(kept, text)
+            && let Some(later) = send.receipt(kept, &text)
         {
             let reply = if kept && send.attachments.is_empty() {
-                self.reply.get()
+                own_reply
             } else {
                 None
             };
             target.sending(&send, later, attached, reply)
         } else {
-            target.save(text, attached, self.reply.get())
+            target.save(&text, attached, own_reply)
         };
         if saved.is_err() {
             self.error.set("Couldn’t save draft".into());
         }
+        saved.is_ok()
     }
     fn received(self, send: &Submission) {
         if !self.attachments.loading()
@@ -494,27 +534,22 @@ impl Open {
         self.error.set(String::new());
         if stop {
             spawn(async move {
-                match client.stop(&m, &id, turn).await {
-                    Ok(restored) if !restored.text.is_empty() || restored.reply.is_some() => {
-                        self.give_back(restored.text, restored.reply.map(Arc::unwrap_or_clone));
-                        if self.untouched.get() && self.attachments.missing.get() {
-                            if client.machine_pairing(&m) == self.pairing
-                                && (crate::saved::BoxId::Session {
-                                    machine: m,
-                                    session: id,
-                                })
-                                .return_held(&self.draft.get(), self.reply.get())
-                                .is_err()
-                            {
-                                self.untouched.set(false);
-                                self.error.set("Couldn’t save draft".into());
-                            }
-                        } else {
-                            self.save(&self.draft.get());
-                        }
+                let keep = |all: &rho_mobile_core::StoppedDraft| {
+                    let reply = all.reply.as_deref().cloned();
+                    self.stopping.set(Some((all.text.clone(), reply)));
+                    self.save_stopped()
+                };
+                let stopped = client.stop_keeping(&m, &id, turn, keep).await;
+                let kept = self.stopping.with(Option::is_some);
+                self.stopping.set(None);
+                match stopped {
+                    Ok(removed) => {
+                        self.give_back(removed.text, removed.reply.map(Arc::unwrap_or_clone));
                     }
-                    Ok(_) => (),
                     Err(error) => self.failed(error),
+                }
+                if kept {
+                    self.save_stopped();
                 }
                 self.busy.set(false);
             });

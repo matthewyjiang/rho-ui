@@ -879,10 +879,14 @@ mod tests {
     ) -> EngineConfig {
         let first = machine.machine("Desk".into());
         let other = second.map(|m| m.machine("Laptop".into()).address);
-        EngineConfig::new(Root::new::<TestApp>(move || TestProps {
-            address: first.address.clone(),
-            token: first.token.clone(),
-            other: other.clone(),
+        let drafts = saved::tests::store();
+        EngineConfig::new(Root::new::<TestApp>(move || {
+            saved::tests::STORE.set(drafts);
+            TestProps {
+                address: first.address.clone(),
+                token: first.token.clone(),
+                other: other.clone(),
+            }
         }))
     }
     #[test]
