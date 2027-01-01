@@ -691,7 +691,7 @@ impl SessionView {
         };
         if let Some(at) = entries
             .iter()
-            .position(|entry| matches!(entry,Entry::User(user) if user.id()==message))
+            .position(|entry| matches!(entry, Entry::User(user) if user.id() == message))
         {
             self.transcript.scroll_to_entry(at, cx);
         } else if self.session.earlier().is_some() {
