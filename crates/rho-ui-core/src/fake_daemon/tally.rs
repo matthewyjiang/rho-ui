@@ -90,6 +90,16 @@ impl FakeDaemon {
         let mut state = fake.service.lock();
         let checks = state.sessions.get_mut("checks").expect("saved above");
         checks.seen = SessionSeen::default();
+        // An existing link lets both clients reach Stop sharing without
+        // typing an origin or putting a secret in the view inventory.
+        let grant = rho_protocol::GuestGrant::new(
+            "shared".into(),
+            SessionId::new("checks"),
+            "https://guests.example.com".into(),
+            rho_protocol::GuestAccess::View,
+            u64::MAX,
+        );
+        state.guest = Some(rho_protocol::GuestStatusResponse::new(Some(grant), None));
         drop(state);
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);

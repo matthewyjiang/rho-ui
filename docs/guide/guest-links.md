@@ -40,7 +40,7 @@ Without internet, copy a release's `rho-ui-guest-v1.zip`, still zipped, into `gu
 
 Reserve a dedicated HTTPS origin without other apps or service workers. Restrict access with [Tailscale Serve](./guest-tailscale), [NetBird and Caddy](./guest-caddy) or [Cloudflare Access](./guest-cloudflare). Trust the proxy with text and keys. Preserve paths and `Origin`. Disable caching, body logging and POST retries.
 
-Choose **Share session**. Enter that origin without a path. Copy the link before you close the dialog or, in a browser, reload the page. Lost it? Revoke and recreate.
+In **Share session**, enter the origin without a path. Copy the link before closing or reloading. Lost it? Stop sharing and create another.
 
 Forward the whole site to the host's `http://127.0.0.1:8788` only while sharing, from the same machine and network namespace. If another program has the port, free it before sharing. Another process could take the port afterward.
 
@@ -58,6 +58,6 @@ Links are view only by default. Sessions started by another job or machine are a
 
 Each daemon allows one active link for up to an hour including sleep. Sharing prevents idle unload. Switching sessions, quitting or disconnecting doesn't revoke it. Keep the [daemon](./machines#what-the-machine-needs) and proxy running.
 
-Stop forwarding and revoke from any session on that host via **Share session**. Reconnect to confirm. Local owners, SSH owners and fully paired devices can manage links, not linked machines alone.
+Stop forwarding. From any session there, choose **Share session → Stop sharing…**. Confirming ends access immediately. Reconnect to verify. Local owners, SSH owners and fully paired devices can manage links, not linked machines alone.
 
 Daemon shutdown or restart, session unload, session or branch replacement, or invalidating the granting device's credentials ends sharing. Revocation can't erase received text or stop accepted turns.

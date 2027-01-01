@@ -5,7 +5,7 @@ use rho_ui_core::{
     GuestAccess,
 };
 
-use super::{is_visible, open_from_menu, Harness, Machines, TestKeychain};
+use super::{is_visible, open_from_menu, scale_window, shots, Harness, Machines, TestKeychain};
 use crate::{
     keys::AsPage,
     machines::{MachineId, RemoteMachine},
@@ -15,14 +15,13 @@ use crate::{
 const ORIGIN: &str = "https://guests.example.com";
 
 fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness {
-    let mut ui = Harness::start(
-        name,
-        Script {
-            guest,
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        },
-    );
+    let daemon = FakeDaemon::start(Script {
+        guest,
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    daemon.save_session("another", std::path::Path::new("/w/b"), "Map the coast");
+    let mut ui = Harness::start_on(name, daemon, &["s1", "old", "another"]);
     wait(&mut ui, "session-local-old");
     ui.click("session-local-old");
     ui.wait_for_session("attached", |s| !s.is_replaying() && !s.entries().is_empty());
@@ -33,6 +32,15 @@ fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness 
 
 fn wait(ui: &mut Harness, id: &'static str) {
     ui.wait_until(id, |window, _, _| is_visible(window, id));
+}
+
+fn share_sizes(ui: &mut Harness, step: &str) {
+    shots(ui, step);
+    scale_window(ui, 100, (390., 844.));
+    shots(ui, &format!("{step}-phone"));
+    scale_window(ui, 150, (1200., 800.));
+    shots(ui, &format!("{step}-large"));
+    scale_window(ui, 100, (1200., 800.));
 }
 
 /// The dialog forgets the secret, not the daemon's grant or this host's origin.
@@ -49,7 +57,7 @@ fn guest_sharing_survives_closing_the_dialog() {
     let grant = ui.fake().guest_grant().unwrap();
     assert_eq!(grant.session.as_str(), "old");
     assert_eq!(grant.access, GuestAccess::Prompt);
-    ui.shot("active");
+    share_sizes(&mut ui, "active");
     ui.click("share-copy");
     wait(&mut ui, "share-revoke");
     let link = ui
@@ -61,7 +69,17 @@ fn guest_sharing_survives_closing_the_dialog() {
     ui.settle();
     wait(&mut ui, "share-revoke");
     ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
+    share_sizes(&mut ui, "reopened");
     ui.click("share-revoke");
+    wait(&mut ui, "confirm-cancel");
+    ui.settle();
+    share_sizes(&mut ui, "stop");
+    ui.click("confirm-cancel");
+    super::configured::wait_gone(&mut ui, "confirm-ok");
+    wait(&mut ui, "share-revoke");
+    assert_eq!(ui.fake().guest_grant(), Some(grant));
+    ui.click("share-revoke");
+    ui.click("confirm-ok");
     wait(&mut ui, "share-create");
     assert!(ui.fake().guest_grant().is_none());
     ui.click("share-create");
@@ -136,6 +154,10 @@ fn guest_dialog_keys_act_on_the_focused_control() {
         tab_to(&mut ui, "share-revoke");
         ui.shot("revoke-focus");
         press(&mut ui);
+        wait(&mut ui, "confirm-ok");
+        assert_eq!(ui.fake().guest_grant(), grant);
+        tab_to(&mut ui, "confirm-ok");
+        press(&mut ui);
         wait(&mut ui, "share-create");
         assert!(ui.fake().guest_grant().is_none());
 
@@ -168,10 +190,15 @@ fn guest_copy_checks_the_current_grant() {
     ui.click("share-refresh");
     wait(&mut ui, "share-revoke");
     ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
-    ui.shot("other-session");
+    share_sizes(&mut ui, "other-session");
+    assert_eq!(
+        ui.label("shared-session").as_deref(),
+        Some("Another session is already being shared: Map the coast.")
+    );
     ui.fake().replace_guest();
     let successor = ui.fake().guest_grant().unwrap();
     ui.click("share-revoke");
+    ui.click("confirm-ok");
     wait(&mut ui, "share-refresh");
     ui.act(|window, _| assert!(!is_visible(window, "share-revoke")));
     assert_eq!(ui.fake().guest_grant(), Some(successor));
@@ -200,7 +227,7 @@ fn a_page_copies_during_the_click_and_keeps_the_link() {
     ui.act(|window, _| assert!(!is_visible(window, "share-link")));
     copy(&mut ui);
     wait(&mut ui, "share-link");
-    ui.shot("link");
+    share_sizes(&mut ui, "link");
     copy(&mut ui);
     wait(&mut ui, "share-link");
 
@@ -411,6 +438,7 @@ fn guest_status_after_ssh_stall() {
     wait(&mut ui, "share-revoke");
     assert_eq!(remote.guest_grant(), Some(grant));
     ui.click("share-revoke");
+    ui.click("confirm-ok");
     wait(&mut ui, "share-create");
     assert!(remote.guest_grant().is_none());
 }

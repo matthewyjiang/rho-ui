@@ -25,7 +25,13 @@ use rho_ui_core::{
 };
 
 use super::{Link, SessionView};
-use crate::{design::space, keys::in_page, store::StateDb};
+use crate::{
+    confirm::{Confirmation, Stakes},
+    design::space,
+    keys::in_page,
+    machines::SessionKey,
+    store::StateDb,
+};
 
 mod pack;
 
@@ -199,7 +205,7 @@ impl SessionView {
                 .w(window.rem_size() * 34.)
                 .child(content)
         });
-        // Else Kit focuses the first control, which is Revoke if the status
+        // Else Kit focuses the first control, which is Stop sharing if the status
         // arrives before the first frame.
         window.focus(&focus, cx);
     }
@@ -374,12 +380,55 @@ impl Form {
             .into_any_element()
     }
 
+    fn shared_session(&self, grant: &GuestGrant, cx: &App) -> String {
+        if grant.session.as_str() == self.session.as_str() {
+            return "Sharing this session".to_owned();
+        }
+        let title = self.view.upgrade().and_then(|view| {
+            let view = view.read(cx);
+            let (sidebar, _) = view.session_list.as_ref()?;
+            let key = SessionKey::new(
+                view.cwd.machine.clone(),
+                SessionId::from(grant.session.as_str()),
+            );
+            sidebar.read(cx).session_title(&key)
+        });
+        match title {
+            Some(title) => format!("Another session is already being shared: {title}."),
+            None => "Another session is already being shared.".to_owned(),
+        }
+    }
+
+    fn stop_button(grant: &GuestGrant, cx: &Context<'_, Self>) -> Button {
+        let id = grant.id.clone();
+        Button::new("share-revoke")
+            .danger()
+            .icon(Lucide::Unlink)
+            .label("Stop sharing…")
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let form = cx.weak_entity();
+                let id = id.clone();
+                Confirmation {
+                    icon: Lucide::Unlink,
+                    stakes: Stakes::Loss,
+                    title: "Stop sharing?".into(),
+                    consequence: "Anyone with the link loses access right away.".into(),
+                    confirm: "Stop sharing".into(),
+                }
+                .ask(window, cx, move |_, cx| {
+                    let _ = form.update(cx, |this, cx| {
+                        if matches!(&this.panel, Panel::Active(active, _) if active.id == id)
+                            && this.connected(cx)
+                        {
+                            this.request(Request::Revoke(id), cx);
+                        }
+                    });
+                });
+            }))
+    }
+
     fn active(&self, grant: &GuestGrant, copy: &LinkCopy, cx: &Context<'_, Self>) -> AnyElement {
-        let session = if grant.session.as_str() == self.session.as_str() {
-            "Sharing this session".to_owned()
-        } else {
-            format!("Sharing another session: {}", grant.session)
-        };
+        let session = self.shared_session(grant, cx);
         let access = match grant.access {
             Access::View => "View only",
             Access::Prompt => "Guests can send prompts",
@@ -392,27 +441,18 @@ impl Form {
                 || "Expiry unknown".to_owned(),
                 |at| format!("Expires at {}", at.with_timezone(&Local).format("%H:%M")),
             );
-        let id = grant.id.clone();
-        let revoke = Button::new("share-revoke")
-            .danger()
-            .icon(Lucide::Unlink)
-            .accessibility_label("Revoke link")
-            .tooltip("Revoke link")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if matches!(&this.panel, Panel::Active(active, _) if active.id == id)
-                    && this.connected(cx)
-                {
-                    this.request(Request::Revoke(id.clone()), cx);
-                }
-            }));
-        let mut actions = h_flex().justify_between().child(revoke);
+        let mut actions = h_flex()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .justify_between()
+            .child(Self::stop_button(grant, cx));
         let (note, link) = match copy {
             LinkCopy::Available(_) => (
-                "Copy once before closing. Sharing continues after you quit.",
+                "Copy the link before closing, because Rho doesn't keep it. Sharing continues after you quit.",
                 None,
             ),
             LinkCopy::Shown(url) => (
-                "Didn’t copy? Select the link before closing. Sharing continues after you quit.",
+                "If it didn't copy, select the link before closing. Sharing continues after you quit.",
                 Some(
                     div()
                         .id("share-link")
@@ -422,15 +462,17 @@ impl Form {
                 ),
             ),
             LinkCopy::Copied => ("Copied. Sharing continues after you quit.", None),
-            LinkCopy::Unavailable => ("Need a new link? Revoke this one first.", None),
+            LinkCopy::Unavailable => (
+                "Rho doesn't keep a copy of the link. Stop sharing first to make a new one.",
+                None,
+            ),
         };
         if matches!(copy, LinkCopy::Available(_) | LinkCopy::Shown(_)) {
             actions = actions.child(
                 Button::new("share-copy")
                     .primary()
                     .icon(IconName::Copy)
-                    .accessibility_label("Copy link")
-                    .tooltip("Copy link")
+                    .label("Copy link")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.connected(cx) {
                             return;
@@ -449,8 +491,14 @@ impl Form {
             .child(
                 v_flex()
                     .gap(space::PART)
-                    .child(session)
-                    .child(grant.origin.clone())
+                    .child(
+                        div()
+                            .id("shared-session")
+                            .test_support()
+                            .aria_label(session.clone())
+                            .child(session),
+                    )
+                    .children(link.is_none().then(|| grant.origin.clone()))
                     .child(format!("{access} · {expiry}")),
             )
             .children(link)

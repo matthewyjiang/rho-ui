@@ -20,8 +20,9 @@
   "history": { "from": "session-menu", "open": ["History"], "shows": "history-empty" },
   "hooks": { "from": "history", "open": ["session-menu", "Hooks"], "shows": "hooks-run-0" },
   "context": { "from": "hooks", "open": ["composer-usage"], "shows": "context-source-tools" },
-  "share-error": { "from": "context", "open": ["session-menu", "Share session…"], "shows": "share-refresh" },
-  "modes": { "from": "share-error", "open": ["close", "config-mode"], "shows": "popup-menu" },
+  "share-active": { "from": "context", "open": ["session-menu", "Share session…"], "shows": "share-revoke" },
+  "share-stop": { "from": "share-active", "open": ["share-revoke"], "shows": "confirm-ok" },
+  "modes": { "from": "share-active", "open": ["close", "config-mode"], "shows": "popup-menu" },
 
   "project": { "from": "session", "open": ["show-commands", "Show project"], "shows": "project-card" },
 
