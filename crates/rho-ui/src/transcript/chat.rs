@@ -599,10 +599,10 @@ impl Transcript {
         let size = moving.map_or(1., |b| b.size(f32::from(reaction.is_some()), cx));
         let radius = RADIUS * size;
         let ink = REACTION * size;
-        let side = REACTION.to_pixels(window.rem_size());
+        let resolution = REACTION.to_pixels(window.rem_size());
         let bitmap = emojis::get(emoji).and_then(|glyph| {
             self.reaction_images
-                .image(glyph, side, cx.theme().foreground, window, cx)
+                .image(glyph, resolution, cx.theme().foreground, window, cx)
         });
         let mark = if let Some(image) = bitmap {
             img(image).size(ink).into_any_element()

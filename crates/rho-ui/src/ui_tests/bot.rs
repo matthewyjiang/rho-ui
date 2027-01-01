@@ -893,6 +893,20 @@ fn a_reaction_leaves_the_reader_in_place() {
         } else {
             assert_eq!(ui.bounds_of(read.clone()), before, "{place}");
         }
+        if place == "middle" {
+            let mark = SharedString::from(format!("reaction-{ix}"));
+            let away = f32::from(view.size.height);
+            wheel(&mut ui, -away);
+            ui.act(|w, _| assert!(!is_visible(w, mark.clone())));
+            wheel(&mut ui, away);
+            let back = ui.bounds_of(mark.clone());
+            ui.settle();
+            assert_eq!(
+                ui.bounds_of(mark),
+                back,
+                "returning must not replay the pop"
+            );
+        }
         ui.settle();
         let after = ui.bounds_of(read);
         if place == "short" {
@@ -957,7 +971,7 @@ fn a_reaction_reverses_in_place() {
     assert!(full.0 > growing.0);
     ui.cx.update(|cx| cx.set_reduce_motion(true));
     toggle(&mut ui);
-    assert!(!shows(&mut ui, "reaction-1"));
+    ui.act(|w, _| assert!(w.try_find("reaction-1").is_none()));
     toggle(&mut ui);
     assert_eq!(sample(&mut ui, 0), full);
 }
