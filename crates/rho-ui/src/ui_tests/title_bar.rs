@@ -148,7 +148,7 @@ fn settle(ui: &mut Harness) -> Step {
 /// Waits for the title bar to settle at `step` and be drawn so. It draws as
 /// live frames do, 16 ms apart, redrawing only what was notified, so a step
 /// that redraws nothing never settles, and a pane that opens or shuts moves.
-fn settle_at(ui: &mut Harness, step: Step) {
+pub(super) fn settle_at(ui: &mut Harness, step: Step) {
     let mut drawn_at = None;
     for _ in 0..20 {
         drawn_at = Some(draw(ui));

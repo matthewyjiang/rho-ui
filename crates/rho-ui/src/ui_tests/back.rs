@@ -121,9 +121,7 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
         window.press("secondary-alt-b", cx);
     });
     ui.settle();
-    ui.wait_until("the bar without its path", |window, _, _| {
-        !is_visible(window, "title-project-names") && is_visible(window, "title-text")
-    });
+    super::title_bar::settle_at(ui, crate::title_bar::Step::Bare);
     let (bar, back) = (ui.bounds_of("title-bar"), ui.bounds_of("title-back"));
     let menu = ui.bounds_of("session-menu");
     assert!(bar.left() <= back.left(), "{back:?} in {bar:?}");
@@ -132,6 +130,8 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
     assert!(icon_right <= bar.right(), "{menu:?} in {bar:?}");
     ui.act(|window, _| {
         assert!(is_usable(window, "title-back"));
+        assert!(is_visible(window, "title-text"));
+        assert!(!is_visible(window, "title-parent-0"));
     });
     ui.shot("narrow");
     resize(ui, 1200.);
