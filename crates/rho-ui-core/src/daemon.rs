@@ -2333,6 +2333,33 @@ impl Daemon {
         })
     }
 
+    /// The settings of session `id`, read once: as it runs where the daemon
+    /// has it loaded, else as saved, without loading it. This connection
+    /// must not follow the session, and may only once this is done: it would
+    /// stop following it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session does not exist, or the connection is gone.
+    pub async fn read_options(&self, id: &SessionId) -> Result<SessionOptions, DaemonError> {
+        let params = SessionObserveParams {
+            session: id.to_wire(),
+            after: None,
+        };
+        // Nothing of the conversation is wanted: the window's least.
+        let mut query = SessionObserveQuery::new(params).with_window(ReplayWindow::new(0));
+        if let Some(deferral) = self.deferral() {
+            query = query.with_defer_tool_output(deferral);
+        }
+        let observe = self
+            .client
+            .request::<methods::SessionObserveQueried>(&query);
+        let answer = observe.await?;
+        // One the daemon has loaded is followed now.
+        self.detach(id).await?;
+        Ok(SessionOptions::from_wire(&answer.response.options))
+    }
+
     /// What the daemon kept of session `id`'s ended background work, for
     /// [`Self::attach`] and [`Self::observe`], asked for alongside them, so
     /// opening a session waits no longer; `None` from a daemon that keeps

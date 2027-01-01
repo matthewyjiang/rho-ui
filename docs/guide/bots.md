@@ -8,6 +8,8 @@ When someone asks in a channel, the bot can look things up in its whole Rho chat
 
 You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
+Each channel has its own model, and so does your Rho chat. Set a channel's in **Settings → Bots**, even before anyone writes there: nothing is posted to Discord. Until then, it uses Rho's default. The list leaves out xAI's models, which can search X on their own.
+
 In your Rho chat, a 👍 on “Should I do that?” counts as a yes. If Rho asks for permission or for confirmation before posting to Discord, a reaction can’t answer that prompt.
 
 A reaction starts a turn just like a typed answer, even if the bot says nothing back. If the bot is already working, it reads the reaction at its next step. A different emoji replaces the first. Pick the same one again to take it back. Once the bot has read it, taking it back tells the bot you changed your mind but doesn’t undo any work.

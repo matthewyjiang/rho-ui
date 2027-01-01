@@ -40,6 +40,12 @@
 //! immediately on daemons with live inheritance, and take none while the
 //! session switches to another runtime. Their choice comes back
 //! through [`SessionSettings::sync_started`], not in the answer.
+//!
+//! In a bot's sessions the panel's foot says how far a model goes
+//! ([`Reach`]), as each of the bot's channels has its own. Settings → Bots
+//! opens the same panel from a channel's row, over the composer's settings
+//! where a view has the session open ([`Place`]), else over settings of no
+//! session, which tell their owner what was picked.
 
 mod bypass;
 mod changes;
@@ -76,16 +82,17 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
-    ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry, ReasoningLevel, Runtime,
-    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, Switch,
+    ModelChoice, ModelOptions, ModelRef, OptionChange, PermissionMode, ProviderEntry,
+    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedMode,
+    StartedSessionChange, StartedSessionDefaults, Switch,
 };
 
 use crate::agent_sign_in;
 use crate::auths::{Auths, Read};
+use crate::bot::BotKey;
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
-use crate::design::{ghost_on_secondary, space, Touch as _, CHROME};
+use crate::design::{ghost_on_secondary, space, Touch as _, CHROME, LIST_ROW};
 use crate::experimental;
 use crate::keys;
 use crate::logos;
@@ -160,8 +167,43 @@ pub(crate) enum SettingsEvent {
     /// what that takes ([`rho_ui_core::Session::switch_to`]) and hands
     /// the answer to [`SessionSettings::switch`].
     Switch(ModelRef),
+    /// The user picked this for a session still to open: the owner opens it
+    /// first.
+    Configure(OptionChange),
     /// Open the session this one inherits from.
     OpenSource(SessionId),
+    /// Show the models of this bot's channels.
+    ChannelModels(BotKey),
+}
+
+/// What a model picked in the panel is for, where that isn't plain.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reach {
+    #[default]
+    Session,
+    /// A bot's Rho chat, while it answers in channels too, each on a model of
+    /// its own.
+    Chat(BotKey),
+    /// A bot's channel, which runs on Rho alone, and on no model of xAI's.
+    Channel,
+}
+
+/// Where a panel opens from. Settings can be open over the composer of the
+/// same session, whose panel stays shut then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Composer,
+    /// A channel's row in Settings → Bots.
+    Settings,
+}
+
+/// How the controls at one [`Place`] were last drawn.
+#[derive(Default)]
+struct Drawn {
+    /// Where the panel's button is, which sizes the panel's list.
+    room: Rc<Room>,
+    /// Whether the chip of a queued switch cuts its model's.
+    queued_cut: Cut,
 }
 
 /// A model switch the daemon refused.
@@ -218,7 +260,9 @@ enum RuntimeList {
 /// The settings controls for one session, shared by its session view or draft.
 pub(crate) struct SessionSettings {
     daemon: Daemon,
-    session: SessionId,
+    /// `None` for one still to open: the owner hears what was picked.
+    session: Option<SessionId>,
+    reach: Reach,
     /// Whether the owner lets the user change settings: not until a saved
     /// session's attach has answered.
     allowed: Availability,
@@ -276,18 +320,16 @@ pub(crate) struct SessionSettings {
     engine: Engine,
     /// The runtime the session was opened on, until its engine says.
     opened_on: Runtime,
-    /// Whether the settings panel is open.
-    open: bool,
+    /// Where the settings panel is open.
+    open: Option<Place>,
     /// A lead or another session, by the agent it runs as.
     kind: Kind,
-    /// Where the panel's button is, which sizes the panel's list.
-    room: Rc<Room>,
+    composer: Drawn,
+    in_settings: Drawn,
     /// Whether the panel's button cuts the model's name short.
     name_cut: Cut,
     /// As [`Self::name_cut`], for the reasoning level beside the name.
     level_cut: Cut,
-    /// Whether the chip of a queued switch cuts its model's.
-    queued_cut: Cut,
 }
 
 /// The model rho's config on the session's machine names, which the
@@ -374,7 +416,7 @@ impl SessionSettings {
     /// [`Self::scope`].
     pub(crate) fn new(
         daemon: Daemon,
-        session: SessionId,
+        session: Option<SessionId>,
         options: Option<&SessionOptions>,
         scope: Scope,
         window: &mut Window,
@@ -385,6 +427,7 @@ impl SessionSettings {
         let mut settings = Self {
             daemon,
             session,
+            reach: Reach::Session,
             allowed: Availability::Enabled,
             turn: Turn::Idle,
             changes: Changes::default(),
@@ -412,17 +455,17 @@ impl SessionSettings {
             providers: None,
             engine: Engine::default(),
             opened_on: Runtime::Rho,
-            open: false,
+            open: None,
             // An open lead says so in `set_agent`: its list is a session's.
             kind: if scope == Scope::Lead {
                 Kind::Lead
             } else {
                 Kind::Session
             },
-            room: Rc::default(),
+            composer: Drawn::default(),
+            in_settings: Drawn::default(),
             name_cut: Cut::default(),
             level_cut: Cut::default(),
-            queued_cut: Cut::default(),
         };
         settings.sync(options, window, cx);
         settings.list_runtimes(window, cx);
@@ -456,7 +499,7 @@ impl SessionSettings {
     /// so there once known.
     fn check_sign_ins(&self, cx: &mut Context<'_, Self>) {
         let (Some(source), RuntimeList::Listed(listed), true) =
-            (&self.providers, &self.runtimes, self.open)
+            (&self.providers, &self.runtimes, self.open.is_some())
         else {
             return;
         };
@@ -580,7 +623,8 @@ impl SessionSettings {
             }
             RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => false,
         };
-        let wanted = self.open
+        let wanted = self.open.is_some()
+            && self.reach != Reach::Channel
             && own == Runtime::Rho
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
@@ -661,6 +705,19 @@ impl SessionSettings {
             // An open lead's list differs from a session's.
             self.show_catalog(window, cx);
             self.ask_models(window, cx);
+        }
+    }
+
+    /// Says what a model picked for the session is for.
+    pub(crate) fn set_reach(
+        &mut self,
+        reach: Reach,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.reach != reach {
+            self.reach = reach;
+            self.show_catalog(window, cx);
         }
     }
 
@@ -1068,9 +1125,12 @@ impl SessionSettings {
     }
 
     /// What the picker lists, from the options shown; `None` before they
-    /// arrive.
+    /// arrive. For a session still to open, rho's models.
     fn catalog(&self, cx: &App) -> Option<Catalog> {
-        let model = self.shown.as_ref()?.model();
+        let model = self.shown.as_ref().map(SessionOptions::model);
+        if model.is_none() && self.session.is_some() {
+            return None;
+        }
         let runtimes = match &self.runtimes {
             RuntimeList::Listing => Listing::Loading,
             RuntimeList::Unsupported | RuntimeList::Unasked => Listing::None,
@@ -1110,10 +1170,19 @@ impl SessionSettings {
             }
             _ => runtimes,
         };
-        let runtimes = self.offered(runtimes, &target, cx);
+        let mut runtimes = self.offered(runtimes, &target, cx);
+        let mut own = model
+            .map_or_else(|| self.rho_models(), ModelOptions::available)
+            .to_vec();
+        if self.reach == Reach::Channel {
+            own.retain(|choice| !choice.model().searches_x());
+            if let Listing::Listed(runtimes) = &mut runtimes {
+                (runtimes.listed).retain(|info| info.runtime() == Runtime::Rho);
+            }
+        }
         Some(Catalog {
-            current: model.current().clone(),
-            own: model.available().to_vec(),
+            current: model.map(|model| model.current().clone()),
+            own,
             own_runtime: self.runtime(),
             runtimes,
             queued: self.changes.queued().cloned(),
@@ -1291,7 +1360,7 @@ impl SessionSettings {
         // An install on the old connection is no longer known here.
         self.show_catalog(window, cx);
         // An open panel hears what is so now; a closed one asks as it opens.
-        if self.open {
+        if self.open.is_some() {
             self.list_runtimes(window, cx);
         }
     }
@@ -1534,6 +1603,10 @@ impl SessionSettings {
         if allowed == Availability::Disabled {
             return;
         }
+        if let (None, Change::Own(change)) = (&self.session, &change) {
+            cx.emit(SettingsEvent::Configure(change.clone()));
+            return;
+        }
         // The daemon can't take back a switch it was sent: one picked
         // while the turn runs waits here for its end.
         if let (Change::Model(switch), Turn::UnderWay) = (&change, self.turn) {
@@ -1574,9 +1647,11 @@ impl SessionSettings {
 
     /// Sends `change`, and those that waited for it once the daemon answers.
     fn send(&self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
         let whose = Whose::of(&change);
         let daemon = self.daemon.clone();
-        let session = self.session.clone();
         let mode = self.changes.mode();
         let name = setting_name(&change).to_owned();
         let model = match &change {
@@ -1648,11 +1723,11 @@ impl SessionSettings {
     /// Opens the panel, on the session's own model. Reads the runtimes
     /// again in the background, as Antigravity's models can arrive after a
     /// session opens or another refreshes them.
-    fn open_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.open {
+    fn open_panel(&mut self, place: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.open.is_some() {
             return;
         }
-        self.open = true;
+        self.open = Some(place);
         if self.runtimes_task.is_some() {
             self.list_again = true;
         } else if self.runtimes != RuntimeList::Unsupported {
@@ -1681,8 +1756,7 @@ impl SessionSettings {
     }
 
     fn close_panel(&mut self, cx: &mut Context<'_, Self>) {
-        if self.open {
-            self.open = false;
+        if self.open.take().is_some() {
             cx.notify();
         }
     }
@@ -1748,32 +1822,8 @@ impl SessionSettings {
             &named,
             &settings.engine,
         );
-        // The chip names the level the new model will run at.
-        let queued = settings.changes.queued().map(|model| {
-            let name = settings.switch_name(model, cx);
-            let name = match settings.switch_levels() {
-                Some((_, Some(level))) => format!("{name} · {}", level.label()),
-                _ => name,
-            };
-            queued_chip(name, &settings.queued_cut, this, window, cx)
-        });
+        let queued = settings.queued_chip(this, Place::Composer, window, cx);
         let whole = panel_name(&name, reasoning.as_ref());
-        let panel = Panel {
-            started: settings
-                .started_controls()
-                .map(|started| (settings.started_view(started, cx), settings.picking)),
-            kind: settings.kind,
-            applies: settings.started_applies(),
-            availability: settings.panel_availability(),
-            band: settings.band(),
-            sets_own_reasoning: settings
-                .engine
-                .unavailable(Capability::ModelSettings)
-                .is_some(),
-            runtime_options: settings.options_view(),
-            room: Rc::clone(&settings.room),
-            focus: settings.panel_focus.clone(),
-        };
         let fast = (options.fast_mode() == Some(true)).then_some("Fast mode");
         let tooltip = settings.panel_tooltip(&whole, fast);
         let name = settings.name_cut.watch(name);
@@ -1782,20 +1832,163 @@ impl SessionSettings {
         let compact = fit == FooterFit::Compact;
         let mark = (!compact)
             .then(|| button_mark(named.model().current(), &settings.provider_entries(), cx));
-        let room = Rc::clone(&settings.room);
+        let trigger = Button::new("config-panel")
+            .custom(ghost_on_secondary(cx))
+            .with_size(CHROME)
+            .flex_shrink_1()
+            .min_w_0()
+            .touch_area(window)
+            .when(fast.is_some(), |this| this.icon(Lucide::Zap))
+            .when_some(tooltip, Button::tooltip)
+            .accessibility_label(whole)
+            .child(panel_button_label(mark, name, reasoning, fit, cx))
+            .pl_1p5()
+            .when(compact, gpui_kit::Styled::pl_0p5)
+            .pr_1()
+            .disabled(settings.allowed == Availability::Disabled);
+        let popover = Self::panel_popover(this, Place::Composer, trigger, window, cx)?;
+        Some(h_flex().min_w_0().gap_1().children(queued).child(popover))
+    }
+
+    /// The panel on a channel's row in Settings, opened by `trigger`, with
+    /// the chip of a switch queued for the turn's end beside it. Nothing
+    /// until the session's options arrive, if it has a session.
+    pub(crate) fn render_in_settings(
+        this: &Entity<Self>,
+        trigger: Button,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        let settings = this.read(cx);
+        let queued = settings.queued_chip(this, Place::Settings, window, cx);
+        let trigger = trigger.disabled(settings.allowed == Availability::Disabled);
+        let popover = Self::panel_popover(this, Place::Settings, trigger, window, cx)?;
+        // The chip goes before the button, or under it where both don't fit,
+        // each in a row at least as tall as the setting's label.
+        let row = || h_flex().min_h(LIST_ROW).min_w_0();
+        Some(
+            h_flex()
+                .min_w_0()
+                .flex_row_reverse()
+                .flex_wrap()
+                .gap_x(space::PART)
+                .child(row().child(popover))
+                .children(queued.map(|chip| row().child(chip))),
+        )
+    }
+
+    /// The model the session runs on, as the panel's button names it, once
+    /// the session has options.
+    pub(crate) fn model_name(&self) -> Option<SharedString> {
+        let named = self.changes.named()?;
+        let name = self.model_label(&named);
+        Some(name.map_or_else(
+            || named.model().current().to_string().into(),
+            |name| name.to_owned().into(),
+        ))
+    }
+
+    /// The session's options as the controls show them.
+    pub(crate) fn options(&self) -> Option<&SessionOptions> {
+        self.shown.as_ref()
+    }
+
+    /// Makes `change`, as a pick of it in the panel does.
+    pub(crate) fn pick(
+        &mut self,
+        change: OptionChange,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match change {
+            OptionChange::Model(model) => cx.emit(SettingsEvent::Switch(model)),
+            change => self.request(Change::Own(change), window, cx),
+        }
+    }
+
+    /// Whether the daemon has yet to answer a switch of the model.
+    pub(crate) fn is_switching(&self) -> bool {
+        self.changes.switching_to().is_some()
+    }
+
+    fn drawn(&self, place: Place) -> &Drawn {
+        match place {
+            Place::Composer => &self.composer,
+            Place::Settings => &self.in_settings,
+        }
+    }
+
+    /// The chip of the switch queued for the turn's end, if one is, naming
+    /// the level the new model will run at.
+    fn queued_chip(
+        &self,
+        this: &Entity<Self>,
+        place: Place,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let model = self.changes.queued()?;
+        let name = self.switch_name(model, cx);
+        let name = match self.switch_levels() {
+            Some((_, Some(level))) => format!("{name} · {}", level.label()),
+            _ => name,
+        };
+        Some(queued_chip(name, place, this, window, cx))
+    }
+
+    /// What the panel opened from `place` shows besides the list.
+    fn panel(&self, place: Place, cx: &App) -> Panel {
+        Panel {
+            started: self
+                .started_controls()
+                .map(|started| (self.started_view(started, cx), self.picking)),
+            // Settings shows it under its channel.
+            reach: match place {
+                Place::Composer => self.reach.clone(),
+                Place::Settings => Reach::Session,
+            },
+            place,
+            kind: self.kind,
+            applies: self.started_applies(),
+            availability: self.panel_availability(),
+            band: self.band(),
+            sets_own_reasoning: self.engine.unavailable(Capability::ModelSettings).is_some(),
+            runtime_options: self.options_view(),
+            room: Rc::clone(&self.drawn(place).room),
+            focus: self.panel_focus.clone(),
+        }
+    }
+
+    /// The panel, which `trigger` opens at `place`.
+    fn panel_popover(
+        this: &Entity<Self>,
+        place: Place,
+        trigger: Button,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        let settings = this.read(cx);
+        let options = settings.shown.clone();
+        let panel = settings.panel(place, cx);
+        let room = Rc::clone(&panel.room);
+        let is_open = settings.open == Some(place);
+        let (id, anchor) = match place {
+            Place::Composer => ("settings-panel", Anchor::BottomRight),
+            Place::Settings => ("channel-settings-panel", room.opens_from(window)),
+        };
         let list = settings.models.as_ref()?.list.clone();
         let weak = this.downgrade();
         let open = weak.clone();
         // Kit's popover has no motion of its own: the panel draws its own
         // surface, to rise into place with it.
-        let popover = Popover::new("settings-panel")
-            .anchor(Anchor::BottomRight)
+        let popover = Popover::new(id)
+            .anchor(anchor)
             .appearance(false)
-            .open(settings.open)
+            .open(is_open)
             .on_open_change(move |is_open, window, cx| {
                 let _ = open.update(cx, |this, cx| {
                     if *is_open {
-                        this.open_panel(window, cx);
+                        this.open_panel(place, window, cx);
                     } else {
                         this.close_panel(cx);
                     }
@@ -1805,41 +1998,26 @@ impl SessionSettings {
             // The footer's one control that gives way in a narrow pane,
             // as far as the composer lets it: the reasoning level first.
             .trigger_style(StyleRefinement::default().min_w_0())
-            .trigger(
-                Button::new("config-panel")
-                    .custom(ghost_on_secondary(cx))
-                    .with_size(CHROME)
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .touch_area(window)
-                    .when(fast.is_some(), |this| this.icon(Lucide::Zap))
-                    .when_some(tooltip, Button::tooltip)
-                    .accessibility_label(whole)
-                    .child(panel_button_label(mark, name, reasoning, fit, cx))
-                    .pl_1p5()
-                    .when(compact, gpui_kit::Styled::pl_0p5)
-                    .pr_1()
-                    .disabled(settings.allowed == Availability::Disabled),
-            )
+            .trigger(trigger)
             .content(move |_, window, cx| {
-                let surface = div()
-                    .popover_style(cx)
-                    .p(PANEL_INSET)
-                    .child(render_panel(&list, &options, &panel, &weak, window, cx));
+                let surface = div().popover_style(cx).p(PANEL_INSET).child(render_panel(
+                    &list,
+                    options.as_ref(),
+                    &panel,
+                    &weak,
+                    window,
+                    cx,
+                ));
                 motion::enter("settings-panel-enter", surface, cx)
             });
         Some(
-            h_flex().min_w_0().gap_1().children(queued).child(
-                h_flex()
-                    .min_w_0()
-                    .child(popover)
-                    // Kit's popover gives the keyboard back to what has it
-                    // now, before it says that it opens.
-                    .when(!settings.open, leave_field_on_press)
-                    .on_prepaint(move |bounds, window, _| {
-                        room.button_drawn(bounds.top(), window);
-                    }),
-            ),
+            h_flex()
+                .min_w_0()
+                .child(popover)
+                // Kit's popover gives the keyboard back to what has it
+                // now, before it says that it opens.
+                .when(!is_open, leave_field_on_press)
+                .on_prepaint(move |bounds, window, _| room.button_drawn(bounds, window)),
         )
     }
 }
@@ -1941,13 +2119,18 @@ fn button_mark(model: &ModelRef, providers: &[ProviderEntry], cx: &App) -> impl 
 /// clears it, as picking the model in effect does.
 fn queued_chip(
     name: String,
-    cut: &Cut,
+    place: Place,
     settings: &Entity<SessionSettings>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let cut = &settings.read(cx).drawn(place).queued_cut;
     let weak = settings.downgrade();
-    Button::new("config-queued")
+    let id = match place {
+        Place::Composer => "config-queued",
+        Place::Settings => "channel-config-queued",
+    };
+    Button::new(id)
         .custom(ghost_on_secondary(cx))
         .with_size(CHROME)
         .flex_shrink_1()

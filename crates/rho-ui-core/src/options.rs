@@ -218,6 +218,12 @@ impl ModelRef {
         &self.model
     }
 
+    /// Whether the model is xAI's, whose models search X by themselves: rho
+    /// runs none in a bot's channel. `xai-oauth` is its earlier provider ID.
+    pub fn searches_x(&self) -> bool {
+        matches!(self.provider.trim(), "xai" | "xai-oauth")
+    }
+
     pub(crate) fn from_wire(model: &rho_protocol::ModelRef) -> Self {
         Self {
             provider: model.provider.clone(),

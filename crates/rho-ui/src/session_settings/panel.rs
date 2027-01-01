@@ -4,7 +4,9 @@
 //! level and mode of the sessions it starts ([`started`]); for a runtime
 //! that sets its own reasoning, the options of its agent a person chooses
 //! ([`runtime_options`]). The list takes the height the window
-//! leaves above the panel's button, so both bars always show.
+//! leaves above the panel's button, so both bars always show. Under them,
+//! where the model is for less than someone could take it for, the foot
+//! says what for ([`Reach`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,8 +21,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, Anchor, AnyElement, App, ClickEvent, Decorations, Edges, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
+    div, px, rems, Anchor, AnyElement, App, Bounds, ClickEvent, Decorations, Div, Edges, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
     ParentElement as _, Pixels, Rems, StatefulInteractiveElement, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
@@ -28,7 +30,10 @@ use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
 use super::model_list::ModelList;
 use super::runtime_options::{self, OptionsView};
 use super::started::{self, Applies, Shown};
-use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
+use super::{
+    choice_menu, Availability, Change, MenuChoice, Picking, Place, Reach, SessionSettings,
+    SettingsEvent,
+};
 use crate::design::{space, CHROME, DISABLED_OPACITY};
 use crate::segmented;
 use crate::view_focus::StartWord;
@@ -45,6 +50,10 @@ use crate::window_fit::{popup_room, Room as Fits};
 /// (412), which shows them as a menu.
 const PANEL_WIDTH: Rems = Rems(28.);
 
+/// From the foot to the line over it and to the panel's edge, and around
+/// the levels above that line.
+const FOOT_GAP: Rems = space::SIBLING;
+
 /// The panel's edge to its parts: the list's rows, the search field and
 /// the bands, whose hairlines it insets alike.
 pub(super) const PANEL_INSET: Rems = space::PART;
@@ -59,8 +68,8 @@ const LIST_HEIGHT: Rems = Rems(22. + crate::design::LIST_ROW.0);
 const LIST_LEAST: Rems = Rems(8.);
 
 /// The least it takes over the choice of a daemon with live inheritance,
-/// whose source and note take two rows more, and on a phone's page: its
-/// search field and one row.
+/// whose source and note take two rows more, over the foot, and on a phone's
+/// page: its search field and one row.
 const LIVE_LIST_LEAST: Rems = Rems(4.);
 
 /// The least the panel takes with a source: the switch and the source
@@ -71,6 +80,9 @@ const SOURCE_PANEL_LEAST: Rems = Rems(16.);
 /// The least the panel takes with [`LIST_LEAST`] and a bar over and under it.
 const PANEL_LEAST: Rems = Rems(14.);
 
+/// What the panel takes with its whole list and the session's levels.
+const PANEL_WHOLE: Rems = Rems(25.);
+
 /// The least a phone's page leaves for the bars: the switch (2¼), the search
 /// field with one row (4), the session's levels (2½), and room for rounding.
 const BARS_LEAST: Rems = Rems(9.);
@@ -80,38 +92,60 @@ const BARS_LEAST: Rems = Rems(9.);
 const POPOVER_OFFSET: Rems = space::PART;
 
 /// Where the panel's button was last drawn, which caps the panel's height
-/// to the room above it.
+/// to the room beside it: above it, or from Settings, on the side with more.
 #[derive(Default)]
 pub(super) struct Room {
-    /// The top of the panel's button, in the window.
-    button_top: Cell<Option<Pixels>>,
+    /// The panel's button, in the window.
+    button: Cell<Option<Bounds<Pixels>>>,
 }
 
 impl Room {
     /// Notes where the panel's button was drawn, and draws again when it
     /// moved, so an open panel follows a resize or a new UI scale at once.
-    pub(super) fn button_drawn(&self, top: Pixels, window: &mut Window) {
-        if self.button_top.replace(Some(top)) != Some(top) {
+    pub(super) fn button_drawn(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        if self.button.replace(Some(bounds)) != Some(bounds) {
             window.request_animation_frame();
         }
     }
 
-    /// The most the panel's content takes: the room above the button, less
+    /// The button's corner that a panel opened from Settings hangs from:
+    /// under it, unless there is more room above and too little below.
+    pub(super) fn opens_from(&self, window: &Window) -> Anchor {
+        let Some(button) = self.button.get() else {
+            return Anchor::TopRight;
+        };
+        let below = window.viewport_size().height - button.bottom();
+        let whole = PANEL_WHOLE.to_pixels(window.rem_size());
+        if below < whole.min(button.top()) {
+            Anchor::BottomRight
+        } else {
+            Anchor::TopRight
+        }
+    }
+
+    /// The most the panel's content takes: the room beside the button, less
     /// [`POPOVER_OFFSET`], the surface's padding, and what Kit's popup keeps
-    /// clear at the window's top ([`kept_clear`]).
+    /// clear at the window's edge ([`kept_clear`]).
     ///
-    /// On a phone's page too short for the panel there, the most is what the
-    /// whole page has room for, over the button.
-    fn most_height(&self, window: &Window) -> Option<Pixels> {
+    /// On a phone's page too short for the panel there, or from Settings in
+    /// a window that is, the most is what the whole window has room for,
+    /// over the button.
+    fn most_height(&self, place: Place, window: &Window) -> Option<Pixels> {
         let rem = window.rem_size();
         let padding = (PANEL_INSET * 2.).to_pixels(rem);
-        let top = self.button_top.get()?;
-        let above = top - POPOVER_OFFSET.to_pixels(rem) - padding - kept_clear(window).top;
-        let short = Fits::of(window) == Fits::Page && above < PANEL_LEAST.to_pixels(rem);
-        Some(if short {
+        let button = self.button.get()?;
+        let clear = kept_clear(window);
+        let beside = if place == Place::Settings && self.opens_from(window) == Anchor::TopRight {
+            window.viewport_size().height - button.bottom() - clear.bottom
+        } else {
+            button.top() - clear.top
+        };
+        let beside = beside - POPOVER_OFFSET.to_pixels(rem) - padding;
+        let covers = Fits::of(window) == Fits::Page || place == Place::Settings;
+        Some(if covers && beside < PANEL_LEAST.to_pixels(rem) {
             popup_room(window).height - padding
         } else {
-            above
+            beside
         })
     }
 }
@@ -184,6 +218,9 @@ pub(super) struct Panel {
     /// The switch over the list, while the sessions it starts can be
     /// chosen for: their choice, and whose model the list picks.
     pub(super) started: Option<(Shown, Picking)>,
+    /// What its model is for, which the foot says.
+    pub(super) reach: Reach,
+    pub(super) place: Place,
     /// A lead or another session, which names the switch's tab for its
     /// own model.
     pub(super) kind: Kind,
@@ -202,10 +239,11 @@ pub(super) struct Panel {
 }
 
 /// The panel's content: the switch that says whose model the list picks,
-/// the list, and the band of what goes with the choice.
+/// the list, the band of what goes with the choice, and what it is for.
+/// `options` are `None` for a session still to open.
 pub(super) fn render_panel(
     models: &Entity<ListState<ModelList>>,
-    options: &SessionOptions,
+    options: Option<&SessionOptions>,
     panel: &Panel,
     settings: &WeakEntity<SessionSettings>,
     window: &mut Window,
@@ -231,7 +269,7 @@ pub(super) fn render_panel(
     };
     let live = matches!(panel.started, Some((_, Picking::Started)))
         && panel.applies == Applies::NewChildren;
-    let mut height = panel.room.most_height(window);
+    let mut height = panel.room.most_height(panel.place, window);
     if source.is_some() {
         let clear = kept_clear(window);
         let room = window.viewport_size().height
@@ -241,13 +279,24 @@ pub(super) fn render_panel(
         let least = SOURCE_PANEL_LEAST.to_pixels(window.rem_size()).min(room);
         height = height.map(|above| above.max(least));
     }
+    let foot = match &panel.started {
+        Some((_, Picking::Started)) => None,
+        _ => reach_row(&panel.reach, settings, cx),
+    };
+    let around = if foot.is_some() {
+        FOOT_GAP
+    } else {
+        space::PART
+    };
     let band = match &panel.started {
         Some((started, Picking::Started)) => Some(
             started::render_band(started, panel, settings, width, window, cx).into_any_element(),
         ),
         _ if panel.sets_own_reasoning => (panel.runtime_options.as_ref())
             .map(|view| runtime_options::render_band(view, settings, window, cx)),
-        _ => own_band(options, &panel.band, settings, width, window, cx),
+        _ => options.and_then(|options| {
+            own_band(options, &panel.band, settings, (width, around), window, cx)
+        }),
     };
     let on_page = Fits::of(window) == Fits::Page;
     // Under a phone's keyboard, which the search raised, the list alone.
@@ -255,7 +304,7 @@ pub(super) fn render_panel(
         on_page && height.is_some_and(|height| height < BARS_LEAST.to_pixels(window.rem_size()));
     let least = if list_alone {
         Rems::default()
-    } else if live || on_page {
+    } else if live || on_page || foot.is_some() {
         LIVE_LIST_LEAST
     } else {
         LIST_LEAST
@@ -263,6 +312,7 @@ pub(super) fn render_panel(
     let scope = scope.filter(|_| !list_alone);
     let source = source.filter(|_| !list_alone);
     let band = band.filter(|_| !list_alone);
+    let foot = foot.filter(|_| !list_alone);
     v_flex()
         .id("config-panel-content")
         // The bars for child sessions can take more than a phone's page.
@@ -304,6 +354,62 @@ pub(super) fn render_panel(
             ),
         )
         .children(band)
+        .children(foot)
+}
+
+/// The panel's foot, which says what the model picked is for, and from a
+/// bot's Rho chat goes to those of its channels.
+///
+/// Its button is drawn as the levels above it are ([`segmented`]), at the
+/// same height, and goes under the text where both don't fit on a line.
+fn reach_row(reach: &Reach, settings: &WeakEntity<SessionSettings>, cx: &App) -> Option<Div> {
+    let (says, bot) = match reach {
+        Reach::Session => return None,
+        Reach::Chat(bot) => ("Only for this chat", Some(bot.clone())),
+        Reach::Channel => ("Only for this channel", None),
+    };
+    let channels = bot.map(|bot| {
+        let settings = settings.clone();
+        Button::new("config-channel-models")
+            .outline()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().transparent)
+            .with_size(CHROME)
+            .flex_shrink_0()
+            .ml_auto()
+            .label("Channel models…")
+            .on_click(move |_, _, cx| {
+                let _ = settings.update(cx, |this, cx| {
+                    this.close_panel(cx);
+                    cx.emit(SettingsEvent::ChannelModels(bot.clone()));
+                });
+            })
+    });
+    let says = div()
+        .id("config-reach")
+        .test_support()
+        .aria_label(says)
+        .flex_shrink_0()
+        .child(says);
+    Some(
+        div()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .px(space::PART)
+                    .pt(FOOT_GAP)
+                    // The panel's own inset makes up the rest.
+                    .pb(Rems(FOOT_GAP.0 - PANEL_INSET.0))
+                    .flex_wrap()
+                    .gap(space::SIBLING)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(says)
+                    .children(channels),
+            ),
+    )
 }
 
 /// Ends the drag of a model group, if one is on, wherever the mouse
@@ -363,12 +469,13 @@ fn scope_switch(
 /// side by side however many, and fast mode, where it has either. The
 /// levels are a menu instead where the band is too narrow for them all
 /// ([`segmented::fits`]). While a switch waits to a model whose levels
-/// are known, the levels are that model's.
+/// are known, the levels are that model's. It is `width` wide, with `around`
+/// over and under its controls.
 fn own_band(
     options: &SessionOptions,
     band: &Band,
     settings: &WeakEntity<SessionSettings>,
-    width: Pixels,
+    (width, around): (Pixels, Rems),
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -444,7 +551,8 @@ fn own_band(
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .p(space::PART)
+                    .px(space::PART)
+                    .py(around)
                     .gap(space::PART)
                     .children(levels)
                     .children(fast_toggle.map(Styled::ml_auto)),

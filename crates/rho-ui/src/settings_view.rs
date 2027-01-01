@@ -65,8 +65,9 @@ use gpui_kit::{
 use crate::design::space;
 use crate::keys::main_modifier;
 use crate::{
+    app::ChannelSessions,
     auths::Auths,
-    bot::Bots,
+    bot::{BotKey, Bots},
     configured::Configured,
     confirm::holding,
     forge::Forges,
@@ -143,6 +144,8 @@ pub(crate) enum Start {
     HookTrust,
     /// The bot, on whichever machine it lives.
     Bot,
+    /// This bot, its first channel unfolded.
+    BotChannels(BotKey),
     /// A hooks file with something wrong in it, on Tools → Hooks.
     HooksFile(OpenHooksFile),
     /// The page to add a machine, on Machines.
@@ -171,7 +174,11 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
                 app.project = Some(Place::new(asked.machine.clone(), root.to_path_buf()));
             }
         }
-        Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
+        Start::Bot
+        | Start::BotChannels(_)
+        | Start::FirstPage
+        | Start::HookTrust
+        | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
@@ -185,6 +192,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
             Start::Bot => {
                 view.start_on(Tab::Bots, cx);
             }
+            Start::BotChannels(bot) => view.start_on_channels(bot, window, cx),
             Start::AddForge(_) => view.start_on(Tab::SourceControl, cx),
             Start::FirstPage => {}
         }
@@ -278,6 +286,8 @@ pub(crate) struct AppState {
     /// Opens a session of a machine's bot: its private chat, or the one that
     /// answers in a channel.
     pub(crate) open_bot: bot::OpenBot,
+    /// The sessions of bots' channels, whose models the Bot page shows.
+    pub(crate) channel_sessions: ChannelSessions,
 }
 
 /// One choice in a font Select.
@@ -419,6 +429,7 @@ impl SettingsView {
             new_session,
             open_session: _,
             open_bot,
+            channel_sessions,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
@@ -464,6 +475,8 @@ impl SettingsView {
                 &workspaces,
                 &machines,
                 open_bot,
+                channel_sessions,
+                window,
                 cx,
             ),
             configured: ConfiguredFields::new(
