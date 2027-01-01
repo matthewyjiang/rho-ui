@@ -1814,7 +1814,7 @@ impl Transcript {
                 let entrance = panel
                     .read(cx)
                     .entering()
-                    .filter(|&at| self.scroll.animates(at))
+                    .filter(|&at| self.scroll.animates_card(at))
                     .and_then(|at| at.sample(cx));
                 div()
                     .pb_3()
