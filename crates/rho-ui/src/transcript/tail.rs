@@ -196,9 +196,19 @@ impl Transcript {
             .map(|(drawn, _)| drawn)
             .collect();
         old.append(&mut self.tail.waiting);
-        self.tail.going = going.map(|message| (self.draw(message, &mut old, true, cx), gap));
+        self.tail.going = going.map(|message| {
+            let mut drawn = self.draw(message, &mut old, cx);
+            if drawn.waiting_at.get().is_some() {
+                drawn.departure = drawn.leaving(cx);
+                drawn.waiting_at.set(None);
+                if let Some(sent) = drawn.departure {
+                    self.scroll.shift(sent.at, cx);
+                }
+            }
+            (drawn, gap)
+        });
         self.tail.waiting = (waiting.into_iter())
-            .map(|message| self.draw(message, &mut old, false, cx))
+            .map(|message| self.draw(message, &mut old, cx))
             .collect();
         let edit = (self.items.borrow_mut())
             .set_tail(self.tail.going.iter().len(), self.tail.waiting.len().min(1));
@@ -212,18 +222,11 @@ impl Transcript {
 
     /// `message` with its parsed text, as one of `old` has it if it was
     /// shown before.
-    fn draw(&mut self, message: Unread, old: &mut Vec<Drawn>, going: bool, cx: &mut App) -> Drawn {
+    fn draw(&mut self, message: Unread, old: &mut Vec<Drawn>, cx: &mut App) -> Drawn {
         let same = |drawn: &Drawn| drawn.message.prompt == message.prompt;
         // Of two that read the same, the row of the first keeps its text.
         if let Some(at) = old.iter().rposition(same) {
             let mut drawn = old.remove(at);
-            if going && drawn.waiting_at.get().is_some() {
-                drawn.departure = drawn.leaving(cx);
-                drawn.waiting_at.set(None);
-                if let Some(sent) = drawn.departure {
-                    self.scroll.shift(sent.at, cx);
-                }
-            }
             drawn.message = message;
             return drawn;
         }
@@ -368,7 +371,7 @@ impl Transcript {
                         // Kit's text takes no color from around it.
                         .when(waits.is_some(), |text| {
                             text.opacity(UNREAD).on_prepaint(move |bounds, _, _| {
-                                waiting_at.set(Some(bounds.origin))
+                                waiting_at.set(Some(bounds.origin));
                             })
                         })
                         .children(text)

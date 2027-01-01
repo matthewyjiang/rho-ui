@@ -1910,6 +1910,15 @@ impl Transcript {
         }
     }
 
+    fn departure(&self, entry: &Entry) -> Option<motion::Departure> {
+        match entry {
+            Entry::User(user) if !self.scroll.reading_above() => {
+                self.entered.get(user.id()).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// The content of the scroller's item at `place`: a message, a part of
     /// a long reply, or a run of work.
     pub(crate) fn render_content(
@@ -1956,12 +1965,7 @@ impl Transcript {
                 message => {
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
-                        departure: match message {
-                            Entry::User(user) if !self.scroll.reading_above() => {
-                                self.entered.get(user.id()).copied()
-                            }
-                            _ => None,
-                        },
+                        departure: self.departure(message),
                         offer: offer.as_ref(),
                         videos: self.shown_videos(*entry, part),
                         text: self.text(*entry, part),

@@ -318,6 +318,9 @@ impl Scroll {
             self.keep_held(cx);
         }
         if !rewraps {
+            if self.shift.borrow().is_some() {
+                window.request_animation_frame();
+            }
             return;
         }
         self.stop_shift();

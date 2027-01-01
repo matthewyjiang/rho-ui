@@ -468,9 +468,6 @@ impl Element for Travel {
         match self.from {
             FromPlace::Row(top) => {
                 let dy = (top - bounds.top()) * left;
-                if dy != Pixels::ZERO {
-                    window.request_animation_frame();
-                }
                 if let Some(child) = &mut self.child {
                     window.with_element_offset(point(Pixels::ZERO, dy), |window| {
                         child.prepaint(window, cx)

@@ -2727,7 +2727,7 @@ impl SessionView {
 
     pub(crate) fn send_from(&mut self, departure: Option<crate::motion::Departure>, cx: &mut App) {
         self.composer.update(cx, |composer, _| {
-            composer.sent = departure.map(|sent| sent.at)
+            composer.sent = departure.map(|sent| sent.at);
         });
         self.transcript.sending_prompt(departure, cx);
     }
