@@ -2295,7 +2295,13 @@ fn a_bot_searches_questions_and_a_leads_subagents() {
     ui.wait_for_label("agents-item-local-sub-1", task);
     ui.click("agents-show-list");
     ui.wait_for_label("agents-leads", "Leads");
-    ui.act(|w, _| assert!(is_visible(w, "agents-item-local-sub-1")));
+    ui.fake().pose("sub-1", Pose::Approval("cargo check"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("agents-item-local-sub-1-rollup", "Needs you");
+    ui.act(|w, _| {
+        assert!(is_visible(w, "agents-ask-local-sub-1-0-question"));
+        assert!(is_visible(w, "agents-item-local-sub-1"));
+    });
 }
 
 /// The bot keeps one memory, which the person opens from any of its chats,

@@ -21,7 +21,7 @@ use crate::{
     pr_mark::state_icon,
     pull_requests::PullRequests,
     row_keys::{self, RowCursor},
-    session_list::{AskLine, LeadTree, Progress, Rollup, Row, Says, SessionList, Stream},
+    session_list::{LeadTree, Progress, Rollup, Row, Says, SessionList, Status, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
 };
@@ -200,6 +200,8 @@ impl AgentsSurface {
                 && list.leads_started_by(&self.session).any(|lead| {
                     list.lead_tree(&lead.id)
                         .is_some_and(|tree| !tree.waiting.is_empty())
+                        || delegated(list, lead)
+                            .any(|row| matches!(row.status(), Some(Status::NeedsYou(_))))
                 }))
     }
 
@@ -308,15 +310,16 @@ impl AgentsSurface {
         let open = OpenWork::of(list, prs);
         let mut rows = Rows::default();
         let questions = |tree: &LeadTree, target: &mut Vec<Item>| {
-            let asks = tree.asks.iter().filter(|line| {
+            target.extend(tree.asks.iter().filter_map(|line| {
                 let row = list.row_at(line.row);
-                (!self.filters.active()
-                    || Agent::of(list, row, prs, &open)
-                        .is_some_and(|agent| self.filters.matches(row, &agent, prs)))
-                    && (self.contains(&row.display_title())
-                        || self.contains(&sidebar::question(list, row, &row.asks[line.ask])))
-            });
-            target.extend(asks.map(|&line| Self::render_ask(list, line, cx)));
+                if self.filters.active() {
+                    let agent = Agent::of(list, row, prs, &open)?;
+                    if !self.filters.matches(row, &agent, prs) {
+                        return None;
+                    }
+                }
+                self.render_ask(list, row, line.ask, cx)
+            }));
         };
         let tree = self.tree(list);
         if let Some(tree) = &tree {
@@ -360,11 +363,17 @@ impl AgentsSurface {
             for lead in list.leads_started_by(&self.session) {
                 let mut items = Vec::new();
                 if self.kind == Family::Bot {
-                    items.extend(
-                        delegated(list, lead)
-                            .filter_map(matching)
-                            .map(|agent| self.agent_item(agent, cx)),
-                    );
+                    for row in delegated(list, lead) {
+                        if let Some(agent) = matching(row) {
+                            if agent.stage() == Stage::NeedsYou {
+                                rows.needs_you.extend(
+                                    (0..row.asks.len())
+                                        .filter_map(|ix| self.render_ask(list, row, ix, cx)),
+                                );
+                            }
+                            items.push(self.agent_item(agent, cx));
+                        }
+                    }
                     if let Some(tree) = list.lead_tree(&lead.id) {
                         questions(&tree, &mut rows.needs_you);
                         for stream in tree.active.iter().chain(&tree.done) {
@@ -417,19 +426,27 @@ impl AgentsSurface {
 
     /// A request under the lead that waits on the person: the question over
     /// who asks. It opens the asking session.
-    fn render_ask(list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
-        let asker = list.row_at(line.row);
-        let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
-        let question = sidebar::question(list, asker, &asker.asks[line.ask]);
+    fn render_ask(
+        &self,
+        list: &SessionList,
+        asker: &Row,
+        ix: usize,
+        cx: &Context<'_, Self>,
+    ) -> Option<Item> {
+        let row_id = SharedString::from(format!("agents-ask-{}-{ix}", asker.id));
+        let question = sidebar::question(list, asker, &asker.asks[ix]);
+        if !self.contains(&asker.display_title()) && !self.contains(&question) {
+            return None;
+        }
         let id = asker.id.clone();
         let who = asker.display_title().into();
         let row = ask_row(&row_id, question.clone(), who, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
-        Item::row(
-            RowId::Ask(asker.id.clone(), asker.asks[line.ask].id()),
+        Some(Item::row(
+            RowId::Ask(asker.id.clone(), asker.asks[ix].id()),
             question,
             row,
-        )
+        ))
     }
 
     /// `stream`'s row, its rollup at its right, then its workers' rows, set

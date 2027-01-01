@@ -104,9 +104,10 @@ impl AgentsSurface {
         self.query().is_empty()
             || self.contains(&row.display_title())
             || self.contains(&sidebar::rollup_text(rollup, cx.theme()).label)
-            || row.asks.iter().any(|ask| {
-                self.contains(&sidebar::question(self.sidebar.read(cx).list(), row, ask))
-            })
+            || (matches!(row.status(), Some(Status::NeedsYou(_)))
+                && row.asks.iter().any(|ask| {
+                    self.contains(&sidebar::question(self.sidebar.read(cx).list(), row, ask))
+                }))
             || row
                 .runtime
                 .and_then(rho_ui_core::Runtime::external)
