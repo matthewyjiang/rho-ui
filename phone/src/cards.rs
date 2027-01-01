@@ -28,13 +28,7 @@ struct Stack {
 impl Stack {
     /// What isn't the request.
     fn rest(self) -> Points {
-        self.extras.get()
-            + GROUP
-            + if self.open.writable() {
-                px(0.)
-            } else {
-                safe_area().bottom + GROUP
-            }
+        self.extras.get() + GROUP + if self.open.writable() { px(0.) } else { GROUP }
     }
 }
 
@@ -162,7 +156,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                 });
             let approval = prompt.for_person && matches!(prompt.form, InputForm::Choices { .. });
             let question = signal(px(0.));
-            let (list_top, asked_first) = (signal(px(0.)), signal(px(0.)));
+            let (list_top, first) = (signal(px(0.)), First::new());
             let viewport = signal(px(0.));
             let asks = matches!(prompt.form, InputForm::Questions { .. });
             let title = if approval {
@@ -301,7 +295,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                                     picks,
                                     editor,
                                     missing,
-                                    (index == 0).then_some(asked_first),
+                                    (index == 0).then_some(first),
                                     too_soon,
                                 )
                                 .element_ref(&asked),
@@ -337,13 +331,7 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
             card.mt(GROUP)
                 .ml(|| safe_area().left + GROUP)
                 .mr(|| safe_area().right + GROUP)
-                .mb(move || {
-                    if has_composer() {
-                        px(0.)
-                    } else {
-                        safe_area().bottom + GROUP
-                    }
-                })
+                .mb(move || if has_composer() { px(0.) } else { GROUP })
                 .rounded(px(22.))
                 .bg(chat_fill)
                 // In a stack, all of it scrolls with the rest.
@@ -355,7 +343,9 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                     actions.unwrap_or_else(view),
                     Room {
                         question,
-                        asked: computed(move || list_top.get() + asked_first.get()),
+                        asked: computed(move || {
+                            list_top.get() + first.top.get() + first.name.get()
+                        }),
                         problem,
                         field,
                         viewport,
@@ -416,10 +406,29 @@ impl Field {
     }
 }
 
+/// The first choice of the first question.
+#[derive(Clone, Copy)]
+struct First {
+    /// Where its name starts, or where a question without choices ends.
+    top: Signal<Points>,
+    /// The height of its name.
+    name: Signal<Points>,
+}
+
+impl First {
+    fn new() -> Self {
+        Self {
+            top: signal(px(0.)),
+            name: signal(px(0.)),
+        }
+    }
+}
+
 struct Room {
     /// The height of the request's title.
     question: Signal<Points>,
-    /// Down to the end of the first question, if it asks any.
+    /// Down to the end of the first question, and of its first choice's name,
+    /// if it asks any.
     asked: Memo<Points>,
     problem: Signal<Option<&'static str>>,
     field: Field,
@@ -491,7 +500,8 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
     }
     let panel = view()
         .px(PAD)
-        .py(move || if pinned.get() { PAD } else { px(0.) })
+        .pt(move || if pinned.get() { PAD } else { px(0.) })
+        .pb(PAD)
         .gap(gap)
         .child(
             scroll()
@@ -527,7 +537,7 @@ fn request_scroll(body: View, controls: View, room: Room) -> impl IntoElement {
                 if pinned.get() {
                     height().min(room.get())
                 } else {
-                    content.get() + gap + actions.get()
+                    content.get() + gap + actions.get() + PAD
                 }
             })
             .on_layout(move |b: &Bounds<Points>| viewport.set(b.size.height))
@@ -757,7 +767,7 @@ fn question_view(
     picks: Signal<Vec<String>>,
     own: Editor,
     missing: Memo<bool>,
-    height: Option<Signal<Points>>,
+    first: Option<First>,
     too_soon: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     // The header names the question for the agent's tabs. Read out, it still
@@ -784,10 +794,11 @@ fn question_view(
         (false, true) => "Choose or type an answer",
         (false, false) => "Choose an answer",
     };
+    let listed = !q.choices.is_empty();
     let mut body = view()
         .child(question.label(spoken).on_layout(move |b: &Bounds<Points>| {
-            if let Some(height) = height {
-                height.set(b.size.height);
+            if let Some(first) = first.filter(|_| !listed) {
+                first.top.set(b.bottom());
             }
         }))
         .children(q.help.map(|help| note(help).pt(PART)))
@@ -795,11 +806,10 @@ fn question_view(
             move || missing.get(),
             move || note(hint).pt(PART).text_color(|| theme().destructive),
         ));
-    let listed = !q.choices.is_empty();
     if listed {
         body = body.child(view().h(ROW - controls::ANSWER_PAD));
     }
-    for item in q.choices {
+    for (index, item) in q.choices.into_iter().enumerate() {
         let value = item.value.clone();
         let selected = computed(move || picks.with(|p| p.contains(&value)));
         let kind = if q.multiple {
@@ -816,6 +826,11 @@ fn question_view(
                 .min_h(controls::ANSWER)
                 .justify_center()
                 .py(controls::ANSWER_PAD)
+                .on_layout(move |b: &Bounds<Points>| {
+                    if let Some(first) = first.filter(|_| index == 0) {
+                        first.top.set(b.top() + controls::ANSWER_PAD);
+                    }
+                })
                 .child(
                     view()
                         .flex_row()
@@ -832,6 +847,14 @@ fn question_view(
                                         .items_center()
                                         .gap_x(SIBLING)
                                         .gap_y(PART)
+                                        .on_layout(move |b: &Bounds<Points>| {
+                                            if let Some(first) = first.filter(|_| index == 0) {
+                                                // What describes it may be long, and
+                                                // scrolls: it fades out below the name.
+                                                let fade = BODY * font_scale();
+                                                first.name.set(b.size.height + fade);
+                                            }
+                                        })
                                         .child(controls::row_title(item.label).flex_shrink_1())
                                         .children(suggested.then(|| note("Suggested"))),
                                 )
@@ -1191,5 +1214,83 @@ mod tests {
         app.press("label:Rust")?;
         app.press("id:request >> label:Send")?;
         app.wait_for_gone("id:request", std::time::Duration::from_secs(5))
+    }
+
+    /// Send may stay in view only where the first answer does too.
+    #[test]
+    fn send_never_covers_the_first_answer() -> Result<(), String> {
+        let desk = rho_mobile_core::FakeMachine::start();
+        desk.save_session("atlas", "Chart routes");
+        let mut app = crate::tests::phone(&desk, None);
+        app.set_viewport(size(px(852.), px(393.)))?;
+        app.set_environment("large text", |e| e.font_scale = 1.76)?;
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("id:composer")?;
+        desk.ask("atlas", "Configure the project");
+        app.wait_for("text:Rust")?;
+        app.settle();
+        let bounds = |what: &str| -> Result<_, String> {
+            let layout = app.screen().layout(what)?.ok_or("not laid out")?;
+            Ok(layout.bounds)
+        };
+        let answer = bounds("text:Rust")?;
+        assert!(answer.bottom() <= bounds("id:request >> label:Send")?.top());
+        assert!(answer.bottom() <= bounds("id:composer")?.top());
+        Ok(())
+    }
+
+    #[component]
+    fn LongAnswer() -> impl IntoElement {
+        let question = InputPrompt {
+            id: 1,
+            title: "Plan".into(),
+            description: None,
+            form: InputForm::Questions {
+                reason: None,
+                questions: vec![QuestionPrompt {
+                    id: "route".into(),
+                    prompt: "Which route?".into(),
+                    header: None,
+                    help: None,
+                    choices: vec![QuestionOption {
+                        label: "The long route past both lakes and the old mill".into(),
+                        value: "long".into(),
+                        description: Some("It has water all the way. ".repeat(9)),
+                    }],
+                    suggested: vec![],
+                    multiple: false,
+                    takes_text: false,
+                    required: true,
+                }],
+            },
+            for_person: true,
+        };
+        view().flex_1().child(requests(
+            signal(vec![question]),
+            signal(0),
+            || true,
+            |_, _| async { Ok(()) },
+        ))
+    }
+
+    #[test]
+    fn send_never_covers_an_answer_of_several_lines() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LongAnswer>())).unwrap();
+        app.set_environment("large text", |e| e.font_scale = 2.)?;
+        for height in (300..800).step_by(20) {
+            app.set_viewport(size(px(393.), px(height as f32)))?;
+            app.settle();
+            let bounds = |what: &str| -> Result<_, String> {
+                let layout = app.screen().layout(what)?.ok_or("not laid out")?;
+                Ok(layout.bounds)
+            };
+            let answer = bounds("text:/The long route/")?;
+            assert!(
+                answer.bottom() <= bounds("label:Send")?.top(),
+                "{height} tall"
+            );
+        }
+        Ok(())
     }
 }

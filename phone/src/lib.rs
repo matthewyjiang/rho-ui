@@ -615,16 +615,20 @@ fn conversation(
             open,
             page_notices(open).child(when(move || writable.get(), move || composer::extras(open))),
         ))
-        .child(when(
-            move || writable.get(),
-            move || {
-                view()
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        open.message_box.set(bounds.size.height);
-                    })
-                    .child(composer::composer(open, list, owner))
-            },
-        ))
+        .child(
+            when(
+                move || writable.get(),
+                move || {
+                    view()
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            open.message_box.set(bounds.size.height);
+                        })
+                        .child(composer::composer(open, list, owner))
+                },
+            )
+            // The home indicator's room, for everything that ends the page.
+            .otherwise(|| view().h(|| (safe_area().bottom - keyboard_height()).max(px(0.)))),
+        )
 }
 
 fn page_notices(open: session::Open) -> View {
@@ -1044,6 +1048,28 @@ mod tests {
         app.press("id:send")?;
         app.wait_for("label:Stop")?;
         assert_eq!(desk.prompts("atlas"), 1);
+        Ok(())
+    }
+
+    /// A channel has no message box to keep its last message above the home
+    /// indicator.
+    #[test]
+    fn a_read_only_channel_ends_above_the_home_indicator() -> Result<(), String> {
+        let desk = FakeMachine::two_bots();
+        desk.save_session("garden", "Garden");
+        desk.post("garden", "The gate is open.");
+        let mut app = phone(&desk, None);
+        app.set_viewport(size(px(393.), px(852.)))?;
+        app.set_environment("home indicator", |e| e.safe_area.bottom = px(34.))?;
+        app.wait_for("label:Pine")?;
+        app.press("label:Search")?;
+        app.type_text("id:search-input", "garden")?;
+        app.wait_for("label:/[Gg]arden/")?;
+        app.press("label:/[Gg]arden/")?;
+        app.wait_for("text:The gate is open.")?;
+        assert!(!app.screen().matches("id:composer")?);
+        let messages = app.screen().layout("id:transcript")?.ok_or("no messages")?;
+        assert_eq!(messages.bounds.bottom(), px(852. - 34.));
         Ok(())
     }
 
