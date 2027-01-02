@@ -507,10 +507,10 @@ fn a_server_synced_without_a_stored_secret_warns() {
             "search has all"
         );
     });
-    let key = |server| remote.asked_secret(server, "KEY");
+    let key = |server| remote.stored_secret(server, "KEY");
     assert_eq!(key("docs").as_deref(), Some("laptop-key"));
     assert_eq!(key("search").as_deref(), Some("search-key"));
-    assert_eq!(remote.asked_secret("docs", "TOKEN"), None);
+    assert_eq!(remote.stored_secret("docs", "TOKEN"), None);
 }
 
 /// A server synced without its stored secret because one machine's Rho is

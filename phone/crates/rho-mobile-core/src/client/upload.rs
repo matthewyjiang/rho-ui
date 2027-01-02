@@ -90,12 +90,6 @@ fn read_parts(
 }
 
 impl Client {
-    /// Whether this connection takes file uploads.
-    pub fn uploads_files(&self, machine: &str) -> bool {
-        self.daemon(machine)
-            .is_ok_and(|daemon| daemon.info().uploads_attachments())
-    }
-
     /// Send a message containing at least one staged file. Progress counts
     /// only uploaded files. `Some` gives the index and acknowledged bytes;
     /// `None` ends the cancellable transfer just before dispatch.
@@ -142,9 +136,7 @@ impl Client {
         let action = match &turn {
             _ if reply.is_some() => UploadAction::Prompt(During::Steer),
             None => UploadAction::Prompt(During::Wait),
-            Some(_) if daemon.info().keeps_steers() && !settings.waiting => {
-                UploadAction::Prompt(During::Steer)
-            }
+            Some(_) if !settings.waiting => UploadAction::Prompt(During::Steer),
             Some(turn) => UploadAction::Steer(turn.key.as_ref().ok_or_else(changed)?.0.clone()),
         };
         let check = || {

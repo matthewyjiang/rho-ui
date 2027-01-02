@@ -38,7 +38,7 @@ use super::{
     reactions::{badge, Reaction, BESIDE},
     reason,
     scroll::Rows,
-    small_text, Action, CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
+    small_text, Action, CopyText, Handlers, Ix, Landed, Place, Transcript, MESSAGE_GROUP,
     REACH_LINE_IN_GAP,
 };
 use crate::{
@@ -645,10 +645,10 @@ impl Transcript {
                     (Message::new().header(header), BubbleVariant::Outline)
                 };
                 let message = message.when(said.owner, |row| row.mt(above));
-                let bubble = Bubble::new()
-                    .with_variant(variant)
-                    .child(text)
-                    .when_some(reactions, Bubble::reactions);
+                let landed = self.landed_on(&entries[ix]);
+                let landed = landed.filter(|_| n + 1 == messages.len());
+                let bubble = (Bubble::new().child(text)).when_some(reactions, Bubble::reactions);
+                let bubble = Landed::bubble(landed, bubble, variant, cx);
                 // A task is the bot's own, in a session not its own.
                 let bot = self.bots.iter().find(|(name, _)| **name == said.name);
                 let sender = match bot.filter(|_| is_task) {
@@ -769,7 +769,7 @@ impl Transcript {
                 let bubble = Self::post_box(
                     ix,
                     (body, dots),
-                    (sent, delivery),
+                    (sent, delivery, self.landed_on(&entries[ix.now])),
                     &handlers.copy_text,
                     (controls, mark),
                     window,
@@ -803,7 +803,7 @@ impl Transcript {
             .when(
                 tool.post()
                     .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
-                |line| line.child(Self::reply(body, None, None, None, cx)),
+                |line| line.child(Self::reply(body, None, None, None, None, cx)),
             )
             .into_any_element()
     }
@@ -832,7 +832,7 @@ impl Transcript {
     fn post_box(
         ix: Ix,
         (body, dots): (impl IntoElement, Option<Dots>),
-        (arrived, delivery): (Option<DateTime<Utc>>, Option<Delivery>),
+        (arrived, delivery, landed): (Option<DateTime<Utc>>, Option<Delivery>, Option<Landed>),
         copy_text: &CopyText,
         (controls, mark): (Option<super::message_actions::Controls>, Option<Reaction>),
         window: &Window,
@@ -854,9 +854,9 @@ impl Transcript {
             .w_full()
             .gap(space::PART);
         let row = match Room::of(window) {
-            Room::Sides => row.child(Self::reply(body, Some(more), mark, dots, cx)),
+            Room::Sides => row.child(Self::reply(body, Some(more), mark, dots, landed, cx)),
             Room::Page => row
-                .child(Self::reply(body, None, mark, dots, cx))
+                .child(Self::reply(body, None, mark, dots, landed, cx))
                 .mb(-REACH_LINE_IN_GAP)
                 .child(reach_line(more)),
         };
@@ -869,11 +869,11 @@ impl Transcript {
         beside: Option<OnReach>,
         mark: Option<BubbleReactions>,
         dots: Option<Dots>,
+        landed: Option<Landed>,
         cx: &App,
     ) -> Message {
-        let bubble = Bubble::new()
-            .with_variant(BubbleVariant::Outline)
-            .when_some(mark, Bubble::reactions);
+        let bubble = Landed::bubble(landed, Bubble::new(), BubbleVariant::Outline, cx);
+        let bubble = bubble.when_some(mark, Bubble::reactions);
         let bubble = match dots {
             Some(dots) => dots.progress.reply(bubble, body, dots.origin, cx),
             None => bubble.child(body).into_any_element(),

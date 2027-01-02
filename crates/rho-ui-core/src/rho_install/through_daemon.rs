@@ -553,7 +553,7 @@ async fn handshake(stream: impl DaemonStream, where_: &str) -> Result<Hello, Dae
         let (handshake, io) = Client::handshake_with_io(stream, daemon::hello());
         exec::spawn_io(io);
         let (client, notifications, hello) = handshake.await?;
-        Ok(Handshaken::Accepted(client, notifications, hello))
+        Ok(Handshaken::Accepted(client, notifications, Box::new(hello)))
     };
     let handshaken = exec::within(daemon::HANDSHAKE_DEADLINE, handshaken)
         .await
@@ -817,7 +817,7 @@ impl Updater {
                     .request::<methods::DaemonUpdateCheckMethod>(&params)
                     .await
             }
-            Self::Refused(client) => client.update_check_with(&params).await,
+            Self::Refused(client) => client.update_check(&params).await,
         }
     }
 

@@ -9,6 +9,7 @@ use gpui_kit::component::{
     input::Input,
     list::ListItem,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
 };
@@ -32,6 +33,7 @@ use crate::{
     link_menu::host_of,
     menus::{self, DropdownMenu as _},
     motion,
+    on_reach::{OnReach, Reach},
     pictures::Load,
     pr_mark::state_shown,
     right_panel::message,
@@ -52,6 +54,9 @@ const TILE_HEIGHT: Rems = Rems(5.25);
 /// The room around a picture and its name, half the gap to the next.
 const TILE_PAD: Rems = space::PART;
 
+/// What a row and its action share, which shows as the pointer is on it.
+const ROW_GROUP: &str = "shared-row";
+
 /// More than fit the widest screen.
 const COLUMNS_MOST: usize = 64;
 
@@ -69,6 +74,7 @@ pub(super) fn columns(width: Pixels, cx: &App) -> usize {
 
 impl Render for SharedSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.drawn.clear();
         self.note_place();
         self.sync(cx);
         self.follow_keyboard(window, cx);
@@ -222,6 +228,7 @@ impl SharedSurface {
     fn render_tile(&mut self, item: &Item, cx: &mut Context<'_, Self>) -> AnyElement {
         let name = SharedString::from(item.name());
         let muted = cx.theme().muted_foreground;
+        self.drawn.insert(item.key.clone());
         let load = self.picture(item, cx);
         let is_read = matches!(load, Some(Load::Read(_)));
         let (shown, why) = match (load, &item.shared.what) {
@@ -254,6 +261,12 @@ impl SharedSurface {
             (Some(Load::Reading | Load::Held(_)) | None, _) => (None, None),
         };
         let plays = matches!(item.shared.what, Shared::Video { .. }) && is_read;
+        let reach = Reach::new(ROW_GROUP);
+        let action = div()
+            .absolute()
+            .top(space::PART)
+            .right(space::PART)
+            .child(self.render_action(item, &reach, cx));
         // A white screenshot has no edge of its own on a white page.
         let edge = div()
             .absolute()
@@ -271,12 +284,13 @@ impl SharedSurface {
             .text_color(muted)
             .children(shown)
             .children(plays.then(|| play_mark(cx)))
+            .child(action)
             .child(edge);
         let id = item.id();
         // Kit has no grid of pictures that the keyboard walks: each is one
         // of the list's rows.
         let tile = v_flex()
-            .id(id.clone())
+            .id(id)
             .test_support()
             .aria_label(name.clone())
             .flex_1()
@@ -296,7 +310,7 @@ impl SharedSurface {
             })
             .child(picture)
             .child(div().w_full().child(name));
-        self.finish(tile, &id, item, cx)
+        self.finish(tile, reach, item, cx)
     }
 
     fn render_row(&self, item: &Item, cx: &Context<'_, Self>) -> AnyElement {
@@ -351,12 +365,34 @@ impl SharedSurface {
                 let under = div().w_full().text_xs().text_color(muted).child(under);
                 text.child(under.line_height(rems(1.)).line_clamp(2))
             });
+        let reach = Reach::new(ROW_GROUP);
+        let shows = self.shows_action(item);
         let clock = item.shared.at.map(|at| {
-            let clock = div().flex_shrink_0().text_xs().text_color(muted);
-            clock.line_height(rems(1.25)).child(time::clock(at))
+            let clock = div().text_xs().text_color(muted).line_height(rems(1.25));
+            clock
+                .map(|clock| {
+                    if shows {
+                        clock.opacity(0.)
+                    } else {
+                        clock.group_hover(ROW_GROUP, |clock| clock.opacity(0.))
+                    }
+                })
+                .child(time::clock(at))
         });
+        // In the clock's place, and taller than its line.
+        let action = div()
+            .absolute()
+            .right_0()
+            .top(rems(-0.125))
+            .child(self.render_action(item, &reach, cx));
+        let end = div()
+            .relative()
+            .flex_shrink_0()
+            .min_w(rems(1.5))
+            .children(clock)
+            .child(action);
         let open = item.clone();
-        let row = ListItem::new(id.clone())
+        let row = ListItem::new(id)
             .w_full()
             .min_w_0()
             .p(space::SIBLING)
@@ -375,20 +411,14 @@ impl SharedSurface {
                     .line_height(rems(1.25))
                     .child(icon.small().flex_shrink_0().mt_0p5())
                     .child(text)
-                    .children(clock),
+                    .child(end),
             );
-        self.finish(row, &id, item, cx)
+        self.finish(row, reach, item, cx)
     }
 
     /// `row`, of `item`, with its menu and the keyboard's highlight, as it
     /// comes in.
-    fn finish<E>(
-        &self,
-        row: E,
-        id: &SharedString,
-        item: &Item,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement
+    fn finish<E>(&self, row: E, reach: Reach, item: &Item, cx: &Context<'_, Self>) -> AnyElement
     where
         E: gpui_kit::StatefulInteractiveElement + gpui_kit::ParentElement + gpui_kit::Styled,
         E: IntoElement + 'static,
@@ -404,12 +434,54 @@ impl SharedSurface {
             filled.ok().flatten().or(menu).expect("a menu")
         });
         let entering = self.is_entering(&item.key, cx) && self.is_at_start;
+        let id = item.id();
+        let row = reach.row(id.clone(), div().w_full().child(row));
         let row = div().flex_1().min_w_0().child(row);
         if entering {
             motion::enter(SharedString::from(format!("{id}-enter")), row, cx).into_any_element()
         } else {
             row.into_any_element()
         }
+    }
+
+    /// Whether `item`'s action shows without the pointer: the keyboard is at
+    /// it, or the chat is on its way there.
+    fn shows_action(&self, item: &Item) -> bool {
+        let at = self.cursor.at().filter(|_| self.cursor.has_keyboard());
+        self.goes_to(&item.key) || at == Some(&RowId::Item(item.key.clone()))
+    }
+
+    /// Goes to `item` in the chat, or while it is on its way, stops that.
+    fn render_action(&self, item: &Item, reach: &Reach, cx: &Context<'_, Self>) -> OnReach {
+        let id = item.id();
+        let button = Button::new(SharedString::from(format!("{id}-show")))
+            .ghost()
+            .with_size(TOOL)
+            .tab_stop(false);
+        let button = if self.goes_to(&item.key) {
+            button
+                .icon(Spinner::new())
+                .accessibility_label("Stop")
+                .tooltip("Stop")
+        } else {
+            button
+                .icon(Icon::new(Lucide::MessageSquare))
+                .accessibility_label("Show in chat")
+                .tooltip("Show in chat")
+        };
+        let item_shown = item.clone();
+        let button = button.on_click(cx.listener(move |this, _, window, cx| {
+            // Not the row's own click.
+            cx.stop_propagation();
+            this.show_in_chat(&item_shown, window, cx);
+        }));
+        let on_picture = Kind::of(&item.shared.what) == Kind::Media;
+        let button = div()
+            .rounded(cx.theme().radius)
+            .when(on_picture, |it| it.bg(cx.theme().background.opacity(0.8)))
+            .child(button);
+        let action = OnReach::new(format!("{id}-action"), reach, button);
+        action.when(self.shows_action(item), OnReach::newest)
     }
 
     fn render_more(&self, day: NaiveDate, fold: Disclosure, cx: &Context<'_, Self>) -> AnyElement {

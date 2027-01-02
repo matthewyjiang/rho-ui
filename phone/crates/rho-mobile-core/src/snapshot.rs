@@ -60,9 +60,9 @@ pub enum InputForm {
         /// The questions.
         questions: Vec<QuestionPrompt>,
     },
-    /// A secret an MCP server reads, typed masked, or declined.
+    /// A secret for the session's commands, typed masked, or declined.
     Secret {
-        /// The variable or header the server reads it as.
+        /// The environment variable the commands read it as.
         name: String,
         /// Why the agent asks, in Markdown.
         reason: Option<String>,

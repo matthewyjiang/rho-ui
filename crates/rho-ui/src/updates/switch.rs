@@ -308,12 +308,44 @@ pub(crate) fn label(channel: ReleaseChannel) -> &'static str {
 
 /// The releases Rho UI follows.
 pub(crate) fn followed(cx: &App) -> ReleaseChannel {
-    cx.global::<Settings>().releases
+    followed_by(env!("CARGO_PKG_VERSION"), cx.global())
+}
+
+/// The releases that Rho UI `version` follows: the beta for a beta, which
+/// needs the beta of Rho, however it was installed; else the ones chosen.
+pub(crate) fn followed_by(version: &str, settings: &Settings) -> ReleaseChannel {
+    let is_beta = semver::Version::parse(version).is_ok_and(|version| !version.pre.is_empty());
+    if is_beta {
+        ReleaseChannel::Beta
+    } else {
+        settings.releases
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A beta installed by hand, with the choice still on Stable, follows the
+    /// beta; once Stable is installed, the choice decides.
+    #[test]
+    fn a_beta_follows_the_beta_whatever_is_chosen() {
+        use ReleaseChannel::{Beta, Stable};
+        for (version, chosen, follows) in [
+            ("0.43.0-beta.2", Stable, Beta),
+            ("0.43.0-beta.2", Beta, Beta),
+            ("0.43.0", Stable, Stable),
+            ("0.43.0", Beta, Beta),
+        ] {
+            let mut settings = Settings::default();
+            settings.releases = chosen;
+            assert_eq!(
+                followed_by(version, &settings),
+                follows,
+                "{version}, {chosen:?}"
+            );
+        }
+    }
 
     /// A switch warns when it would leave Rho UI and a machine on different
     /// releases, whichever of them stays, and when going back mends that it

@@ -43,7 +43,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, SessionTree};
 
-pub(crate) use jump::{draws_surface, surface_entry, Beside, Goal, Way};
+pub(crate) use jump::{draws_surface, surface_entry, Beside, Goal, Landed, Way};
 use jump::{Jump, Stage};
 use reading::{reading, Screen};
 use turns::{Known, Turns};
@@ -598,12 +598,15 @@ impl Rail {
     fn prepaint(&self, window: &mut Window, cx: &mut App) -> Drawn {
         let pane = self.scroll.view();
         let now = cx.background_executor().now();
+        let full = self.has_room(pane.size.width, now, window);
+        // Ticks would lie on the color of a marked message.
+        let in_the_way = !full && (self.jump.borrow().as_ref()).is_some_and(Jump::marks_message);
         let visible = self.shows(now, cx)
+            && !in_the_way
             && (window_fit::Room::of(window) == window_fit::Room::Sides
                 || self.focus.is_focused(window));
         let rem = window.rem_size();
         let count = self.turns.all.len();
-        let full = self.has_room(pane.size.width, now, window);
         let shape = if full { FULL } else { TICKS };
 
         let fade = if visible {

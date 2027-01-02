@@ -70,6 +70,21 @@ pub enum Location {
     ToolCall(String),
 }
 
+impl Location {
+    /// `None` for a kind of place this version doesn't know.
+    pub fn from_wire(at: &rho_protocol::SearchLocation) -> Option<Self> {
+        match at {
+            rho_protocol::SearchLocation::Message { id } => {
+                Some(Self::Message(id.as_str().to_owned()))
+            }
+            rho_protocol::SearchLocation::ToolCall { id } => {
+                Some(Self::ToolCall(id.as_str().to_owned()))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Excerpt {
     fn from_wire(excerpt: rho_protocol::SearchExcerpt) -> Self {
         let role = match excerpt.role {
@@ -79,15 +94,7 @@ impl Excerpt {
             rho_protocol::ExcerptRole::ToolError => Some(ExcerptRole::ToolError),
             _ => None,
         };
-        let at = match excerpt.at {
-            Some(rho_protocol::SearchLocation::Message { id }) => {
-                Some(Location::Message(id.as_str().to_owned()))
-            }
-            Some(rho_protocol::SearchLocation::ToolCall { id }) => {
-                Some(Location::ToolCall(id.as_str().to_owned()))
-            }
-            _ => None,
-        };
+        let at = excerpt.at.as_ref().and_then(Location::from_wire);
         let highlights = highlights(&excerpt.text, &excerpt.highlights);
         Self {
             role,

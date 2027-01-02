@@ -44,9 +44,9 @@ impl Follower {
     }
 
     /// Sends `sent` as this client asked for it.
-    pub(super) fn try_publish_event(&self, sent: StreamEvent) -> Result<(), Published> {
+    pub(super) fn try_publish(&self, sent: StreamEvent) -> Result<(), Published> {
         self.publisher
-            .try_publish_event(thinned(sent, self.deferral.as_ref()))
+            .try_publish(thinned(sent, self.deferral.as_ref()))
     }
 
     pub(super) fn is_gone(&self) -> bool {

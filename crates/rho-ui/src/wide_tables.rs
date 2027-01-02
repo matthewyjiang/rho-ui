@@ -55,6 +55,12 @@ fn scrolls(text: &Entity<TextViewState>, cx: &App) -> bool {
     most_columns(text.read(cx).rendered_text().source()) > MOST_SHARING
 }
 
+/// Whether a reply in `markdown` has code or a table, which may run past its
+/// prose.
+pub(crate) fn runs_wide(markdown: &str) -> bool {
+    markdown.contains("```") || most_columns(markdown) > 0
+}
+
 /// The columns of the widest table in `markdown`, by the line under its header,
 /// which an HTML table doesn't have. One shown as code is no table.
 fn most_columns(markdown: &str) -> usize {

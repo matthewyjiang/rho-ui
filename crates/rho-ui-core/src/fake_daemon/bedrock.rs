@@ -8,10 +8,9 @@
 //! [`NOWHERE`], a region that doesn't exist, no model list comes.
 
 use rho_protocol::{
-    login_relay, AgentRuntime, AuthKind, AuthLoginParams, AuthLoginResponse, AuthStatus,
-    AuthSummary, ConfigTable, ErrorCode, JobState, LoginId, LoginStream, ModelListKind,
-    ModelListRefresh, ModelRef, ModelRefreshOutcome, ProviderEntry, RpcError, SessionId,
-    SignInMethod, TurnError, TurnErrorKind, TurnOutcome,
+    login_relay, AgentRuntime, AuthKind, AuthLoginResponse, AuthStatus, AuthSummary, ConfigTable,
+    ErrorCode, JobState, LoginFlow, LoginId, LoginStream, ModelListKind, ModelListRefresh,
+    ModelRef, ModelRefreshOutcome, RpcError, SessionId, TurnError, TurnErrorKind, TurnOutcome,
 };
 use serde_json::Value;
 
@@ -41,6 +40,8 @@ const PROFILES: [(&str, &str, AuthKind); 2] = [
 pub(super) struct FakeBedrock {
     offered: bool,
     expired: bool,
+    /// The entry its login under way saves.
+    staged: Option<Value>,
 }
 
 /// Why rho refuses `entry` as Bedrock's, if it does.
@@ -58,7 +59,7 @@ pub(super) fn refuses(entry: &Value) -> Option<RpcError> {
 }
 
 impl State {
-    fn bedrock_entry(&mut self) -> Option<Value> {
+    pub(super) fn bedrock_entry(&mut self) -> Option<Value> {
         self.config_files.entry(ConfigTable::Providers, BEDROCK)
     }
 
@@ -66,13 +67,25 @@ impl State {
         Some(self.bedrock_entry()?.get("region")?.as_str()?.to_owned())
     }
 
-    /// Bedrock among the providers, if it is offered.
-    pub(super) fn bedrock_provider(&self) -> Option<ProviderEntry> {
-        let methods = vec![
-            SignInMethod::new(AWS_LOGIN, BEDROCK, "AWS login", AuthKind::Login),
-            SignInMethod::new(AWS_KEY, BEDROCK, "API key", AuthKind::ApiKey),
-        ];
-        (self.bedrock.offered).then(|| ProviderEntry::new(BEDROCK, "AWS Bedrock", methods))
+    pub(super) fn offers_bedrock(&self) -> bool {
+        self.bedrock.offered
+    }
+
+    /// Starts [`AWS_LOGIN`]'s login with Bedrock's entry as `entry`, which is
+    /// saved once it signs in.
+    pub(super) fn set_up_aws_login(
+        &mut self,
+        entry: Value,
+        flow: Option<LoginFlow>,
+    ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
+        if self.bedrock.expired {
+            let started = self.auth.start_login(AWS_LOGIN, flow)?;
+            self.bedrock.staged = Some(entry);
+            return Ok(started);
+        }
+        self.config_files
+            .edit_table(ConfigTable::Providers, BEDROCK, Some(entry));
+        self.log_in_to_bedrock(flow)
     }
 
     /// Bedrock's profiles, if it is offered.
@@ -127,11 +140,12 @@ impl State {
     /// Starts [`AWS_LOGIN`]'s login.
     pub(super) fn log_in_to_bedrock(
         &mut self,
-        params: &AuthLoginParams,
+        flow: Option<LoginFlow>,
     ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
         let region = self.bedrock_region();
         if self.bedrock.expired {
-            return self.auth.start_login(AWS_LOGIN, params.flow);
+            self.bedrock.staged = None;
+            return self.auth.start_login(AWS_LOGIN, flow);
         }
         let outcome = if region.as_deref() == Some(NOWHERE) {
             ModelRefreshOutcome::Failed {
@@ -153,6 +167,10 @@ impl State {
     /// The AWS CLI signed in.
     pub(super) fn aws_signed_in(&mut self) {
         self.bedrock.expired = false;
+        if let Some(entry) = self.bedrock.staged.take() {
+            self.config_files
+                .edit_table(ConfigTable::Providers, BEDROCK, Some(entry));
+        }
     }
 
     /// What a turn of `session`, on `engine`, fails with while what it runs

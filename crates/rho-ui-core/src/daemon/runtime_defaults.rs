@@ -78,7 +78,6 @@ impl Daemon {
         let info = self
             .list_runtimes()
             .await?
-            .unwrap_or_default()
             .into_iter()
             .find(|info| info.runtime() == runtime && info.defaults && info.unavailable().is_none())
             .ok_or_else(unavailable)?;

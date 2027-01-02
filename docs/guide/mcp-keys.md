@@ -18,8 +18,6 @@ When one save changes both a server and its key, the old key is deleted first, s
 
 The agent asks you for the key as a [secret for the session's commands](./secrets), then stores it with `rho mcp secret set`. The request names the variable, not the server, and the server gets the key wherever its config points. The agent may have written that config, so check the server's command or URL in Settings before its servers reload. In Auto mode nobody approves the store in between.
 
-An [older Rho](./versions-older) asks instead for a key one of its servers reads, and stores it itself. That request names the command Rho starts with the key, or the URL Rho sends it to as a header. Check it before you type: the agent may have written that server's config itself.
-
 ## When a key applies
 
 Saving a key reloads the session's servers so the server starts with it. Rho reloads only between turns, so a save made during a turn waits for it to end. **Reload servers** in the mark's list also picks up edits to `config.toml` and keys stored elsewhere, from another session or with `rho mcp secret set`. Servers that would start the same way keep running, and the rest restart.

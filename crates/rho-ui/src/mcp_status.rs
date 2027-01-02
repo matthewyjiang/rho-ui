@@ -39,8 +39,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Daemon, DaemonError, SessionId, SessionMcpInventoryAnswer, SessionMcpReloadAnswer,
-    SessionMcpReloadOutcome, SessionMcpServerAnswer, SessionMcpStatus,
+    Daemon, DaemonError, SessionId, SessionMcpInventory, SessionMcpReloadOutcome,
+    SessionMcpReloadResponse, SessionMcpServer, SessionMcpStatus,
 };
 
 use crate::auths::Auths;
@@ -73,7 +73,7 @@ pub(crate) struct McpStatus {
     /// The servers as last read, those that need the user first; a failed
     /// read keeps them, as the mark is about the servers, not the
     /// connection.
-    servers: Vec<SessionMcpServerAnswer>,
+    servers: Vec<SessionMcpServer>,
     /// How many of them failed, and how many still connect.
     failed: usize,
     connecting: usize,
@@ -170,7 +170,7 @@ impl McpStatus {
 
     /// The servers as last read, for Settings → MCP & hooks, which shows
     /// how the session on screen sees each.
-    pub(crate) fn servers(&self) -> &[SessionMcpServerAnswer] {
+    pub(crate) fn servers(&self) -> &[SessionMcpServer] {
         &self.servers
     }
 
@@ -220,7 +220,7 @@ impl McpStatus {
     /// starting.
     fn reloaded(
         &mut self,
-        result: Result<SessionMcpReloadAnswer, DaemonError>,
+        result: Result<SessionMcpReloadResponse, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         let (said, starting) = match result {
@@ -273,14 +273,14 @@ impl McpStatus {
 
     /// Takes in what was read; says whether servers are still starting, so
     /// a read soon will say more.
-    fn read(&mut self, inventory: SessionMcpInventoryAnswer, cx: &mut Context<'_, Self>) -> bool {
+    fn read(&mut self, inventory: SessionMcpInventory, cx: &mut Context<'_, Self>) -> bool {
         let mut servers = inventory.servers;
         // Each kind in the daemon's order.
-        servers.sort_by_key(|server| need(server.server.status).1);
+        servers.sort_by_key(|server| need(server.status).1);
         let count = |of: Need| {
             servers
                 .iter()
-                .filter(|server| need(server.server.status).1 == of)
+                .filter(|server| need(server.status).1 == of)
                 .count()
         };
         self.failed = count(Need::Fix);
@@ -468,13 +468,12 @@ fn reload_said(outcome: &SessionMcpReloadOutcome) -> SharedString {
 /// it says.
 fn render_server(
     ix: usize,
-    server: &SessionMcpServerAnswer,
+    server: &SessionMcpServer,
     keys: Vec<AnyElement>,
     sign_in: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let server = &server.server;
     let ((label, look), need) = need(server.status);
     let (detail, spans) = code_spans::parse(&server.detail);
     let why = (keys.is_empty() && matches!(need, Need::Fix | Need::Key)).then(|| {
@@ -599,9 +598,9 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
                 .child(said)
         }))
         .children(status.servers.iter().enumerate().map(|(ix, server)| {
-            let identity = &server.server.identity;
+            let identity = &server.identity;
             let keys = keys::render_key_fields(this, status, identity, cx);
-            let sign_in = (need(server.server.status).1 == Need::SignIn)
+            let sign_in = (need(server.status).1 == Need::SignIn)
                 .then(|| sign_in_button(this, status, identity))
                 .flatten();
             render_server(ix, server, keys, sign_in, cx)

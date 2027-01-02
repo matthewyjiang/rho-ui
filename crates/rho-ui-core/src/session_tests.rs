@@ -59,19 +59,14 @@ fn attach_response(state: JobState, replay: u64) -> Attached {
     Attached {
         observed: false,
         ended: None,
-        answer: Box::new(SessionAttachAnswer::new(SessionAttachResponse {
-            stream: StreamId::new("stream"),
-            workspace: PathBuf::from("/w"),
-            replay: Replay::Reset,
-            replay_events: replay,
+        answer: Box::new(SessionAttachResponse::new(
+            StreamId::new("stream"),
+            PathBuf::from("/w"),
+            Replay::Reset,
+            replay,
             state,
-            turn: None,
-            turn_elapsed_ms: None,
-            inputs: Vec::new(),
-            title: None,
-            options: options(),
-            background: Vec::new(),
-        })),
+            options(),
+        )),
     }
 }
 
@@ -1058,7 +1053,7 @@ fn recorded_tool_cards_say_what_to_show() {
     let workspace = "/home/matthewjiang/.t3/worktrees/rho-ui/t3-27b0095d-da83f35b4b7ad271";
     let mut session = Session::new(SessionId::from("s1"));
     let mut attached = attach_response(JobState::Idle, 0);
-    attached.answer.response.workspace = PathBuf::from(workspace);
+    attached.answer.workspace = PathBuf::from(workspace);
     session.attached(attached);
     for line in include_str!("../tests/fixtures/tool_cards.jsonl").lines() {
         session.apply(update(serde_json::from_str(line).unwrap()));
@@ -1378,8 +1373,7 @@ fn a_queued_question_counts_down_once_its_clock_starts() {
     };
     let mut session = session();
     let mut attached = attach_response(JobState::WaitingForInput, 0);
-    attached.answer.response.inputs =
-        vec![serde_json::from_value(question(1)).expect("a valid request")];
+    attached.answer.inputs = vec![serde_json::from_value(question(1)).expect("a valid request")];
     session.attached(attached);
     for id in [2, 3] {
         session.apply(update(
@@ -1498,7 +1492,7 @@ fn a_steer_the_provider_took_cannot_be_withdrawn() {
 fn a_new_daemon_says_anew_which_steers_were_taken() {
     let attach = |stream: &str| {
         let mut attached = attach_response(JobState::Running, 0);
-        attached.answer.response.stream = StreamId::new(stream);
+        attached.answer.stream = StreamId::new(stream);
         let steer = rho_protocol::methods::QueuedMessage::new(
             rho_protocol::TurnId::new("t2"),
             "use tabs",
@@ -1719,7 +1713,7 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
 
     session.reattach(None);
     let mut tail = attach_response(JobState::Idle, 2);
-    tail.answer.response.replay = Replay::Tail;
+    tail.answer.replay = Replay::Tail;
     assert_eq!(session.attached(tail), Continuity::Kept);
     session.apply(update(json!({"type": "turn_ended", "turn": "t1",
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
@@ -1864,7 +1858,7 @@ fn a_reattached_session_settles_its_background_work_once_caught_up() {
     ])})));
     session.reattach(None);
     let mut response = attach_response(JobState::Idle, 2);
-    response.answer.response.background =
+    response.answer.background =
         serde_json::from_value(listed(&[("still", "running"), ("told", "completed")]))
             .expect("a valid list");
     let kept = |id: &str, status: &str| {
@@ -2018,7 +2012,7 @@ fn a_resume_after_an_entry_forgets_a_deleted_starter() {
     });
     assert!(session.started_sessions_source().is_some());
     let mut resumed = attach_response(JobState::Idle, 0);
-    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.replay = Replay::Tail;
     resumed.answer.resumed_after = session.reattach(None).unwrap().entry;
     assert!(resumed.answer.resumed_after.is_some());
     session.attached(resumed);
@@ -2085,7 +2079,7 @@ fn a_resume_after_an_entry_shows_each_entry_once() {
         let cursor = session.reattach(None).expect("events arrived");
         assert_eq!(cursor.entry, Some(EntryId::new("e1")), "{case}");
         let mut resumed = attach_response(JobState::Idle, u64::try_from(replay.len()).unwrap());
-        resumed.answer.response.replay = Replay::Tail;
+        resumed.answer.replay = Replay::Tail;
         resumed.answer.resumed_after = Some(EntryId::new("e1"));
         assert!(
             matches!(
@@ -2127,7 +2121,7 @@ fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
 
     session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.replay = Replay::Tail;
     resumed.answer.resumed_after = Some(EntryId::new("e1"));
     session.attached(resumed);
     let placed: Vec<String> = session
@@ -2190,7 +2184,7 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
 
     session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.replay = Replay::Tail;
     resumed.answer.resumed_after = Some(EntryId::new("e0"));
     session.attached(resumed);
     session.apply(update(user("u1")));
@@ -2330,7 +2324,7 @@ fn a_call_split_by_a_page_of_older_history_shows_once() {
 
         session.reattach(None).expect("events arrived");
         let mut resumed = attach_response(JobState::Idle, 0);
-        resumed.answer.response.replay = Replay::Tail;
+        resumed.answer.replay = Replay::Tail;
         resumed.answer.resumed_after = Some(EntryId::new("e0"));
         session.attached(resumed);
         send_window(&mut session);
@@ -3695,7 +3689,7 @@ fn a_resume_tells_the_ends_it_missed() {
     ];
     let events = u64::try_from(replay.len()).expect("a few events");
     let mut resumed = attach_response(JobState::Running, events);
-    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.replay = Replay::Tail;
     resumed.answer.resumed_after = Some(EntryId::new("e1"));
     session.attached(resumed);
     for sent in replay {

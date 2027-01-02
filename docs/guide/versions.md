@@ -9,7 +9,7 @@ Rho UI [requires Rho 4](./requirements). [Update Rho](./update-rho).
 | Rho | New in Rho UI |
 | --- | --- |
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |
-| 3.23 | [CLIProxyAPI setup](./providers#cliproxyapi) and local quota monitoring. |
+| 3.23 | [CLIProxyAPI setup](./providers#setting-up-a-provider) and local quota monitoring. |
 | 3.24 | [Usage history](./limits#usage-history) across machines. |
 | 3.25 | [Conversation exports](./sessions#conversation-exports). |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |

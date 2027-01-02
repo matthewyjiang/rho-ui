@@ -899,18 +899,6 @@ fn reaction_receipt_after_reconnect() {
     }));
 }
 
-#[test]
-fn older_rho_has_no_message_actions() {
-    block_on(within("old Rho", async {
-        let machine = FakeMachine::start_with_bot();
-        machine.without_prompt_about();
-        let (client, chat, entry) = private_post(&machine).await;
-        assert!(client.message_actions("devbox", &chat, entry).is_none());
-        assert!(client.react("devbox", &chat, entry, "👍").await.is_err());
-        assert_eq!(machine.prompts(&chat), 0);
-    }));
-}
-
 /// The prompt receipt settles once after reconnect, and both inline content
 /// and a separate uploaded file keep the reply's original message identity.
 #[test]
@@ -918,7 +906,6 @@ fn quoted_attachments_and_receipts() {
     use rho_mobile_core::{OutgoingAttachment, PromptKey, UploadError, UploadPart};
     block_on(within("quoted attachments", async {
         let machine = FakeMachine::start_with_bot();
-        machine.enable_named_uploads();
         let (client, chat, entry) = private_post(&machine).await;
         let reply = client
             .message_actions("devbox", &chat, entry)

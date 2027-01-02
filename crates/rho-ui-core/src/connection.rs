@@ -335,12 +335,11 @@ mod tests {
             VersionFix::RestartDaemon => ProtocolVersion::new(0, 0),
             VersionFix::UpdateClient => ProtocolVersion::new(PROTOCOL_VERSION.major + 1, 0),
         };
-        let mismatch = VersionMismatch::between(daemon, PROTOCOL_VERSION).expect("incompatible");
+        let mut mismatch =
+            VersionMismatch::between(daemon, PROTOCOL_VERSION).expect("incompatible");
         assert_eq!(mismatch.fix, fix, "the versions ask for {fix:?}");
-        DaemonError::Incompatible(VersionMismatch {
-            restart,
-            ..mismatch
-        })
+        mismatch.restart = restart;
+        DaemonError::Incompatible(mismatch)
     }
 
     /// Each failure reads as what the user is told: a refusal for either

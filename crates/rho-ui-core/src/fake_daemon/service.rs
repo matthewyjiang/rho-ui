@@ -13,7 +13,7 @@ use rho_protocol::{
         HistoryFilter, JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId,
         Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
-        SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
+        SessionListParams, SessionListResponse, SessionObserveParams, SessionRenameParams,
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
         SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
         SessionSummary, SessionToolOutputParams, SessionToolOutputResponse, SessionTreeParams,
@@ -27,32 +27,31 @@ use rho_protocol::{
     AuthLogoutResponse, BackgroundStatus, BuildId, BuiltJobs, CardTone, ChildInfo, ChildRole,
     ClientInfo, ConfigGetParams, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse,
     ConfigTableGetParams, ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse,
-    ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer,
-    DetachReason, DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
+    ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DetachReason,
+    DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
     HooksConfigSetParams, HooksConfigSetResponse, HooksFileGetParams, HooksFileGetResponse,
     HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
-    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
-    ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse,
-    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
-    McpLoginCompleteParams, McpLoginCompleteResponse, McpLoginParams, McpLoginResponse,
-    McpProbeParams, McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
-    McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
-    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, LoginStream,
+    McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
+    McpListParams, McpListResponse, McpLoginCompleteParams, McpLoginCompleteResponse,
+    McpLoginParams, McpLoginResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams,
+    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch,
+    Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
     PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
     PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
     ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
-    RuntimeListParams, RuntimeListResponse, SecretAsk, Service, SessionAnswerParams,
-    SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery, SessionBackgroundEndedParams,
-    SessionBackgroundEndedResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
-    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
-    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
-    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
-    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
-    SessionNewResponse, SessionOwnedParams, SessionOwnedResponse, SessionProcessesParams,
-    SessionProcessesResponse, SessionPromptAnswer, SessionPromptParams, SessionPromptQuery,
+    RuntimeListParams, RuntimeListResponse, SecretAsks, Service, SessionAnswerParams,
+    SessionAnswerResponse, SessionAttachParams, SessionAttachResponse, SessionBackground,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundListResponse,
+    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
+    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
+    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
+    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
+    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
+    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
+    SessionMcpReloadResponse, SessionMcpResourceParams, SessionMcpResourceResponse,
+    SessionNewParams, SessionNewResponse, SessionOwnedParams, SessionOwnedResponse,
+    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptQuery,
     SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
     SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
     SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
@@ -63,7 +62,7 @@ use rho_protocol::{
     SyncDiscardResponse, SyncExportParams, SyncExportResponse, SyncImportKeysParams,
     SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse, SyncRevertParams,
     SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus,
-    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, PROTOCOL_VERSION,
+    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse,
 };
 
 use rho_protocol::{
@@ -73,15 +72,14 @@ use rho_protocol::{
 use rho_protocol::{
     BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
     BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
-    BrowserFrames, BrowserInputParams, BrowserInputResponse, BrowserNavigateParams,
-    BrowserNavigateResponse, BrowserState, BrowserTabParams, BrowserTabResponse,
-    BrowserUnwatchParams, BrowserUnwatchResponse, BrowserViewportParams, BrowserViewportResponse,
-    BrowserWatchParams, BrowserWatchResponse,
+    BrowserInputParams, BrowserInputResponse, BrowserNavigateParams, BrowserNavigateResponse,
+    BrowserRelay, BrowserState, BrowserTabParams, BrowserTabResponse, BrowserUnwatchParams,
+    BrowserUnwatchResponse, BrowserViewportParams, BrowserViewportResponse, BrowserWatchParams,
+    BrowserWatchResponse,
 };
 
 use super::hooks_files::Observers;
 use super::{
-    auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
     bot::BotMethods,
     browser::BrowserCall,
@@ -91,26 +89,26 @@ use super::{
     host::{failed, HostMethods},
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
-    runtimes::{self, Antigravity, RuntimeMethods},
+    runtimes::{self, Antigravity},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
-    started::{StartedChange, StartedInheritance, StartedRuntimes},
+    started::StartedChange,
     steers, surface,
     worktrees::WorktreeMethods,
     Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Stamp,
     Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
-/// The features every fake daemon names, whatever its script.
-const ALWAYS_NAMED: [DaemonFeature; 8] = [
+/// The features every fake daemon names, whatever its script. rho-protocol
+/// asks for those of uploads before it sends one.
+const ALWAYS_NAMED: [DaemonFeature; 7] = [
     DaemonFeature::EntryCursors,
-    DaemonFeature::SetupModels,
-    DaemonFeature::StartedSessionReasoning,
     DaemonFeature::ReplayWindows,
     DaemonFeature::DeferredToolOutput,
     DaemonFeature::ToldStarter,
-    DaemonFeature::MessageOrigins,
     DaemonFeature::SessionSeen,
+    DaemonFeature::SessionUploads,
+    DaemonFeature::UploadNames,
 ];
 
 #[derive(Debug)]
@@ -135,12 +133,6 @@ pub(super) struct Fake {
 impl Fake {
     fn stage_steer(&self, query: SessionSteerQuery) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
-        if state.uploads.is_none() && query.idempotency_key.is_some() {
-            return Err(RpcError::new(
-                ErrorCode::InvalidParams,
-                "unexpected steer key",
-            ));
-        }
         state.steers.record(&query);
         state.require(&query.params.session, SessionCapability::Steer)?;
         if let Some(key) = &query.idempotency_key {
@@ -154,7 +146,7 @@ impl Fake {
                 return Err(not_steerable());
             }
         }
-        let id = state.steers.name(&query)?;
+        let id = state.steers.name();
         let content = steers::user_content(&query);
         let params = query.params;
         let date = state.next_date();
@@ -168,12 +160,6 @@ impl Fake {
         }
         if steers::stays_unread(&params.text) {
             turn.queued.push(id.clone());
-            return Ok(SessionSteerResponse { id });
-        }
-        if params.text == "taken" {
-            turn.queued.push(id.clone());
-            turn.delivered.push(id.clone());
-            session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
             return Ok(SessionSteerResponse { id });
         }
         // The steer is saved with the session, as a prompt is.
@@ -380,14 +366,9 @@ fn refuse(left: &mut usize, message: &str) -> Result<(), RpcError> {
     Err(RpcError::new(ErrorCode::InternalError, message))
 }
 
-/// Session `id` as a row of `rho/session/list_detailed`, with its engine
-/// unless the daemon is from before `runtimes`.
-pub(super) fn detailed(
-    id: &str,
-    session: &FakeSession,
-    runtimes: RuntimeMethods,
-) -> DetailedSessionSummary {
-    let row = DetailedSessionSummary::new(
+/// Session `id` as a row of `rho/session/list_detailed`.
+pub(super) fn detailed(id: &str, session: &FakeSession) -> DetailedSessionSummary {
+    DetailedSessionSummary::new(
         summary(id, session),
         Some(session.agent.clone()),
         session.parent.as_deref().map(SessionId::new),
@@ -398,14 +379,8 @@ pub(super) fn detailed(
     .with_place(session.place.clone())
     .with_created_at(session.created_at)
     .with_bot_channel(session.bot_channel.clone())
-    .with_seen(session.seen);
-    match runtimes {
-        RuntimeMethods::Absent => row,
-        RuntimeMethods::Listed
-        | RuntimeMethods::ClaudeDelegates
-        | RuntimeMethods::SwitchesLeads
-        | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
-    }
+    .with_seen(session.seen)
+    .on_engine(session.engine())
 }
 
 /// Session `id` as a row of `rho/session/list`.
@@ -459,7 +434,7 @@ pub(super) fn start_prompt(
     session.prompted(date);
     if let Some(about) = about {
         session.take_about(turn, params, Box::new(about.clone()));
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     if prompt.ends_with("busy") && !session.refused_busy {
         session.refused_busy = true;
@@ -474,7 +449,7 @@ pub(super) fn start_prompt(
     }
     if let Some(outcome) = runtimes::fails_at_once(&prompt, engine, claude_lacks).or(signed_out) {
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     session.agent_takes_prompt(runtimes);
     if let Some((start, reply)) = starts_process(&prompt) {
@@ -483,7 +458,7 @@ pub(super) fn start_prompt(
         session.publish(echo(&turn_id, params));
         start(session, format!("p-{turn_id}"));
         session.answer(&format!("m-{turn_id}"), reply);
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     // Prompts whose turn the session runs from its echo.
     let scripted: Option<fn(&mut FakeSession, Turn, SessionEvent)> = match prompt.as_str() {
@@ -497,7 +472,7 @@ pub(super) fn start_prompt(
     };
     if let Some(run) = scripted {
         run(session, turn, echo(&turn_id, params));
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     if prompt == "cards" || prompt == "older cards" {
         session.turn = Some(turn);
@@ -513,18 +488,18 @@ pub(super) fn start_prompt(
             &format!("m-{turn_id}"),
             "One test fails; the rest is good news.",
         );
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     if prompt == "report" {
         session.turn = Some(turn);
         session.state(JobState::Running);
         session.publish(echo(&turn_id, params));
         session.stream_answer(&format!("m-{turn_id}"), &report());
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     if let Some(shown) = Shown::by(&prompt) {
         session.show_surface(turn, echo(&turn_id, params), shown);
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     if let Some((call, reply)) = one_call(&prompt) {
         session.turn = Some(turn);
@@ -532,12 +507,12 @@ pub(super) fn start_prompt(
         session.publish(echo(&turn_id, params));
         call(session, &format!("call-{turn_id}"));
         session.answer(&format!("m-{turn_id}"), reply);
-        return Ok(SessionPromptResponse { turn: turn_id });
+        return Ok(SessionPromptResponse::new(turn_id, None));
     }
     let (ask, timeout) = other_ask(&prompt, session.secret_asks)
         .unwrap_or_else(|| (ls_approval(&session.cwd), None));
     session.ask(params, (turn, prompter), ask, timeout, holders);
-    Ok(SessionPromptResponse { turn: turn_id })
+    Ok(SessionPromptResponse::new(turn_id, None))
 }
 
 fn start_stream(session: &mut FakeSession, turn: Turn, echo: SessionEvent) {
@@ -808,7 +783,7 @@ fn subagent_turn(
     state
         .session(&params.session)?
         .answer(&format!("m-{id}"), "Started a subagent.");
-    Ok(SessionPromptResponse { turn: id })
+    Ok(SessionPromptResponse::new(id, None))
 }
 
 /// Runs `turn` for the prompt "agents", as a lead splits its work: it
@@ -837,7 +812,7 @@ fn agents_turn(
         AGENTS_SESSION_TITLE,
     );
     session.answer(&format!("m-{id}"), "Split it in two.");
-    Ok(SessionPromptResponse { turn: id })
+    Ok(SessionPromptResponse::new(id, None))
 }
 
 /// Starts `turn` in the prompted session, which calls `agent` to run a
@@ -950,14 +925,9 @@ fn reply(answer: &InputAnswer) -> String {
 /// a timeout for "questions timeout", [`super::long_questions`] for
 /// "questions long", and one whose clock waits, as if
 /// behind an older request, for "questions queued"; a plan approval; or,
-/// for "secret", where the session's opener shows `secret_asks`,
-/// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`]; or, for
-/// "session secret", where it shows `session_secret_asks`,
+/// for "secret", where the session's opener shows `session_secret_asks`,
 /// [`super::SESSION_SECRET_NAME`] for the session's commands.
-fn other_ask(
-    prompt: &str,
-    secret_asks: super::SecretAsksShown,
-) -> Option<(Ask, Option<InputTimeout>)> {
+fn other_ask(prompt: &str, secret_asks: SecretAsks) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
             title: "Set up the tool".to_owned(),
@@ -998,18 +968,7 @@ fn other_ask(
             }),
             None,
         )),
-        "secret" if secret_asks.mcp => Some((
-            Ask::Secret(SecretAsk {
-                server: super::SECRET_SERVER.to_owned(),
-                name: super::SECRET_NAME.to_owned(),
-                reason: Some("To read the repo's pull requests".to_owned()),
-                destination: rho_protocol::SecretDestination::Http {
-                    url: "https://api.githubcopilot.com/mcp/".to_owned(),
-                },
-            }),
-            None,
-        )),
-        "session secret" if secret_asks.session => Some((
+        "secret" if secret_asks == SecretAsks::Shown => Some((
             Ask::SessionSecret(SessionSecretAsk::new(
                 super::SESSION_SECRET_NAME,
                 Some("Exa API key, to store for the exa MCP server".to_owned()),
@@ -1056,32 +1015,24 @@ fn lang_timeout() -> InputTimeout {
 /// secret, and it takes nothing else but a decline.
 fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<String> {
     match (ask, answer) {
-        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Secret { value }) => {
-            secret_refusal(ask, value.expose())
-        }
-        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Decline) => None,
-        (Ask::Secret(_) | Ask::SessionSecret(_), _) => {
-            Some("a secret takes a value or a decline".to_owned())
-        }
+        (Ask::SessionSecret(_), InputAnswer::Secret { value }) => secret_refusal(value.expose()),
+        (Ask::SessionSecret(_), InputAnswer::Decline) => None,
+        (Ask::SessionSecret(_), _) => Some("a secret takes a value or a decline".to_owned()),
         (_, InputAnswer::Secret { .. }) => Some("only a secret ask takes a secret".to_owned()),
         _ => None,
     }
 }
 
-/// Why rho would refuse `value` for secret ask `ask`: it is empty, or, for
-/// the session's commands, shorter than rho's `MIN_SECRET_CHARS`, 8. The
-/// fake also refuses "refuse" for an MCP server, so a test can make an
-/// answer fail.
-fn secret_refusal(ask: &Ask, value: &str) -> Option<String> {
-    let chars = value.chars().count();
-    match ask {
-        _ if chars == 0 => Some("a secret must not be empty".to_owned()),
-        Ask::Secret(_) if value == "refuse" => {
-            Some("the fake daemon refuses this secret".to_owned())
-        }
-        Ask::SessionSecret(_) if chars < 8 => Some(format!(
+/// Why rho would refuse the secret `value`: it is empty, or shorter than
+/// rho's `MIN_SECRET_CHARS`, 8. The fake also refuses "refuse it", so a test
+/// can make an answer fail.
+fn secret_refusal(value: &str) -> Option<String> {
+    match value.chars().count() {
+        0 => Some("a secret must not be empty".to_owned()),
+        chars @ 1..8 => Some(format!(
             "a secret must be at least 8 characters; this one has {chars}"
         )),
+        _ if value == "refuse it" => Some("the fake daemon refuses this secret".to_owned()),
         _ => None,
     }
 }
@@ -1229,7 +1180,7 @@ impl FakeSession {
             // Moving the conversation changes no option, so clients get
             // none: the detach says it moved.
             SessionChange::SelectNode { node } => {
-                self.select_node(&node)?;
+                self.select_node(node.as_str())?;
                 return Ok(SessionConfigureResponse {
                     options: self.settings.options(),
                 });
@@ -1394,9 +1345,7 @@ fn open_session(
         _ => None,
     };
     state.asked_mode = asked.mode;
-    let mode = (state.devin)
-        .opening_mode(asked.mode, config)
-        .unwrap_or(PermissionMode::Auto);
+    let mode = asked.mode.or(config).unwrap_or(PermissionMode::Auto);
     if let Some(refusal) = super::runtime_options::refuses_mode(engine, mode) {
         return Err(refusal);
     }
@@ -1416,7 +1365,7 @@ fn open_session(
     {
         return Err(RpcError::new(ErrorCode::SessionOpenFailed, why.clone()));
     }
-    let secret_asks = super::SecretAsksShown::of(&params.setup);
+    let secret_asks = params.setup.session_secret_asks;
     let mut settings = Settings::opened_with(params.setup.additional_directories)?;
     settings.mode = mode;
     if engine != AgentRuntime::Rho {
@@ -1482,21 +1431,12 @@ impl Fake {
             // One lock from the key's check to its record, so two tries of one
             // prompt can't both start a turn.
             let mut state = self.lock();
-            let retain_receipts = state.uploads.is_some() || about.is_some();
             let session = state.session(&params.session)?;
             session.refuse_other_hook_trust(&params.environment)?;
-            let again = session
-                .last_prompt
-                .as_ref()
-                .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
-                .map(|(_, turn)| turn)
-                .or_else(|| {
-                    session
-                        .prompt_receipts
-                        .get(params.idempotency_key.as_ref()?)
-                });
+            let again =
+                (params.idempotency_key.as_ref()).and_then(|key| session.prompt_receipts.get(key));
             if let Some(turn) = again {
-                return Ok(SessionPromptResponse { turn: turn.clone() });
+                return Ok(SessionPromptResponse::new(turn.clone(), None));
             }
             if params
                 .idempotency_key
@@ -1512,25 +1452,15 @@ impl Fake {
             let engine = {
                 let session = state.session(&params.session)?;
                 session.prompts += 1;
-                if retain_receipts {
-                    if let Some(key) = params.idempotency_key {
-                        session.prompt_receipts.insert(key, started.turn.clone());
-                    }
-                } else {
-                    session.last_prompt = params
-                        .idempotency_key
-                        .map(|key| (key, started.turn.clone()));
+                if let Some(key) = params.idempotency_key {
+                    session.prompt_receipts.insert(key, started.turn.clone());
                 }
                 session.engine()
             };
             if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
                 state.antigravity = Antigravity::Installed;
             }
-            if state
-                .uploads
-                .as_mut()
-                .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
-            {
+            if std::mem::take(&mut state.uploads.lose_prompt_reply) {
                 return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
             }
             let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
@@ -1548,7 +1478,6 @@ impl Fake {
     pub(super) async fn stop(
         &self,
         params: SessionCancelParams,
-        only: Option<rho_protocol::TurnId>,
     ) -> Result<SessionCancelResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Cancels).arrive();
         hold::released(wait).await?;
@@ -1556,7 +1485,7 @@ impl Fake {
         let session = state.session(&params.session)?;
         // A held handoff runs between turns, so no turn runs beside it.
         session.cancel_handoff();
-        let meant = |turn: &&mut Turn| only.as_ref().is_none_or(|only| turn.id == *only);
+        let meant = |turn: &&mut Turn| params.turn.as_ref().is_none_or(|only| turn.id == *only);
         if let Some(turn) = session.turn.as_mut().filter(meant) {
             let tool = turn.tool.clone();
             let request_was_ls = turn
@@ -1607,30 +1536,21 @@ impl Service for Fake {
     async fn status(&self) -> DaemonStatus {
         let (status, wait) = {
             let mut state = self.lock();
-            let status = DaemonStatus {
-                pid: std::process::id(),
-                version: "9.9.9".to_owned(),
-                protocol: PROTOCOL_VERSION,
-                started_at: 0,
-                uptime_secs: 0,
-                jobs: 0,
-                in_progress: state.in_progress,
-                socket: PathBuf::new(),
-                credential_store: state.auth.store(),
-                upgrade: state.upgrade.clone(),
-            };
+            let mut status = DaemonStatus::new(
+                std::process::id(),
+                "9.9.9",
+                PathBuf::new(),
+                state.auth.store(),
+            );
+            status.in_progress = state.in_progress;
+            status.upgrade.clone_from(&state.upgrade);
+            status.clients = state.clients;
+            status.service = state.service;
             (status, state.answer_holds.of(Answers::Statuses).arrive())
         };
         // A daemon stopping meanwhile closes the connection anyway.
         let _ = hold::released(wait).await;
         status
-    }
-
-    async fn answer_status(&self) -> DaemonStatusAnswer {
-        let clients = self.lock().clients;
-        let mut answer = DaemonStatusAnswer::new(self.status().await, clients);
-        answer.service = self.lock().service;
-        answer
     }
 
     async fn stop(&self) {
@@ -1652,9 +1572,6 @@ impl Service for Fake {
         if matches!(state.exports, super::export::Exports::Held) {
             features.insert(DaemonFeature::SessionExport);
         }
-        if state.says_how_it_ends {
-            features.insert(DaemonFeature::StoppingNotice);
-        }
         if state.job_pushes != JobLists::Polled {
             features.insert(DaemonFeature::JobChanges);
         }
@@ -1665,22 +1582,6 @@ impl Service for Fake {
         if state.keeps_order() {
             features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
         }
-        if let Some(uploads) = &state.uploads {
-            features.extend(uploads.names.then_some(DaemonFeature::UploadNames));
-            features.extend([
-                DaemonFeature::SessionUploads,
-                DaemonFeature::PromptRetries,
-                DaemonFeature::SteerRetries,
-            ]);
-        }
-        features.extend(state.steers.features());
-        if state.started_runtimes == StartedRuntimes::Any {
-            features.insert(DaemonFeature::StartedSessionRuntimes);
-        }
-        if state.started_inheritance == StartedInheritance::Live {
-            features.insert(DaemonFeature::StartedSessionsInherit);
-        }
-        state.runtimes.add_features(&mut features);
         if state.worktree_dir.methods == WorktreeMethods::Served {
             features.insert(DaemonFeature::WorktreeDelete);
         }
@@ -1736,12 +1637,6 @@ impl Service for Fake {
         if state.mcp_serve.is_some() {
             features.insert(DaemonFeature::McpStatus);
         }
-        if state.agent_logins.served() {
-            features.insert(DaemonFeature::RuntimeSignIn);
-        }
-        if state.runtimes != RuntimeMethods::Absent {
-            state.devin.add_features(&mut features);
-        }
         features
     }
 
@@ -1754,58 +1649,34 @@ impl Service for Fake {
     }
 
     fn ending(&self) -> Option<DaemonEnding> {
-        let state = self.lock();
-        state
-            .says_how_it_ends
-            .then(|| state.ending.clone())
-            .flatten()
+        self.lock().ending.clone()
     }
 
     async fn restart(&self) {
         self.restart_now();
     }
 
-    async fn new_session(&self, params: SessionNewParams) -> Result<SessionNewResponse, RpcError> {
-        let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
-        hold::released(wait).await?;
-        open_session(
-            &mut self.lock(),
-            params,
-            AgentRuntime::Rho,
-            Asked::default(),
-        )
-    }
-
-    /// Opens the session on the runtime the query names, as rho #2158
-    /// does; a daemon from before runtimes ignores it, as an older rho
-    /// reads no `runtime` field, and runs rho's own loop.
-    async fn new_session_query(
+    /// Opens the session on the runtime the request names.
+    async fn new_session(
         &self,
-        query: SessionNewQuery,
+        mut params: SessionNewParams,
     ) -> Result<SessionNewResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        state.asked_runtime = query.runtime;
+        state.asked_runtime = params.runtime;
         let asked = Asked {
-            mode: query.permission_mode,
-            runtime_options: query.runtime_options,
+            mode: params.permission_mode,
+            runtime_options: std::mem::take(&mut params.runtime_options),
         };
-        let engine = match state.runtimes {
-            RuntimeMethods::Listed
-            | RuntimeMethods::ClaudeDelegates
-            | RuntimeMethods::SwitchesLeads
-            | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
-                query.runtime,
-                query.params.agent.as_deref(),
-                &state.agents.runtimes_of(crate::LEAD_AGENT),
-                state.antigravity,
-                state.claude_missing(&query.params.environment),
-            )?,
-            // It reads no runtime, and runs rho's own loop.
-            RuntimeMethods::Absent => AgentRuntime::Rho,
-        };
-        open_session(&mut state, query.params, engine, asked)
+        let engine = runtimes::opened_on(
+            params.runtime,
+            params.agent.as_deref(),
+            &state.agents.runtimes_of(crate::LEAD_AGENT),
+            state.antigravity,
+            state.claude_missing(&params.environment),
+        )?;
+        open_session(&mut state, params, engine, asked)
     }
 
     async fn fork_session(
@@ -1849,16 +1720,13 @@ impl Service for Fake {
         let wait = self.lock().answer_holds.of(Answers::Receipts).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        if let Some(uploads) = &mut state.uploads {
-            uploads.looked_up = true;
-        }
+        state.uploads.looked_up = true;
         let answer = state
             .sessions
             .get(params.session.as_str())
             .and_then(|session| {
                 let key = &params.idempotency_key;
-                let answer =
-                    |turn| SessionPromptAnswer::retry(SessionPromptResponse { turn }, None);
+                let answer = |turn| SessionPromptResponse::retry(turn, None);
                 let ran = session.prompt_receipts.get(key).cloned().map(answer);
                 let waits = || Some(answer(session.messages.sent_with(key)?).waiting());
                 ran.or_else(waits)
@@ -1876,7 +1744,7 @@ impl Service for Fake {
     async fn answer_prompt_query(
         &self,
         query: SessionPromptQuery,
-    ) -> Result<SessionPromptAnswer, RpcError> {
+    ) -> Result<SessionPromptResponse, RpcError> {
         self.prompt_or_queue(query).await
     }
 
@@ -1884,7 +1752,7 @@ impl Service for Fake {
         &self,
         params: SessionCancelParams,
     ) -> Result<SessionCancelResponse, RpcError> {
-        self.stop(params, None).await
+        self.stop(params).await
     }
 
     async fn steer_session_query(
@@ -1908,7 +1776,6 @@ impl Service for Fake {
         };
         let queued = turn.queued.iter().position(|id| *id == params.id);
         let outcome = match queued {
-            Some(_) if turn.delivered.contains(&params.id) => UnsteerOutcome::Delivered,
             Some(at) => {
                 turn.queued.remove(at);
                 UnsteerOutcome::Withdrawn
@@ -1964,19 +1831,11 @@ impl Service for Fake {
         let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
         let answered = (&request, Resolution::Answered, &params.answer);
         session.go_on(answered, &tool, &turn_id);
-        // The daemon stores an MCP server's secret itself, as
-        // `rho/mcp/secret/set` does, and gives the session's commands one
-        // of their own.
-        match (&request.ask, &params.answer) {
-            (Ask::Secret(ask), InputAnswer::Secret { value }) => {
-                let slot = (ask.server.clone(), ask.name.clone());
-                state.secrets.stored.insert(slot, value.expose().to_owned());
-            }
-            (Ask::SessionSecret(ask), InputAnswer::Secret { value }) => {
-                let value = value.expose().to_owned();
-                session.secrets.insert(ask.name.clone(), value);
-            }
-            _ => {}
+        if let (Ask::SessionSecret(ask), InputAnswer::Secret { value }) =
+            (&request.ask, &params.answer)
+        {
+            let value = value.expose().to_owned();
+            session.secrets.insert(ask.name.clone(), value);
         }
         Ok(SessionAnswerResponse {})
     }
@@ -2055,7 +1914,7 @@ impl Service for Fake {
     ) -> Result<SessionConfigureResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
         hold::released(wait).await?;
-        // Some changes wait for turn end. Release the lock so it can end.
+        // A handoff can wait for turn end. Release the lock so it can end.
         let answered = 'configure: {
             let mut state = self.lock();
             state.allow_change(&params.session, &params.change)?;
@@ -2080,7 +1939,6 @@ impl Service for Fake {
             if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
                 state.check_started_runtime(*runtime, model.as_ref())?;
             }
-            let inheritance = state.started_inheritance;
             let session = state.session(&params.session)?;
             let change = match params.change {
                 SessionChange::StartedSessionPermissionMode { mode } => StartedChange::Mode(mode),
@@ -2102,9 +1960,9 @@ impl Service for Fake {
                 }
                 change => return session.configure(change),
             };
-            let answer = session.change_started(change, inheritance);
+            let answer = session.apply_started(change)?;
             state.update_followers(params.session.as_str());
-            answer
+            return Ok(answer);
         };
         answered.await.unwrap_or_else(|_| {
             Err(RpcError::new(
@@ -2114,11 +1972,10 @@ impl Service for Fake {
         })
     }
 
-    async fn attach_session_query(
+    async fn attach_session(
         &self,
-        query: SessionAttachQuery,
-    ) -> Result<(SessionAttachAnswer, Subscription), RpcError> {
-        let params = &query.params;
+        params: SessionAttachParams,
+    ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Attaches).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
@@ -2153,7 +2010,7 @@ impl Service for Fake {
             let cwd = session.cwd.clone();
             let missing = state.hooks_files.missing(&cwd, opens_with);
             // As rho refuses it where nobody would see the warning.
-            if let Some(hook) = missing.iter().find(|it| query.unattended && it.may_block) {
+            if let Some(hook) = missing.iter().find(|it| params.unattended && it.may_block) {
                 return Err(RpcError::new(
                     ErrorCode::SessionOpenFailed,
                     format!("could not open session: {}", hook.error),
@@ -2168,8 +2025,8 @@ impl Service for Fake {
         let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
-            query.after_entry.as_ref(),
-            (query.window.as_ref(), query.defer_tool_output),
+            params.after_entry.as_ref(),
+            (params.window.as_ref(), params.defer_tool_output),
             runtimes,
         );
         session.publishers.push(follower);
@@ -2180,11 +2037,10 @@ impl Service for Fake {
     /// included, or a subagent's stays loaded after a turn of its own; any
     /// other counts as unloaded, as does one whose turn a restart cut short:
     /// it replays, then the observe ends.
-    async fn observe_session_query(
+    async fn observe_session(
         &self,
-        query: SessionObserveQuery,
-    ) -> Result<(SessionAttachAnswer, Subscription), RpcError> {
-        let params = &query.params;
+        params: SessionObserveParams,
+    ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
@@ -2196,18 +2052,18 @@ impl Service for Fake {
         let (mut response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             after,
-            query.after_entry.as_ref(),
-            (query.window.as_ref(), query.defer_tool_output),
+            params.after_entry.as_ref(),
+            (params.window.as_ref(), params.defer_tool_output),
             runtimes,
         );
         if loaded {
             session.publishers.push(follower);
         } else {
             if cut_short {
-                response.response.state = JobState::Interrupted;
-                response.response.turn = None;
-                response.response.turn_elapsed_ms = None;
-                response.response.inputs.clear();
+                response.state = JobState::Interrupted;
+                response.turn = None;
+                response.turn_elapsed_ms = None;
+                response.inputs.clear();
             }
             follower.close(DetachReason::NotLoaded);
         }
@@ -2341,9 +2197,7 @@ impl Service for Fake {
         self.lock().ended_background(&params)
     }
 
-    async fn answer_session_background_list(
-        &self,
-    ) -> Result<SessionBackgroundListAnswer, RpcError> {
+    async fn list_session_background(&self) -> Result<SessionBackgroundListResponse, RpcError> {
         let mut state = self.lock();
         state.background_lists += 1;
         if state.session_lists == SessionLists::Plain {
@@ -2362,13 +2216,17 @@ impl Service for Fake {
             .filter(|(_, session)| !session.background.is_empty())
             .map(|(id, session)| {
                 let work = session.background.iter().map(|work| {
-                    let awaited = session.awaits(&work.item);
-                    ListedBackgroundWork::new(work.clone(), Some(awaited))
+                    let mut work = work.clone();
+                    work.awaited = Some(session.awaits(&work.item));
+                    work
                 });
-                ListedSessionBackground::new(SessionId::new(id.as_str()), work.collect())
+                SessionBackground {
+                    session: SessionId::new(id.as_str()),
+                    work: work.collect(),
+                }
             })
             .collect();
-        Ok(SessionBackgroundListAnswer::new(sessions))
+        Ok(SessionBackgroundListResponse { sessions })
     }
 
     async fn refresh_session_commands(
@@ -2431,7 +2289,6 @@ impl Service for Fake {
                 ));
             }
             refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
-            let runtimes = state.runtimes;
             // The sessions started on linked machines come on the first
             // page alone.
             let before = state.mesh.before_machine_starters;
@@ -2443,7 +2300,7 @@ impl Service for Fake {
             let is_first = params.cursor.is_none();
             let keeps_order = state.keeps_order();
             let detailed = |id: &str, session: &FakeSession| {
-                let mut row = detailed(id, session, runtimes);
+                let mut row = detailed(id, session);
                 row.created_at = row.created_at.filter(|_| keeps_order);
                 row
             };
@@ -2634,10 +2491,7 @@ impl Service for Fake {
             &mut state.failed_provider_lists,
             "could not load config: expected `=`",
         )?;
-        let mut providers = FakeAuth::providers();
-        // Behind "More", first.
-        providers.splice(1..1, state.bedrock_provider());
-        Ok(ProviderListResponse::new(providers))
+        Ok(ProviderListResponse::new(state.providers()))
     }
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {
@@ -2678,7 +2532,7 @@ impl Service for Fake {
     ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
         let mut state = self.lock();
         if params.auth == AWS_LOGIN {
-            return state.log_in_to_bedrock(&params);
+            return state.log_in_to_bedrock(params.flow);
         }
         state.auth.login(&params)
     }
@@ -2706,7 +2560,7 @@ impl Service for Fake {
     async fn watch_browser(
         &self,
         params: BrowserWatchParams,
-    ) -> Result<(BrowserWatchResponse, BrowserFrames), RpcError> {
+    ) -> Result<(BrowserWatchResponse, BrowserRelay), RpcError> {
         self.lock().watch_browser(params)
     }
 
@@ -2726,6 +2580,7 @@ impl Service for Fake {
 
     async fn control_browser(
         &self,
+        _connection: rho_protocol::ConnectionId,
         params: BrowserControlParams,
     ) -> Result<BrowserControlResponse, RpcError> {
         // As rho: a take-over may name the person's viewport, which the
@@ -2939,17 +2794,14 @@ impl Service for Fake {
         state.reload_hooks(&params)
     }
 
-    async fn answer_session_mcp(
-        &self,
-        params: SessionMcpParams,
-    ) -> Result<SessionMcpInventoryAnswer, RpcError> {
+    async fn session_mcp(&self, params: SessionMcpParams) -> Result<SessionMcpInventory, RpcError> {
         self.lock().mcp_inventory(&params)
     }
 
-    async fn answer_session_mcp_reload(
+    async fn session_mcp_reload(
         &self,
         params: SessionMcpReloadParams,
-    ) -> Result<SessionMcpReloadAnswer, RpcError> {
+    ) -> Result<SessionMcpReloadResponse, RpcError> {
         let mut state = self.lock();
         state.require(&params.session, SessionCapability::McpReload)?;
         state.mcp_reload(&params)
@@ -3005,7 +2857,7 @@ impl Service for Fake {
             (listed, wait)
         };
         hold::released(wait).await?;
-        listed
+        Ok(listed)
     }
 
     async fn list_jobs(&self) -> JobListResponse {
@@ -3026,7 +2878,7 @@ impl Service for Fake {
         }
         state.job_lists += 1;
         Some(
-            JobWatch::built(self.jobs.subscribe())
+            JobWatch::new(self.jobs.subscribe())
                 .with_remote_sessions(self.sessions_changed.subscribe()),
         )
     }
@@ -3048,14 +2900,10 @@ fn created_at(place: usize) -> u64 {
 
 /// The job list `state` makes: a job for each session, then the runs no
 /// session writes. A child's job says what it is to its parent, with the
-/// agent it runs as, and a session's its agent, unless the daemon is from
-/// before 3.10.
+/// agent it runs as, and a session's its agent.
 pub(super) fn job_list(state: &State) -> JobListResponse {
     let child = |session: &FakeSession| {
         session.parent.as_ref()?;
-        if state.runtimes == RuntimeMethods::Absent {
-            return None;
-        }
         let role = if session.subagent {
             ChildRole::Delegated
         } else {
@@ -3073,10 +2921,8 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
     let is_followed = |session: &FakeSession| {
         !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
     };
-    let agent = |session: &FakeSession, kind| {
-        let names = kind == JobKind::Session && state.runtimes != RuntimeMethods::Absent;
-        names.then(|| session.agent.clone())
-    };
+    let agent =
+        |session: &FakeSession, kind| (kind == JobKind::Session).then(|| session.agent.clone());
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
         kind: session.jobs.kind(),
@@ -3217,6 +3063,17 @@ fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
     reason = "the trait's methods return futures; a scripted answer has nothing to await"
 )]
 impl SettingsService for Fake {
+    async fn setup_provider(
+        &self,
+        params: rho_protocol::ProviderSetupParams,
+    ) -> Result<(rho_protocol::ProviderSetupResponse, Option<LoginStream>), RpcError> {
+        if params.key.is_some() {
+            let wait = self.lock().answer_holds.of(Answers::AuthKeys).arrive();
+            hold::released(wait).await?;
+        }
+        self.lock().set_up_provider(params)
+    }
+
     async fn place_session(
         &self,
         params: rho_protocol::SessionPlaceParams,
@@ -3244,12 +3101,6 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::SessionStartedInheritParams,
     ) -> Result<rho_protocol::SessionStartedInheritResponse, RpcError> {
-        if self.lock().started_inheritance == StartedInheritance::Before {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                rho_protocol::methods::SESSION_STARTED_INHERIT,
-            ));
-        }
         let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
         hold::released(wait).await?;
         self.lock().inherit_started(&params.session)?;
@@ -3271,7 +3122,7 @@ impl SettingsService for Fake {
         answer
     }
 
-    async fn read_device_limits_query(
+    async fn read_device_limits(
         &self,
         params: rho_protocol::LimitsReadParams,
     ) -> Result<rho_protocol::LimitsReadResponse, RpcError> {
@@ -3519,7 +3370,7 @@ impl SettingsService for Fake {
 
     async fn refresh_models(
         &self,
-        params: rho_protocol::ModelRefreshParams,
+        _: rho_protocol::ModelRefreshParams,
     ) -> Result<rho_protocol::ModelRefreshResponse, RpcError> {
         let wait = self
             .lock()
@@ -3527,7 +3378,7 @@ impl SettingsService for Fake {
             .of(Answers::ModelRefreshes)
             .arrive();
         hold::released(wait).await?;
-        self.lock().refresh_models_of(params.only)
+        Ok(self.lock().refresh_models())
     }
 
     async fn list_mcp_servers(&self, params: McpListParams) -> Result<McpListResponse, RpcError> {

@@ -8,7 +8,7 @@ use std::path::Path;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, WeakEntity, Window};
 
-use super::RightPanel;
+use super::{RightPanel, Surface, TabKey};
 use crate::{
     composer::{ComposerState, Quotes as _},
     link_menu::{self, Press},
@@ -35,6 +35,15 @@ impl TabLinks {
     pub(super) fn view(&self, cx: &App) -> Option<Entity<SessionView>> {
         let panel = self.panel.upgrade()?;
         panel.read(cx).sets.get(&self.session)?.view.upgrade()
+    }
+
+    /// Whether `surface` is the tab that shows, of the session on screen.
+    pub(super) fn is_showing(&self, surface: Surface, cx: &App) -> bool {
+        self.panel.upgrade().is_some_and(|panel| {
+            let panel = panel.read(cx);
+            panel.on_screen() == Some(&self.session)
+                && panel.set().and_then(|set| set.active) == Some(TabKey::of(surface))
+        })
     }
 
     /// The message what is selected in the tab can go in, if one can be

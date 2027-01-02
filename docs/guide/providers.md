@@ -8,19 +8,20 @@ Sign in under **Settings → Models → Providers**. Sign-ins belong to that mac
 - **Account logins on a remote machine** use a device code, for any browser, where the provider offers one.
 - **Sign-ins made in a terminal** show the next time Settings opens.
 - **A sign-out made elsewhere** shows only once a turn fails because of it. A session whose model isn't signed in still opens, and a message sent before you sign in fails, saying why.
-- **In first-run setup, a server you run**, such as Ollama, is set up by its address and any API key. Rho UI writes the address to that machine's `config.toml` (`[providers.ollama]`) before it asks for its models, and keeps it even if the server didn't answer.
 - **AWS Bedrock's AWS login** needs the AWS CLI on that machine. An expired session still counts as signed in until a turn fails.
-- **A provider that takes neither a sign-in nor an address** isn't offered in first-run setup. Choose its model in Rho's terminal UI.
 
-## CLIProxyAPI
+## Setting up a provider
 
-The address is relative to the selected machine: `127.0.0.1` means that machine. Use the full API base, including any prefix and `/v1`. A blank key keeps the key for that address or uses none. Signing out removes the saved key, not the profile. Existing custom providers keep their own sign-in.
+Rho checks what you typed when you save, and keeps all of it or nothing.
 
-Rho saves the profile before discovering models. A failed discovery or skipped quota setup doesn’t undo the save.
+For a server you run, such as Ollama, CLIProxyAPI or a custom one, enter the full API address, including any `/v1`. `127.0.0.1` means the selected machine. If the server lists no models, name one it serves.
+
+- **A saved key stays with its server.** With another host or port the key isn't sent, and saving without a new one removes it.
+- **CLIProxyAPI keeps a key for each address.** Use an API key, not the management key.
 
 ## CLIProxyAPI quota
 
-Monitoring requires a separate management key and a trusted v8 service with quota plugins. Set it up on the machine running Rho, using the dashboard URL or `/v8/management` root. The test checks advertised coverage, not remaining quota. Monitoring includes future eligible accounts.
+Monitoring requires a separate management key and a trusted v8 service with quota plugins. It can be set up only on the machine running Rho, with the dashboard URL or `/v8/management` root. The test checks advertised coverage, not remaining quota. Monitoring includes future eligible accounts.
 
 Quota comes from the selected machine's monitor, not your sign-in. A machine can share it with a paired device that can use the matching CLIProxyAPI models, even without an API key. Use **Refresh quota** here or **Refresh** in [Limits](./limits). Neither fetches models or changes your selection.
 

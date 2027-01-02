@@ -1,22 +1,26 @@
 use super::*;
 use crate::session_settings::Failure;
+use rho_ui_core::{SetupField, SetupKey, SetupKeyInput, SetupKeyScope};
 
-fn method(auth: &str, kind: MethodKind) -> Method {
-    Method {
-        auth: auth.to_owned(),
-        provider: auth.to_owned(),
-        label: auth.to_owned(),
-        kind,
-    }
+fn method(auth: &str, provider: &str, kind: SetupKind, fields: Vec<SetupField>) -> Method {
+    let mut form = SetupMethod::new(format!("{provider}:{auth}"), auth, kind, fields);
+    form.provider = Some(provider.to_owned());
+    form.auth = Some(auth.to_owned());
+    Method::new(form)
+}
+
+fn key_field() -> SetupField {
+    let key = SetupKeyInput::new("Get a key.", SetupKey::None, SetupKeyScope::Server);
+    SetupField::new("key", "API key", SetupInput::Key(key))
 }
 
 fn key() -> Method {
-    method("openai", MethodKind::Key)
+    method("openai", "openai", SetupKind::Form, vec![key_field()])
 }
 
 /// A login that reaches another rho provider's models than [`key`].
 fn login() -> Method {
-    method("openai-codex", MethodKind::Login)
+    method("openai-codex", "openai-codex", SetupKind::Login, Vec::new())
 }
 
 /// `openai`, signed in to with [`key`] or [`login`].
@@ -29,56 +33,31 @@ fn openai() -> Provider {
     }
 }
 
-/// The local `ollama` host, reached as `auth` at rho's own address, its
-/// key taken as `kind` says.
-fn host(auth: &str, kind: MethodKind) -> Method {
-    Method {
-        auth: auth.to_owned(),
-        provider: "ollama".to_owned(),
-        label: auth.to_owned(),
-        kind,
-    }
-}
-
-fn address() -> String {
-    "http://127.0.0.1:11434/v1".to_owned()
-}
-
-/// `ollama` with no key, as profile `none`.
-fn keyless() -> Method {
-    let kind = MethodKind::Endpoint {
-        key: false,
-        default: Some(address()),
-    };
-    host("none", kind)
-}
-
-/// `ollama` with its API key.
-fn ollama_key() -> Method {
-    let kind = MethodKind::Endpoint {
-        key: true,
-        default: Some(address()),
-    };
-    host("ollama-api-key", kind)
-}
-
-/// `ollama`, reached with no key first, or with one.
-fn ollama() -> Provider {
+/// The local `ollama` server at `address`, whose key is optional.
+fn ollama_at(address: &str) -> Provider {
+    let mut key = key_field();
+    key.required = false;
+    let address = SetupField::new("address", "Address", SetupInput::address(address));
     Provider {
         id: "ollama".to_owned(),
         name: "Ollama".to_owned(),
-        method: keyless(),
-        others: vec![ollama_key()],
+        method: method(
+            "ollama-api-key",
+            "ollama",
+            SetupKind::Form,
+            vec![address, key],
+        ),
+        others: Vec::new(),
     }
 }
 
-fn reaching(method: Method, state: Connect) -> Step {
-    Step::SignIn {
-        provider: ollama(),
-        method,
-        state: SignIn::Endpoint(state),
-        entry: Entry::First,
-    }
+fn ollama() -> Provider {
+    ollama_at("http://127.0.0.1:11434/v1")
+}
+
+/// At `provider`'s form for `method`.
+fn at_form(provider: Provider, method: Method) -> Step {
+    sign_in(provider, method, Entry::First)
 }
 
 fn model(provider: &str, id: &str) -> ModelRef {
@@ -166,21 +145,12 @@ fn picked() -> Step {
     Step::providers(Some(Picked::Provider(openai())))
 }
 
-fn signing(method: Method, state: SignIn) -> Step {
-    Step::SignIn {
-        provider: openai(),
-        method,
-        state,
-        entry: Entry::First,
-    }
-}
-
 fn keying() -> Step {
-    signing(key(), SignIn::Key { refused: None })
+    at_form(openai(), key())
 }
 
-fn logging_in(login_state: Login) -> Step {
-    signing(login(), SignIn::Login(login_state))
+fn logging_in() -> Step {
+    at_form(openai(), login())
 }
 
 fn choosing(scope: Scope, picked: Option<ModelRef>, save: Save) -> Step {
@@ -207,33 +177,10 @@ fn openai_models(picked: &str, save: Save) -> Step {
     )
 }
 
-fn prompt() -> LoginPrompt {
-    LoginPrompt {
-        instruction: "Enter the code".to_owned(),
-        url: "https://auth.openai.com/device".to_owned(),
-        url_with_code: None,
-        user_code: Some("ABCD-1234".to_owned()),
-    }
-}
-
-fn prompted(auth: &str) -> Event {
-    Event::LoginPrompted {
+fn connected(provider: &str, auth: &str) -> Event {
+    Event::Connected {
+        provider: provider.to_owned(),
         auth: auth.to_owned(),
-        prompt: prompt(),
-    }
-}
-
-fn key_answered(auth: &str, answer: Result<(), String>) -> Event {
-    Event::KeyAnswered {
-        auth: auth.to_owned(),
-        answer,
-    }
-}
-
-fn login_ended(auth: &str, ended: Result<(), String>) -> Event {
-    Event::LoginEnded {
-        auth: auth.to_owned(),
-        ended,
     }
 }
 
@@ -632,43 +579,26 @@ fn dots_count_the_path_taken() {
     }
 }
 
+/// A connection that replaces the one under a form opens the same form as
+/// the new one offers it, or goes back to the providers.
 #[test]
-fn a_replacement_uses_the_new_endpoint_or_returns_to_providers() {
+fn a_replacement_uses_the_new_form_or_returns_to_providers() {
     let mut facts = fresh(Place::Local);
     let mut journey = start(&facts).expect("local onboarding");
-    journey.step = reaching(ollama_key(), Connect::Connecting);
+    journey.step = at_form(ollama(), ollama().method);
     let restoring = journey.replacement().expect("restoring").step;
-    let mut server = ollama();
-    server.others.clear();
-    assert_eq!(
-        next(
-            restoring.clone(),
-            Event::ProviderRead(Some(server.clone())),
-            &facts
-        ),
-        (Some(providers()), None)
-    );
-    let mut updated = ollama_key();
-    updated.kind = MethodKind::Endpoint {
-        key: true,
-        default: Some("http://new.example".into()),
-    };
-    server.others.push(updated);
-    let (step, effect) = next(restoring.clone(), Event::ProviderRead(Some(server)), &facts);
-    assert_eq!(
-        step.expect("endpoint").address_for(),
-        Some("http://new.example")
-    );
-    assert_eq!(effect, None);
+    let read = |provider| next(restoring.clone(), Event::ProviderRead(provider), &facts);
+    assert_eq!(read(Some(openai())), (Some(providers()), None));
+    let moved = ollama_at("http://new.example");
+    let form = at_form(moved.clone(), moved.method.clone());
+    assert_eq!(read(Some(moved)), (Some(form), None));
     facts.connected = false;
     assert_eq!(next(restoring, Event::FactsChanged, &facts), (None, None));
 }
 
-/// A key: the provider picked under More stays picked, another profile's
-/// answer is ignored, a refusal keeps
-/// the box with why, a saved one lists the provider's models with its
-/// default picked, a refused model stays pickable, and Done waits for rho
-/// to say the model is set.
+/// A key: the provider picked under More stays picked, its form set up
+/// lists the provider's models with its default picked, a refused model
+/// stays pickable, and Done waits for rho to say the model is set.
 #[test]
 fn a_key_signs_in_and_a_model_is_saved() {
     let mut walk = Walk::start(fresh(Place::Local));
@@ -685,27 +615,9 @@ fn a_key_signs_in_and_a_model_is_saved() {
         Some(&more(Some(Picked::Provider(openai())))),
     );
     walk.go(&Event::Continue, None, Some(&keying()));
-    let save = Effect::SaveKey {
-        auth: "openai".to_owned(),
-    };
-    let saving = signing(key(), SignIn::Saving);
-    walk.go(&Event::Continue, Some(&save), Some(&saving));
-    walk.go(
-        &key_answered("openai", Err("invalid key".to_owned())),
-        None,
-        Some(&signing(
-            key(),
-            SignIn::Key {
-                refused: Some("invalid key".to_owned()),
-            },
-        )),
-    );
-    walk.go(&Event::Continue, Some(&save), Some(&saving));
-    walk.go(&key_answered("anthropic", Ok(())), None, Some(&saving));
-    walk.facts.signed_in.insert("openai".to_owned());
     walk.facts.models = Models::Listed(models());
     walk.go(
-        &key_answered("openai", Ok(())),
+        &connected("openai", "openai"),
         None,
         Some(&openai_models("gpt-5.5", Save::Idle)),
     );
@@ -743,63 +655,13 @@ fn a_key_signs_in_and_a_model_is_saved() {
     walk.go(&Event::Continue, None, None);
 }
 
-/// A login starts only on Continue, takes its own prompt and end, not
-/// another profile's, and lands on its own provider's models; Back stops
-/// it, and a failure keeps the step with why.
-#[test]
-fn a_login_signs_in_cancels_and_fails() {
-    let mut walk = Walk::start(fresh(Place::Remote));
-    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
-    walk.go(&Event::Continue, None, Some(&keying()));
-    let idle = |failed| logging_in(Login::Idle { failed });
-    walk.go(&Event::PickMethod(login()), None, Some(&idle(None)));
-    let start = Effect::StartLogin {
-        auth: "openai-codex".to_owned(),
-    };
-    let starting = logging_in(Login::Starting);
-    let shown = logging_in(Login::Prompted(prompt()));
-
-    walk.go(&Event::Continue, Some(&start), Some(&starting));
-    walk.go(&prompted("openai"), None, Some(&starting));
-    walk.go(&prompted("openai-codex"), None, Some(&shown));
-    walk.go(&Event::Back, Some(&Effect::CancelLogin), Some(&picked()));
-    walk.go(&Event::Continue, None, Some(&keying()));
-    walk.go(&Event::PickMethod(login()), None, Some(&idle(None)));
-
-    walk.go(&Event::Continue, Some(&start), Some(&starting));
-    walk.go(
-        &login_ended("openai", Err("other".to_owned())),
-        None,
-        Some(&starting),
-    );
-    walk.go(
-        &login_ended("openai-codex", Err("expired".to_owned())),
-        None,
-        Some(&idle(Some("expired".to_owned()))),
-    );
-
-    walk.go(&Event::Continue, Some(&start), Some(&starting));
-    walk.go(&prompted("openai-codex"), None, Some(&shown));
-    walk.facts.signed_in.insert("openai-codex".to_owned());
-    walk.facts.models = Models::Listed(models());
-    walk.go(
-        &login_ended("openai-codex", Ok(())),
-        None,
-        Some(&choosing(
-            reached(openai(), login()),
-            Some(model("openai-codex", "gpt-5.5-codex")),
-            Save::Idle,
-        )),
-    );
-}
-
 /// What changes elsewhere do to each step: a model chosen elsewhere ends
 /// the onboarding, except over this one's own save; a daemon gone ends it,
 /// except at the install, which waits for the connection it brings; a
 /// sign-in to the provider elsewhere moves past signing in; the install
 /// step follows the install, wherever it started, and rho installed by
 /// hand ends it; and the model list arriving picks
-/// the first model in scope. Leaving a running login stops it.
+/// the first model in scope.
 #[test]
 fn changes_elsewhere_move_the_step() {
     let chosen = Facts {
@@ -830,17 +692,11 @@ fn changes_elsewhere_move_the_step() {
         model: model("openai", "gpt-5.5"),
     };
     let to_openai = openai_models("gpt-5.5", Save::Idle);
-    let stop = Some(Effect::CancelLogin);
     let running = Step::Install(Install::Running);
     let cases = [
         (running.clone(), &chosen, None, None),
         (providers(), &gone, None, None),
-        (
-            logging_in(Login::Starting),
-            &gone,
-            None,
-            Some(Effect::CancelLogin),
-        ),
+        (logging_in(), &gone, None, None),
         (
             running.clone(),
             &gone,
@@ -861,21 +717,10 @@ fn changes_elsewhere_move_the_step() {
         ),
         (providers(), &chosen, None, None),
         (keying(), &chosen, None, None),
-        (
-            logging_in(Login::Prompted(prompt())),
-            &chosen,
-            None,
-            stop.clone(),
-        ),
         (saving.clone(), &chosen, Some(saving), None),
         (ready.clone(), &chosen, Some(ready), None),
         (keying(), &signed_in, Some(to_openai.clone()), None),
-        (
-            logging_in(Login::Starting),
-            &signed_in,
-            Some(to_openai),
-            stop,
-        ),
+        (logging_in(), &signed_in, Some(to_openai), None),
         (
             choosing(reached(openai(), key()), None, Save::Idle),
             &listed,
@@ -902,15 +747,13 @@ fn changes_elsewhere_move_the_step() {
 }
 
 /// A second Continue while a step's request is on its way sends nothing:
-/// a double click never installs, saves or starts a login twice.
+/// a double click never installs or saves twice. A form has its own Save.
 #[test]
 fn continue_waits_for_the_request_under_way() {
     let facts = fresh(Place::Local);
     let steps = [
         Step::Install(Install::Running),
-        signing(key(), SignIn::Saving),
-        logging_in(Login::Starting),
-        logging_in(Login::Prompted(prompt())),
+        keying(),
         openai_models("gpt-5.5", Save::Saving),
     ];
     for step in steps {
@@ -953,8 +796,7 @@ fn continue_waits_until_rho_is_known() {
 }
 
 /// Back leads to the step before, never to Welcome on a remote machine,
-/// and never away from a request on its way, except a login, which it
-/// stops.
+/// and never away from a model being saved.
 #[test]
 fn back_leads_to_the_step_before() {
     let saving = openai_models("gpt-5.5", Save::Saving);
@@ -963,36 +805,30 @@ fn back_leads_to_the_step_before() {
     };
     let offered = Step::Install(Install::Offered);
     let cases = [
-        (offered.clone(), Place::Local, Step::Welcome, None),
-        (offered.clone(), Place::Remote, offered, None),
-        (providers(), Place::Local, Step::Welcome, None),
-        (providers(), Place::Remote, providers(), None),
-        (keying(), Place::Remote, picked(), None),
-        (
-            logging_in(Login::Prompted(prompt())),
-            Place::Remote,
-            picked(),
-            Some(Effect::CancelLogin),
-        ),
+        (offered.clone(), Place::Local, Step::Welcome),
+        (offered.clone(), Place::Remote, offered),
+        (providers(), Place::Local, Step::Welcome),
+        (providers(), Place::Remote, providers()),
+        (keying(), Place::Remote, picked()),
+        (logging_in(), Place::Remote, picked()),
         (
             openai_models("gpt-5.5", Save::Idle),
             Place::Remote,
             providers(),
-            None,
         ),
-        (saving.clone(), Place::Remote, saving, None),
-        (ready.clone(), Place::Remote, ready, None),
+        (saving.clone(), Place::Remote, saving),
+        (ready.clone(), Place::Remote, ready),
     ];
-    for (step, place, after, effect) in cases {
+    for (step, place, after) in cases {
         let moved = next(step.clone(), Event::Back, &fresh(place));
-        assert_eq!(moved, (Some(after), effect), "{step:?} on {place:?}");
+        assert_eq!(moved, (Some(after), None), "{step:?} on {place:?}");
     }
 }
 
 /// A model list that failed is read again on coming to it, however the user
 /// comes, and on Retry. Back from it leads to the key, which stays
 /// through other changes though the provider is signed in, on either way to
-/// sign in; only another key goes on.
+/// sign in; only setting it up again goes on.
 #[test]
 fn a_failed_model_list_leads_back_to_the_key() {
     let mut walk = Walk::start(Facts {
@@ -1000,13 +836,8 @@ fn a_failed_model_list_leads_back_to_the_key() {
         signed_in: BTreeSet::from(["openai".to_owned()]),
         ..fresh(Place::Remote)
     });
-    let again = |method, state| Step::SignIn {
-        provider: openai(),
-        method,
-        state,
-        entry: Entry::Again,
-    };
-    let keying = again(key(), SignIn::Key { refused: None });
+    let again = |method| sign_in(openai(), method, Entry::Again);
+    let keying = again(key());
     let unlisted = choosing(reached(openai(), key()), None, Save::Idle);
     walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
     walk.go(&Event::Continue, Some(&Effect::ReadModels), Some(&unlisted));
@@ -1014,17 +845,12 @@ fn a_failed_model_list_leads_back_to_the_key() {
     walk.go(&Event::Continue, Some(&Effect::ReadModels), Some(&unlisted));
     walk.go(&Event::Back, None, Some(&keying));
     walk.go(&Event::FactsChanged, None, Some(&keying));
-    let account = again(login(), SignIn::Login(Login::Idle { failed: None }));
+    let account = again(login());
     walk.go(&Event::PickMethod(login()), None, Some(&account));
     walk.go(&Event::FactsChanged, None, Some(&account));
     walk.go(&Event::PickMethod(key()), None, Some(&keying));
-    let save = Effect::SaveKey {
-        auth: "openai".to_owned(),
-    };
-    let saving = again(key(), SignIn::Saving);
-    walk.go(&Event::Continue, Some(&save), Some(&saving));
     walk.go(
-        &key_answered("openai", Ok(())),
+        &connected("openai", "openai"),
         Some(&Effect::ReadModels),
         Some(&unlisted),
     );
@@ -1077,58 +903,64 @@ fn an_install_retries_then_skips_a_signed_in_provider() {
     );
 }
 
-/// A server is reached at its address, with its key if the method takes
-/// one, even with that key's profile signed in already: its models list
-/// only once the address is set. Back waits for the connect, a failure
-/// keeps the step with why, and once it lands the step lists the server's
-/// own models. Back from the address returns to the providers.
+/// A server is asked its address even with its key's profile signed in: its
+/// models list only once the address is set. Set up, the step lists what
+/// the form says it reaches, as a new server has no name before; Back from
+/// the form returns to the providers.
 #[test]
-fn a_server_connects_at_its_address_and_lists_its_models() {
+fn a_server_lists_the_models_its_form_reached() {
     let mut walk = Walk::start(fresh(Place::Local));
     walk.facts.signed_in.insert("ollama-api-key".to_owned());
     walk.go(&Event::Continue, None, Some(&providers()));
     let picked = Step::providers(Some(Picked::Provider(ollama())));
     walk.go(&Event::PickProvider(ollama()), None, Some(&picked));
-    let idle = |method| reaching(method, Connect::Idle { failed: None });
-    walk.go(&Event::Continue, None, Some(&idle(keyless())));
+    let form = at_form(ollama(), ollama().method);
+    walk.go(&Event::Continue, None, Some(&form));
     walk.go(&Event::Back, None, Some(&picked));
-    walk.go(&Event::Continue, None, Some(&idle(keyless())));
+    walk.go(&Event::Continue, None, Some(&form));
+    walk.facts.models = Models::Listed(vec![model("openai", "gpt-5.5"), model("mine", "llama3.2")]);
+    let mine = Method {
+        provider: "mine".to_owned(),
+        auth: "none".to_owned(),
+        ..ollama().method
+    };
     walk.go(
-        &Event::PickMethod(ollama_key()),
-        None,
-        Some(&idle(ollama_key())),
-    );
-    let connecting = reaching(ollama_key(), Connect::Connecting);
-    let connect = Effect::SetEndpoint(EndpointSetup {
-        provider: "ollama".to_owned(),
-        auth: "ollama-api-key".to_owned(),
-        key: true,
-    });
-    walk.go(&Event::Continue, Some(&connect), Some(&connecting));
-    walk.go(&Event::Back, None, Some(&connecting));
-    walk.go(
-        &Event::EndpointAnswered(Err(ConnectFailed::Address("connection refused".to_owned()))),
-        None,
-        Some(&reaching(
-            ollama_key(),
-            Connect::Idle {
-                failed: Some(ConnectFailed::Address("connection refused".to_owned())),
-            },
-        )),
-    );
-    walk.go(&Event::Continue, Some(&connect), Some(&connecting));
-    walk.facts.models = Models::Listed(vec![
-        model("openai", "gpt-5.5"),
-        model("ollama", "llama3.2"),
-    ]);
-    walk.go(
-        &Event::EndpointAnswered(Ok(())),
+        &connected("mine", "none"),
         None,
         Some(&choosing(
-            reached(ollama(), ollama_key()),
-            Some(model("ollama", "llama3.2")),
+            reached(ollama(), mine),
+            Some(model("mine", "llama3.2")),
             Save::Idle,
         )),
+    );
+}
+
+/// A store that can't keep a key stops a form that needs one, not a
+/// server's whose key is optional, unless it refused one.
+#[test]
+fn a_missing_store_stops_only_a_form_that_needs_it() {
+    let facts = Facts {
+        store_failure: Some(StoreFailure::Unreachable),
+        ..fresh(Place::Local)
+    };
+    let server = at_form(ollama(), ollama().method);
+    let state = |step: Step, event: Event, facts: &Facts| match next(step, event, facts).0 {
+        Some(Step::SignIn { state, .. }) => state,
+        other => panic!("left the sign-in for {other:?}"),
+    };
+    let unreachable = SignIn::Store(StoreFailure::Unreachable);
+    assert_eq!(state(keying(), Event::FactsChanged, &facts), unreachable);
+    assert_eq!(
+        state(logging_in(), Event::FactsChanged, &facts),
+        unreachable
+    );
+    assert_eq!(
+        state(server.clone(), Event::FactsChanged, &facts),
+        SignIn::Form
+    );
+    assert_eq!(
+        state(server, Event::StoreRefused, &facts),
+        SignIn::Store(StoreFailure::Refused)
     );
 }
 

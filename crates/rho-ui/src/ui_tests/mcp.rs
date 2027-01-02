@@ -148,7 +148,7 @@ fn a_key_saved_in_the_mcp_mark_starts_its_server() {
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, KEY_REFUSED)
     });
-    assert_eq!(ui.fake().asked_secret(MCP_GITHUB, MCP_GITHUB_SECRET), None);
+    assert_eq!(ui.fake().stored_secret(MCP_GITHUB, MCP_GITHUB_SECRET), None);
     ui.shot("refused");
     ui.click(KEY);
     ui.act(|window, cx| window.input("ghp_typed", cx));
@@ -159,7 +159,7 @@ fn a_key_saved_in_the_mcp_mark_starts_its_server() {
     });
     assert_eq!(
         ui.fake()
-            .asked_secret(MCP_GITHUB, MCP_GITHUB_SECRET)
+            .stored_secret(MCP_GITHUB, MCP_GITHUB_SECRET)
             .as_deref(),
         Some("ghp_typed"),
         "the key stored on the daemon, not what was left in the box before"

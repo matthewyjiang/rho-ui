@@ -144,24 +144,22 @@ impl FakeProcesses {
                     .collect(),
             })
         });
-        SessionProcessesResponse { processes, output }
+        SessionProcessesResponse::new(processes, output)
     }
 }
 
 impl Record {
     fn wire(&self, id: &str) -> SessionProcess {
         let now = self.aged.or(self.ended).unwrap_or_else(Instant::now);
-        SessionProcess {
-            id: id.to_owned(),
-            command: self.command.clone(),
-            state: self.state,
-            elapsed_seconds: now.duration_since(self.started).as_secs(),
-            quiet_seconds: self
-                .last_output
-                .filter(|_| self.ended.is_none())
-                .map(|at| now.saturating_duration_since(at).as_secs()),
-            exit_code: self.exit_code,
-        }
+        let elapsed = now.duration_since(self.started).as_secs();
+        let mut process =
+            SessionProcess::new(id.to_owned(), self.command.clone(), self.state, elapsed);
+        process.quiet_seconds = self
+            .last_output
+            .filter(|_| self.ended.is_none())
+            .map(|at| now.saturating_duration_since(at).as_secs());
+        process.exit_code = self.exit_code;
+        process
     }
 }
 

@@ -4,10 +4,9 @@
 use std::{path::Path, time::Duration};
 
 use rho_protocol::{
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer,
-    BotWorkApproval, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PermissionMode,
-    PullRequestId, SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime,
-    WorktreeVerdict,
+    Bot, BotAccount, BotApprovalSetting, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
+    BotServer, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PermissionMode, PullRequestId,
+    SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
 };
 
 use super::{
@@ -53,7 +52,6 @@ impl FakeDaemon {
             crate::RuntimeSignInState::Unknown,
         );
         fake.claude_account("ada@example.test");
-        fake.enable_uploads();
         fake.set_extensions(tally_extensions());
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");
@@ -135,8 +133,8 @@ impl FakeDaemon {
         let server = BotServer::new("s-lab", "Lunar Lab");
         let mut channel =
             BotChannel::new("c-agents", "agents", server.clone(), home.join("agents"));
-        channel.work_approval = Some(BotWorkApproval::new(true, "first".into()));
-        channel.post_approval = Some(BotWorkApproval::new(true, "first".into()));
+        channel.work_approval = Some(BotApprovalSetting::new(true, "first".into()));
+        channel.post_approval = Some(BotApprovalSetting::new(true, "first".into()));
         channel.web_access = Some(false);
         channel.shell_access = Some(false);
         channel.default_mode = Some(PermissionMode::Auto);

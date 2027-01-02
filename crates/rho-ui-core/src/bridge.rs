@@ -26,8 +26,8 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
-use rho_protocol::{AnyPairing, BridgeUrl, PairingError};
 pub use rho_protocol::{BridgeToken, PairingCode};
+use rho_protocol::{BridgeUrl, Pairing, PairingError};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -183,7 +183,7 @@ impl Network {
 
 /// What the user pasted to reach a bridge: a pairing string, or a token
 /// alone, from `rho daemon token rotate`, for a bridge run by hand. Read by
-/// rho's own [`AnyPairing`] and [`BridgeToken`].
+/// rho's own [`Pairing`] and [`BridgeToken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgePaste {
     /// A version-1 pairing string, as `rho daemon bridge setup` prints:
@@ -229,7 +229,7 @@ impl BridgePaste {
     /// Why the paste can't pair this device.
     pub fn read_device(text: &str) -> Result<Self, String> {
         let parsed = text.parse();
-        if let Ok(AnyPairing::Code(code)) = &parsed {
+        if let Ok(Pairing::Code(code)) = &parsed {
             if matches!(code.intent, rho_protocol::PairingIntent::Link { .. }) {
                 return Err(
                     "This code links machines. Run `rho machines pair` for a pairing code."
@@ -240,14 +240,14 @@ impl BridgePaste {
         Self::parse(text, parsed).map_err(|problem| problem.to_string())
     }
 
-    fn parse(text: &str, parsed: Result<AnyPairing, PairingError>) -> Result<Self, PasteProblem> {
+    fn parse(text: &str, parsed: Result<Pairing, PairingError>) -> Result<Self, PasteProblem> {
         match parsed {
-            Ok(AnyPairing::Token(pairing)) => Ok(Self::Pairing {
+            Ok(Pairing::Token(pairing)) => Ok(Self::Pairing {
                 address: pairing.url.into(),
                 token: pairing.token,
                 name: shown_name(&pairing.name),
             }),
-            Ok(AnyPairing::Code(pairing)) => Ok(Self::Code {
+            Ok(Pairing::Code(pairing)) => Ok(Self::Code {
                 address: pairing.url.into(),
                 code: pairing.code,
                 name: shown_name(&pairing.name),
@@ -708,7 +708,8 @@ mod native {
         let where_ = format!("behind the bridge at {}", target.address());
         let (client, notifications, hello) =
             handshake(stream, hello, &where_, Reach::Bridge).await?;
-        let machine = machine(&client, wire, machine_limit).await?;
+        let machine =
+            Machine::unscripted(&client, &hello, Wire::Bridge(wire), machine_limit).await?;
         Ok((client, notifications, hello, machine))
     }
 
@@ -1143,17 +1144,6 @@ mod native {
         (stream, BridgeWire { pulse, pings })
     }
 
-    /// The machine behind the bridge, as its daemon says, with `wire`: its
-    /// home and login environment, answered within `limit`
-    /// ([`Machine::unscripted`]).
-    async fn machine(
-        client: &Client,
-        wire: Arc<BridgeWire>,
-        limit: Duration,
-    ) -> Result<Machine, DaemonError> {
-        Machine::unscripted(client, Wire::Bridge(wire), limit).await
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1416,7 +1406,7 @@ mod tests {
     /// token alone, or why it is none, said so the user can fix it.
     #[test]
     fn a_paste_reads_as_a_pairing_string_or_a_token_alone() {
-        use rho_protocol::{CodePairing, Pairing};
+        use rho_protocol::{CodePairing, TokenPairing};
 
         let token = format!("rho_daemon_{}", "0a".repeat(32));
         let url = || {
@@ -1424,7 +1414,7 @@ mod tests {
                 .parse()
                 .expect("a bridge's address")
         };
-        let paired = Pairing::new(
+        let paired = TokenPairing::new(
             url(),
             token.parse().expect("a bridge's token"),
             "dev\u{1b}[31mbox\n",

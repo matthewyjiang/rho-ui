@@ -1,4 +1,4 @@
-//! Extensions for the same machine and project as Tools. Only the host reads scripts.
+//! Extensions of the machine shown. Only the host reads scripts.
 mod add;
 mod fields;
 mod manage;
@@ -52,19 +52,15 @@ impl Target {
     /// review.
     fn enable(&self, entry: &ExtensionEntry, cx: &mut App) {
         if let Some(revision) = entry.revision.clone() {
-            let workspace = self.spot.workspace.clone();
             self.send(
-                ExtensionWrite::Approval(Approval::enable(workspace, entry.id.clone(), revision)),
+                ExtensionWrite::Approval(Approval::enable(entry.id.clone(), revision)),
                 cx,
             );
         }
     }
 
     fn disable(&self, id: String, cx: &mut App) {
-        self.send(
-            ExtensionWrite::Approval(Approval::disable(self.spot.workspace.clone(), id)),
-            cx,
-        );
+        self.send(ExtensionWrite::Approval(Approval::disable(id)), cx);
     }
 }
 
@@ -159,10 +155,8 @@ impl SettingsView {
             busy: matches!(change, ExtensionChange::Saving(_)) || head.configured.asking(machine),
         };
         let mut groups = Vec::new();
-        if let ExtensionChange::Failed(workspace, error) = change {
-            if *workspace == head.spot.workspace {
-                groups.push(Section::new().item(problem(error.clone(), "extension-error")));
-            }
+        if let ExtensionChange::Failed(error) = change {
+            groups.push(Section::new().item(problem(error.clone(), "extension-error")));
         }
         let detail = match &self.detail {
             Some(super::Detail::Extension(detail)) if detail.spot == head.spot => entries
@@ -189,15 +183,14 @@ impl SettingsView {
                 .action(&[], move |_, cx| control(&entry, &target, cx));
         }
         groups.extend(list(entries, &target, &view));
-        let project = inventory.project.clone();
         let page = head
             .page(groups)
             .action(&["Add extension"], move |window, cx| {
-                let (target, project) = (target.clone(), project.clone());
+                let target = target.clone();
                 super::navigation::add_button("extension-add", "Add extension…", window, cx)
                     .disabled(target.busy)
                     .on_click(move |_, window, cx| {
-                        add::open(target.clone(), project.clone(), window, cx);
+                        add::open(target.clone(), window, cx);
                     })
             });
         if matches!(self.detail, Some(super::Detail::Extension(_))) {
@@ -241,7 +234,6 @@ fn list(
     }
     for (origin, title, about) in [
         (ExtensionOrigin::User, "Yours", None),
-        (ExtensionOrigin::Project, "From this project", None),
         (ExtensionOrigin::Unknown, "Other", None),
         (
             ExtensionOrigin::BuiltIn,

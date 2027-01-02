@@ -20,18 +20,12 @@
 //!   takes the adapter away ([`FakeDaemon::lose_claude_code`]), the list
 //!   offers `rho/runtime/install`, which does what [`FakeInstall`] says.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
-//!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
-//!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
-//!   ignores the runtime it names and opens on rho's own loop, and
-//!   sessions send no `engine` and list none. With
-//!   [`RuntimeMethods::BeforeSwitch`], it is from rho 3.10 to 3.16, whose
-//!   sessions can't switch runtime. With
-//!   [`RuntimeMethods::ClaudeDelegates`], it is rho 3.30, whose sessions on
-//!   Claude Code can start sessions.
+//!   [`Script::runtimes`] [`RuntimeMethods::ClaudeDelegates`], sessions on
+//!   Claude Code can start sessions and switch to rho's loop.
 //! - Every reset replay sends the session's `engine` right after the
 //!   choice for the sessions it starts: every capability, each its runtime
 //!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
-//!   everything, as rho 3.17's: a model of Claude Code or Antigravity
+//!   everything: a model of Claude Code or Antigravity
 //!   hands the session off to that runtime (`fake_daemon/model_handoff.rs`).
 //!   Claude Code can switch among its own models alone. A request for something the engine can't do is refused as
 //!   `EngineUnsupported`, with [`runtimes::unavailable`]'s reason: the tree
@@ -96,18 +90,12 @@
 //!   until [`FakeDaemon::start_input_clock`] starts it. "questions long"
 //!   asks [`long_questions`], too tall for the card at a large UI scale.
 //! - The prompt "secret", in a session its opener set up with
-//!   `secret_asks: shown`, asks for [`SECRET_NAME`] of MCP server
-//!   [`SECRET_SERVER`], as only a rho before 3.16 does, then answers "you
-//!   gave the secret" or "you declined". It refuses an empty value, as rho
-//!   does, and "refuse"; [`FakeDaemon::asked_secret`] reads what it
-//!   stored. In any other session it asks to run `ls`, as any other prompt
-//!   does.
-//! - The prompt "session secret", in a session its opener set up with
 //!   `session_secret_asks: shown`, asks for [`SESSION_SECRET_NAME`] for
-//!   the session's commands, and answers as "secret" does. It refuses a
-//!   value shorter than rho's 8 characters, as rho does;
-//!   [`FakeDaemon::session_secret`] reads what the session got. In any
-//!   other session it asks to run `ls`.
+//!   the session's commands, then answers "you gave the secret" or "you
+//!   declined". It refuses a value shorter than rho's 8 characters, as rho
+//!   does, and "refuse it"; [`FakeDaemon::session_secret`] reads what the
+//!   session got. In any other session it asks to run `ls`, as any other
+//!   prompt does.
 //! - The session's commands include `/agent:worker`, which only
 //!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
@@ -219,8 +207,6 @@
 //!   one rho's terminal UI started: it is listed, its job runs, and a steer
 //!   is read at once, answered, and ends the turn. The steer "wait" is
 //!   never read: it stays queued until withdrawn or the turn is cancelled.
-//!   The steer "taken" is too, but the provider has taken it
-//!   (`steering_delivered`), so it can't be withdrawn.
 //!   The steer "keep going" is read, and the turn runs on unanswered. The
 //!   steers "background" and "service" start the background process the
 //!   prompt of that name does, before the answer ends the turn. A steer's
@@ -253,8 +239,7 @@
 //!   refused until a mode replaces it;
 //!   [`FakeDaemon::save_unknown_started_mode`] one whose mode it doesn't
 //!   know, with a model. A session follows its starter's choice until
-//!   it takes its own. Only [`StartedInheritance::Before`] waits for
-//!   the turn to end before applying a change.
+//!   it takes its own.
 //! - rho's own settings are three pages. "General" holds
 //!   `general.auto_compact` (on/off, on by default), `behavior.permission_mode`
 //!   (a choice of auto, plan or supervised) and, under "Models", `model`,
@@ -411,16 +396,15 @@ use rho_protocol::{
         SessionSurfaceActionParams, SessionWorktree, StartedSessionDefaults, SteerId, StreamId,
         ToolCallId, ToolCallUpdate, ToolOutputDeferral, TurnId,
     },
-    serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
+    serve_connection, subscription, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
     ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
     PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
     RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
-    SessionActivity, SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent,
-    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch,
-    VersionRefusal, PROTOCOL_VERSION,
+    SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent,
+    ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -476,6 +460,8 @@ mod models;
 mod plugins;
 mod poses;
 mod processes;
+mod provider_setup;
+pub use provider_setup::{BARE_ADDRESS, SERVER_ADDRESS};
 mod pull_requests;
 mod recorded;
 mod reports;
@@ -561,7 +547,7 @@ use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
-pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
+pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};
 use runtimes::ClaudeAdapter;
 pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
@@ -570,8 +556,7 @@ use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 use shared::FakeShared;
 pub use shared::{FileTrouble, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
-use started::{HeldChange, StartedChoice};
-pub use started::{StartedInheritance, StartedRuntimes};
+use started::StartedChoice;
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use triggers::TriggerMethods;
 pub use update::{FakeCheck, FakeUpdate};
@@ -698,15 +683,7 @@ pub fn long_questions() -> Vec<Question> {
     ]
 }
 
-/// The MCP server whose secret the prompt "secret" asks the user for, as
-/// a rho before 3.16 asks.
-pub const SECRET_SERVER: &str = "github";
-
-/// The variable [`SECRET_SERVER`] reads the secret the prompt "secret" asks
-/// for as.
-pub const SECRET_NAME: &str = "GITHUB_TOKEN";
-
-/// The variable the prompt "session secret" asks for, for the session's
+/// The variable the prompt "secret" asks for, for the session's
 /// commands.
 pub const SESSION_SECRET_NAME: &str = "EXA_KEY";
 
@@ -755,11 +732,9 @@ const PLAN: &str = "## Split the parser\n\n\
 /// If the client's protocol were 0.0, which no older one precedes.
 #[must_use]
 pub fn refused_start(cost: RestartCost) -> String {
-    let mismatch = VersionMismatch {
-        restart: Some(cost),
-        ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
-            .expect("rho-ui speaks a protocol newer than 0.0")
-    };
+    let mismatch = VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+        .expect("rho-ui speaks a protocol newer than 0.0")
+        .with_restart(cost);
     json!({"outcome": "refused", "mismatch": mismatch}).to_string()
 }
 
@@ -853,21 +828,14 @@ pub struct Script {
     /// Whether the daemon pushes what changes in its job list, or is from
     /// before that.
     pub jobs: JobLists,
-    /// Whether the daemon runs sessions on Claude Code and Antigravity as
-    /// well as rho's own loop, or is from before that.
+    /// What sessions on Claude Code can do besides their turns.
     pub runtimes: RuntimeMethods,
     /// Whether the daemon's machine has Claude Code's adapter.
     pub claude_code: ClaudeCode,
     /// Whether the daemon's machine has agy.
     pub antigravity: Antigravity,
-    /// What the daemon knows of Devin's options, and whether it is rho
-    /// 3.18's.
+    /// What the daemon knows of Devin's options.
     pub devin: DevinOptions,
-    /// Whether a client can choose the runtime of the sessions a session
-    /// starts, or only their model, on rho's own loop.
-    pub started_runtimes: StartedRuntimes,
-    /// Whether a session follows its starter's choice live.
-    pub started_inheritance: StartedInheritance,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// Whether rho's cap on concurrent agents can be turned off, or the
@@ -1352,9 +1320,9 @@ impl FakeDaemon {
     }
 
     /// The secret MCP server `server` reads as `name`, as the daemon
-    /// stored it, the way rho does in its credential store: given in answer
-    /// to a secret ask, or with `rho/mcp/secret/set`.
-    pub fn asked_secret(&self, server: &str, name: &str) -> Option<String> {
+    /// stored it with `rho/mcp/secret/set`, the way rho does in its credential
+    /// store.
+    pub fn stored_secret(&self, server: &str, name: &str) -> Option<String> {
         let state = self.service.lock();
         let slot = (server.to_owned(), name.to_owned());
         state.secrets.stored.get(&slot).cloned()
@@ -1463,12 +1431,6 @@ impl FakeDaemon {
     /// a client finds a daemon that restarts but isn't listening yet.
     pub fn turn_away(&self, connections: usize) {
         self.service.lock().turn_away = connections;
-    }
-
-    /// Has the daemon close connections without saying how it ends, as a
-    /// rho from before 3.8 does.
-    pub fn say_nothing_of_how_it_ends(&self) {
-        self.service.lock().says_how_it_ends = false;
     }
 
     /// Has the daemon name no session that holds a question, nor say when
@@ -2429,12 +2391,11 @@ impl FakeDaemon {
             .sessions
             .get_mut(session.as_str())
             .unwrap_or_else(|| panic!("the fake daemon has no session {session}"));
-        parent.background.push(BackgroundWork {
-            item: BackgroundItem::Workflow { run: run.clone() },
-            title: WORKFLOW_NAME.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+        parent.background.push(BackgroundWork::new(
+            BackgroundItem::Workflow { run: run.clone() },
+            WORKFLOW_NAME.to_owned(),
+            BackgroundStatus::Running,
+        ));
         parent.report_background();
         let cwd = parent.cwd.clone();
         let job = |id: String, kind, state, parent: String| JobSummary {
@@ -3106,9 +3067,6 @@ struct Turn {
     input: Option<InputRequest>,
     /// Steers it accepted and has not read.
     queued: Vec<SteerId>,
-    /// Those of [`Self::queued`] the provider took, which can't be
-    /// withdrawn.
-    delivered: Vec<SteerId>,
     began: Instant,
     /// How long it had run by then: [`FakeDaemon::ran_for`].
     ran: Duration,
@@ -3119,25 +3077,6 @@ impl Turn {
     /// one answer to the next.
     fn elapsed_ms(&self) -> u64 {
         u64::try_from((self.ran + self.began.elapsed()).as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
-/// Which secret asks a session's opener shows, as its setup says.
-#[derive(Clone, Copy, Debug, Default)]
-struct SecretAsksShown {
-    /// For an MCP server: [`rho_protocol::Ask::Secret`].
-    mcp: bool,
-    /// For the session's commands: [`rho_protocol::Ask::SessionSecret`].
-    session: bool,
-}
-
-impl SecretAsksShown {
-    fn of(setup: &rho_protocol::SessionSetup) -> Self {
-        let shown = rho_protocol::SecretAsks::Shown;
-        Self {
-            mcp: setup.secret_asks == shown,
-            session: setup.session_secret_asks == shown,
-        }
     }
 }
 
@@ -3198,7 +3137,7 @@ struct FakeSession {
     /// Which secret asks its opener shows: rho gives the agent its
     /// `request_secret` tool (before 3.16, `mcp_request_secret`) only
     /// where it does.
-    secret_asks: SecretAsksShown,
+    secret_asks: rho_protocol::SecretAsks,
     /// What the bot asks in its chat, which no turn waits on.
     bot_asks: Vec<(InputRequest, String)>,
     /// The secrets the person gave it, by name, kept past the turn.
@@ -3208,8 +3147,6 @@ struct FakeSession {
     started: StartedChoice,
     /// Whose choice this session follows or overrides, if any.
     started_source: Option<rho_protocol::StartedSessionsSource>,
-    /// Changes to `started` sent while a turn ran, waiting for its end.
-    held_started: Vec<HeldChange>,
     state: JobState,
     /// When its last turn ended and a client said a person saw it since, as
     /// its job says: stamped as rho's are ([`Self::publish_as`],
@@ -3270,7 +3207,6 @@ struct FakeSession {
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
     /// that turn.
-    last_prompt: Option<(IdempotencyKey, TurnId)>,
     prompt_receipts: BTreeMap<IdempotencyKey, TurnId>,
     staged: BTreeMap<IdempotencyKey, SteerId>,
     live_seq: u64,
@@ -3375,12 +3311,11 @@ impl FakeSession {
             saved: true,
             agent: "default".to_owned(),
             settings: Settings::new(),
-            secret_asks: SecretAsksShown::default(),
+            secret_asks: rho_protocol::SecretAsks::default(),
             bot_asks: Vec::new(),
             secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             started_source: None,
-            held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
             sights: 0,
@@ -3405,7 +3340,6 @@ impl FakeSession {
             resumes: 0,
             places: Places::Held,
             prompts: 0,
-            last_prompt: None,
             prompt_receipts: BTreeMap::new(),
             staged: BTreeMap::new(),
             live_seq: 0,
@@ -3484,7 +3418,7 @@ impl FakeSession {
         after_entry: Option<&EntryId>,
         (window, deferral): (Option<&ReplayWindow>, Option<ToolOutputDeferral>),
         runtimes: RuntimeMethods,
-    ) -> (SessionAttachAnswer, deferral::Follower, Subscription) {
+    ) -> (SessionAttachResponse, deferral::Follower, Subscription) {
         let thin = |sent| deferral::thinned(sent, deferral.as_ref());
         let (after, after_entry) = self.places.known(after, after_entry);
         let tail = after
@@ -3505,8 +3439,7 @@ impl FakeSession {
                 conversation,
                 unmarked,
             } = self.saved_replay();
-            // After the agent, unless the daemon is from before `runtimes`:
-            // what runs the session, and its agent's options, which no
+            // After the agent: what runs the session, and its agent's options, which no
             // saved transcript holds.
             for (ix, event) in self.runtime_events(runtimes).into_iter().enumerate() {
                 state.insert(1 + ix, StreamEvent::new(Seq(0), event));
@@ -3565,21 +3498,16 @@ impl FakeSession {
                 sent.after_entry = Some(entry);
             }
         }
-        let response = SessionAttachResponse {
-            stream,
-            workspace: self.cwd.clone(),
-            replay,
-            replay_events: u64::try_from(replayed.len()).unwrap_or(u64::MAX),
-            state: self.state,
-            turn: self.turn.as_ref().map(|turn| turn.id.clone()),
-            turn_elapsed_ms: self.turn.as_ref().map(Turn::elapsed_ms),
-            inputs: self.inputs(),
-            title: self.title.clone(),
-            options: self.settings.options(),
-            background: self.background.clone(),
-        };
+        let replay_events = u64::try_from(replayed.len()).unwrap_or(u64::MAX);
+        let (cwd, options) = (self.cwd.clone(), self.settings.options());
         let mut answer =
-            SessionAttachAnswer::new(response).with_missing(self.missing_hooks.clone());
+            SessionAttachResponse::new(stream, cwd, replay, replay_events, self.state, options)
+                .with_missing(self.missing_hooks.clone());
+        answer.turn = self.turn.as_ref().map(|turn| turn.id.clone());
+        answer.turn_elapsed_ms = self.turn.as_ref().map(Turn::elapsed_ms);
+        answer.inputs = self.inputs();
+        answer.title.clone_from(&self.title);
+        answer.background.clone_from(&self.background);
         if !self.messages.is_empty() {
             answer = answer.with_queue(self.messages.to_wire());
         }
@@ -3589,7 +3517,7 @@ impl FakeSession {
         if let Some(entry) = earlier {
             answer = answer.with_earlier(entry);
         }
-        let (publisher, subscription) = subscription_of(BACKLOG, replayed);
+        let (publisher, subscription) = subscription(BACKLOG, replayed);
         let follower = deferral::Follower::new(publisher, deferral);
         (answer, follower, subscription)
     }
@@ -3887,7 +3815,7 @@ impl FakeSession {
             Stamp::Untimed => {}
         }
         self.publishers.retain(|publisher| {
-            match publisher.try_publish_event(sent.clone()) {
+            match publisher.try_publish(sent.clone()) {
                 Ok(()) => true,
                 // The client detached or left.
                 Err(Published::Gone) => false,
@@ -4079,12 +4007,11 @@ impl FakeSession {
     /// Starts background process `command` with ID `id`.
     fn start_process(&mut self, id: String, command: &str) {
         self.processes.start(&id, command);
-        self.background.push(BackgroundWork {
-            item: BackgroundItem::Process { id },
-            title: command.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+        self.background.push(BackgroundWork::new(
+            BackgroundItem::Process { id },
+            command.to_owned(),
+            BackgroundStatus::Running,
+        ));
         self.report_background();
     }
 
@@ -4109,15 +4036,14 @@ impl FakeSession {
 
     /// Starts subagent run `run`, [`SUBAGENT_TASK`], writing session `child`.
     fn start_subagent(&mut self, run: String, child: &str) {
-        self.background.push(BackgroundWork {
-            item: BackgroundItem::Subagent {
+        self.background.push(BackgroundWork::new(
+            BackgroundItem::Subagent {
                 run,
                 session: Some(SessionId::new(child)),
             },
-            title: SUBAGENT_TASK.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+            SUBAGENT_TASK.to_owned(),
+            BackgroundStatus::Running,
+        ));
         self.report_background();
     }
 
@@ -4126,7 +4052,6 @@ impl FakeSession {
     /// the caller sends. Returns the turn's id.
     fn begin_own_turn(&mut self, turn: Turn) -> TurnId {
         // A prompt's key names only the session's latest turn.
-        self.last_prompt = None;
         let id = turn.id.clone();
         self.turn = Some(turn);
         self.state(JobState::Running);
@@ -4200,7 +4125,6 @@ impl FakeSession {
         self.publish(SessionEvent::Activity {
             state: self.activity(),
         });
-        self.apply_held_started();
         self.run_waiting_handoffs();
         if completed {
             self.run_queued();
@@ -4784,8 +4708,6 @@ struct State {
     agent_logins: runtime_logins::FakeAgentLogins,
     bedrock: bedrock::FakeBedrock,
     /// Whether it takes a runtime for the sessions a session starts.
-    started_runtimes: StartedRuntimes,
-    started_inheritance: StartedInheritance,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     path_refreshes: usize,
@@ -4839,10 +4761,6 @@ struct State {
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
-    /// Whether it says how it ends before it closes a connection
-    /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
-    /// 3.8 on.
-    says_how_it_ends: bool,
     /// Whether it keeps each session's ended background work
     /// (`ended_background`); see `ended.rs`.
     ended_work: ended::EndedWork,
@@ -4860,7 +4778,7 @@ struct State {
     new_session_environment: Option<ClientEnvironment>,
     turns: u64,
     steers: steers::FakeSteers,
-    uploads: Option<uploads::Uploads>,
+    uploads: uploads::Uploads,
     /// Jobs of runs no session writes, listed after the sessions' own.
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
@@ -4974,14 +4892,12 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
     };
     let older = mismatch.fix == VersionFix::RestartDaemon;
     let serves = (older || releases) && frontend && answers;
-    let refusal = VersionRefusal::new(
-        mismatch,
-        serves.then(|| {
-            RefusedConnection::new(true, false)
-                .with_update_check(checks)
-                .with_release_channels(releases)
-        }),
-    );
+    let mut refusal = mismatch;
+    refusal.connection = serves.then(|| {
+        RefusedConnection::new(true, false)
+            .with_update_check(checks)
+            .with_release_channels(releases)
+    });
     let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);
     let mut answer = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
@@ -5036,11 +4952,11 @@ impl State {
             );
         }
         match (&self.older, self.skew) {
-            (Some(older), _) => Greeting::Refuse(VersionMismatch {
-                restart: Some(older.cost),
-                ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+            (Some(older), _) => Greeting::Refuse(
+                VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
                     .expect("rho-ui speaks a protocol newer than 0.0")
-            }),
+                    .with_restart(older.cost),
+            ),
             (None, Some(_)) => Greeting::Serve(BuildId::new("another-build")),
             (None, None) => Greeting::Serve(BuildId::of_this_crate()),
         }
@@ -5072,8 +4988,6 @@ impl State {
             claude_adapter: script.claude_code.adapter(),
             agent_logins: runtime_logins::FakeAgentLogins::default(),
             bedrock: bedrock::FakeBedrock::default(),
-            started_runtimes: script.started_runtimes,
-            started_inheritance: script.started_inheritance,
             runtime_lists: 0,
             path_refreshes: 0,
             asked_runtime: None,
@@ -5097,7 +5011,6 @@ impl State {
             older: None,
             newer: false,
             turn_away: 0,
-            says_how_it_ends: true,
             ended_work: ended::EndedWork::Kept,
             holders: Holders::Named,
             ending: None,
@@ -5107,7 +5020,7 @@ impl State {
             new_session_environment: None,
             turns: 0,
             steers: steers::FakeSteers::default(),
-            uploads: None,
+            uploads: uploads::Uploads::default(),
             extra_jobs: Vec::new(),
             config: FakeConfig::new(&script),
             failed_provider_lists: script.failed_provider_lists,
@@ -5212,9 +5125,7 @@ impl State {
         if let Some(parent) = parent {
             session.parent = Some(parent.to_owned());
             session.started.clone_from(&owner.started);
-            if self.started_inheritance == StartedInheritance::Live {
-                session.started_source = Some(owner.source_for_child(parent));
-            }
+            session.started_source = Some(owner.source_for_child(parent));
         }
         if started == Started::Working {
             session.turn = Some(self.next_turn());
@@ -5236,7 +5147,6 @@ impl State {
             tool: ToolCallId::new(format!("tool-{}", self.turns)),
             input: None,
             queued: Vec::new(),
-            delivered: Vec::new(),
             began: Instant::now(),
             ran: Duration::ZERO,
         }

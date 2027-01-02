@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use rho_protocol::{
-    methods::{same_shared_effect, SharedRecord, SharedValue},
+    methods::{SharedRecord, SharedValue},
     SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
 };
 
@@ -73,9 +73,15 @@ impl Specs {
     }
 
     /// Whether `a` and `b`, two values of one group, do the same, as one
-    /// that names a default and one that resets to it do.
+    /// that names a default and one that resets to it do. An automatic
+    /// setting has no default, so there the two differ.
     pub(super) fn same(&self, a: &SharedValue, b: &SharedValue) -> bool {
-        same_shared_effect(a, b, &self.settings)
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                a == b
+                    || a.key() == b.key()
+                        && self.effect(a).is_some_and(|it| Some(it) == self.effect(b))
+            })
     }
 
     /// Whether Rho asks a person before it uses `after` in place of

@@ -6,6 +6,7 @@
 //! match, a cancelled edit lands where the user was, and the turn rail and
 //! its commands go to a turn.
 
+use gpui_kit::component::{notification::Notification, WindowExt as _};
 use gpui_kit::{Context, ListOffset, SharedString, Window};
 use rho_ui_core::{Earlier, Entry, HistoryError, HistoryPage};
 
@@ -184,6 +185,11 @@ impl SessionView {
             Err(HistoryError::Daemon(_)) => Fetch::Failed,
         };
         if matches!(self.paging.fetch, Fetch::Failed) {
+            if self.transcript.seeks() {
+                // What says so is at the top of the chat, out of sight.
+                let failed = Notification::error("Couldn't load older messages");
+                window.push_notification(failed, cx);
+            }
             self.give_up_turn();
         }
         self.sync_older(cx);

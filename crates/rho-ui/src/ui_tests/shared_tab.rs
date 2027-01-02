@@ -1,16 +1,17 @@
 //! The Shared tab: what was sent in a chat.
 
-use std::time::Duration;
-
 use gpui_kit::{test::TestWindowExt as _, SharedString};
 use rho_ui_core::{
     fake_daemon::{Answers, Delivered, FakeDaemon, HistoryPages, Script},
     SessionId,
 };
 
+use crate::right_panel::PanelLayout;
+
 use super::{
     bot::{open_chat_from, open_page},
-    click_menu_item, is_usable, is_visible, keep, scale_window, shots, video, Harness, Projects,
+    click_menu_item, is_usable, is_visible, keep, scale_window, shots, turn_rail, video, Harness,
+    Projects, WAIT,
 };
 
 const BLUE: [u8; 4] = [59, 130, 246, 255];
@@ -179,9 +180,24 @@ fn a_shared_video_plays_over_the_window() {
     video::pause_or_end(&mut ui);
     ui.settle();
     shots(&mut ui, "open");
+    // Another right after it waits for the player.
     ui.act(|window, cx| window.press("escape", cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
-    video::released(&mut ui);
+    ui.click("shared-video-clips/move-rows.mp4");
+    ui.wait_until("the video again", |window, _, _| {
+        is_visible(window, "video-window") && is_visible(window, "video-frame")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.poll(
+        WAIT,
+        "the player free, once the dialog has faded",
+        |ui| {
+            ui.settle();
+            let mut is_open = true;
+            ui.act(|window, _| is_open = is_visible(window, "video-window"));
+            !is_open && rho_ui_media::reserve().is_ok()
+        },
+        Harness::labels_seen,
+    );
 }
 
 /// A long chat opens at its newest part: the tab reads on by itself to what
@@ -233,4 +249,58 @@ fn the_tab_reads_a_long_chat_to_its_start() {
         "[New guide](https://a.dev/new)",
     );
     wait_for_names(&mut ui, "the new link", &["New guide", "old guide"]);
+    shows_in_chat(&mut ui);
+}
+
+/// The oldest link's message comes with its pages, which a second click
+/// calls off, as Escape in the tab does.
+fn shows_in_chat(ui: &mut Harness) {
+    const SHOW: &str = "shared-page-https://a.dev/old-show";
+    let on_its_way = |ui: &mut Harness| ui.on_transcript(crate::transcript::Transcript::seeks);
+    ui.fake().hold(Answers::HistoryPages);
+    ui.click(SHOW);
+    assert!(on_its_way(ui));
+    ui.settle();
+    shots(ui, "on-its-way");
+    ui.click(SHOW);
+    assert!(!on_its_way(ui), "a second click stops it");
+    ui.click(SHOW);
+    ui.act(|window, cx| window.press("escape", cx));
+    assert!(!on_its_way(ui), "Escape stops it");
+
+    // In a narrow window the panel lies over the chat. It stays for another
+    // tab picked meanwhile, and else gives way to the chat.
+    scale_window(ui, 100, (390., 800.));
+    ui.toggle_pane("toggle-right-panel");
+    let is_over = |ui: &mut Harness| {
+        let mut is_over = false;
+        ui.act(|_, cx| is_over = PanelLayout::is_over(cx));
+        is_over
+    };
+    assert!(is_over(ui));
+    ui.click(SHOW);
+    ui.click("panel-surfaces");
+    click_menu_item(ui, "Changes");
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("its start", |session| session.entries().len() > 62);
+    ui.settle();
+    assert!(!on_its_way(ui) && is_over(ui), "Changes stays");
+    ui.click("panel-tab-shared");
+    ui.settle();
+    shots(ui, "over-chat");
+    ui.click(SHOW);
+    assert!(!is_over(ui), "the chat is in sight");
+    ui.settle();
+    shots(ui, "in-chat-phone");
+
+    scale_window(ui, 100, (1200., 800.));
+    ui.settle();
+    ui.click(SHOW);
+    ui.settle();
+    ui.wait_until("the message", |window, _, _| {
+        is_visible(window, "message-highlight")
+    });
+    shots(ui, "in-chat");
+    turn_rail::wheel(ui, -300.);
+    ui.act(|window, _| assert!(!is_visible(window, "message-highlight")));
 }

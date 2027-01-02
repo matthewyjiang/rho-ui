@@ -6,8 +6,8 @@
 use base64::Engine as _;
 use rho_protocol::{
     methods, ErrorCode, McpSecretSetParams, SessionMcpCatalog, SessionMcpCatalogParams,
-    SessionMcpCompleteParams, SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer,
-    SessionMcpReloadParams, SessionMcpResourceContent, SessionMcpResourceParams,
+    SessionMcpCompleteParams, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
+    SessionMcpReloadResponse, SessionMcpResourceContent, SessionMcpResourceParams,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -39,17 +39,11 @@ impl Daemon {
     ///
     /// Fails if the daemon has not loaded the session, is older than the
     /// inventory (`MethodNotFound`), or the connection is gone.
-    pub async fn mcp_servers(
-        &self,
-        id: &SessionId,
-    ) -> Result<SessionMcpInventoryAnswer, DaemonError> {
+    pub async fn mcp_servers(&self, id: &SessionId) -> Result<SessionMcpInventory, DaemonError> {
         let params = SessionMcpParams {
             session: id.to_wire(),
         };
-        Ok(self
-            .client
-            .request::<methods::SessionMcpAnswered>(&params)
-            .await?)
+        Ok(self.client.request::<methods::SessionMcp>(&params).await?)
     }
 
     /// Which of `names` already have values, even for a server missing from
@@ -143,11 +137,11 @@ impl Daemon {
     pub async fn reload_mcp_servers(
         &self,
         id: &SessionId,
-    ) -> Result<SessionMcpReloadAnswer, DaemonError> {
+    ) -> Result<SessionMcpReloadResponse, DaemonError> {
         let params = SessionMcpReloadParams::new(id.to_wire());
         Ok(self
             .client
-            .request::<methods::SessionMcpReloadAnswered>(&params)
+            .request::<methods::SessionMcpReload>(&params)
             .await?)
     }
 

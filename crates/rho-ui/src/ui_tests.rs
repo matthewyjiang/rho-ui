@@ -37,7 +37,7 @@ use rho_ui_core::{
     fake_daemon::{
         report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
         LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
-        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY,
+        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, OTHER_KEY_AUTH, PULL_REQUEST_BODY,
         QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
         SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
         WORKFLOW_ERROR,
@@ -129,7 +129,6 @@ mod find;
 mod first_letter;
 mod folder_chooser;
 mod folder_prs;
-#[cfg(target_os = "macos")]
 mod fonts;
 mod gif;
 mod guest;
@@ -204,10 +203,11 @@ mod pr_under_way;
 mod project_card;
 mod project_icons;
 mod prompts;
+mod provider_forms;
 mod provider_mark;
-mod proxy_setup;
 mod queue;
 mod quota;
+mod quota_setup;
 mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
@@ -609,14 +609,6 @@ impl Harness {
     /// [`Self::start`] with only the sessions `kept` kept ([`keep`]).
     fn start_with(name: &'static str, script: Script, kept: &[&str]) -> Self {
         Self::start_on(name, FakeDaemon::start(script), kept)
-    }
-
-    /// [`Self::start_with`] a Rho from before `prompt_steers`, which leaves
-    /// it to the app to keep a steer the turn hasn't read.
-    fn start_before_kept_steers(name: &'static str, script: Script, kept: &[&str]) -> Self {
-        let daemon = FakeDaemon::start(script);
-        daemon.keep_no_steers();
-        Self::start_on(name, daemon, kept)
     }
 
     fn start_on(name: &'static str, daemon: FakeDaemon, kept: &[&str]) -> Self {
@@ -2727,17 +2719,9 @@ fn composer_settings_change_the_session() {
 /// starts: a switch over the model list points it at them, its tab naming
 /// their model. A mode the daemon reports as unknown warns, and leaves the
 /// model open to change: one the daemon refuses goes back, with its reason.
-/// A change made while a turn runs says it waits for the turn, and applies
-/// as the turn ends. The panel opens on the session's own model again.
 #[test]
 fn the_settings_panel_chooses_for_the_sessions_it_starts() {
-    let mut ui = Harness::start(
-        "started-sessions",
-        Script {
-            started_inheritance: rho_ui_core::fake_daemon::StartedInheritance::Before,
-            ..Script::default()
-        },
-    );
+    let mut ui = Harness::start("started-sessions", Script::default());
     let old = SessionId::from("old");
     ui.fake().save_unreadable_started_choice(&old);
     ui.wait_until("saved sessions", |window, _, _| {
@@ -2800,41 +2784,6 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         label_of(window, "config-started-mode").as_deref() == Some("Plan")
     });
     shoot_settled(&mut ui, "chosen");
-
-    // While a turn runs, the daemon holds a change until the turn ends.
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.wait_until("the panel to close", |window, _, _| {
-        !is_visible(window, "config-started-mode")
-    });
-    ui.send("flaky");
-    ui.wait_for_session("the turn under way", |session| session.state().is_busy());
-    ui.click("config-panel");
-    ui.wait_until("the panel, on the session's own model", |window, _, _| {
-        is_visible(window, "config-scope-started") && !is_visible(window, "config-started-mode")
-    });
-    ui.click("config-scope-started");
-    ui.wait_until("the sessions it starts", |window, _, _| {
-        is_usable(window, "config-started-mode")
-    });
-    ui.click("config-started-mode");
-    click_menu_item(&mut ui, "Supervised");
-    ui.wait_until("the change waiting for the turn", |window, _, _| {
-        is_visible(window, "config-started-waiting")
-    });
-    assert_eq!(
-        started(&ui.session()),
-        Some(StartedSessionDefaults::new(plan, large.clone()))
-    );
-    ui.act(|window, _| assert!(!is_visible(window, "config-started-applies")));
-    shoot_settled(&mut ui, "waiting");
-    ui.fake().finish_retry(&old);
-    let supervised = StartedMode::Chosen(PermissionMode::Supervised);
-    ui.wait_for_session("supervised once the turn ended", |session| {
-        started(session) == Some(StartedSessionDefaults::new(supervised, large.clone()))
-    });
-    ui.wait_until("no change waiting", |window, _, _| {
-        !is_visible(window, "config-started-waiting")
-    });
 }
 
 /// A socket that takes the app's connection but passes it on to `daemon`
@@ -5626,9 +5575,9 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.shot("restarted");
 }
 
-/// A daemon rho-ui expected to restart, as its upgrade waited, is tried
-/// again quietly until it answers, for as long as rho itself waits; one
-/// that doesn't by the deadline is said not to have come back.
+/// A daemon that said it restarts is tried again quietly until it answers,
+/// for as long as rho itself waits; one that doesn't by the deadline is said
+/// not to have come back.
 #[test]
 fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     let mut ui = Harness::start("not-back", Script::default());
@@ -5661,12 +5610,13 @@ fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
         })
     });
 
-    upgrade_waits(&mut ui, "3.3.0");
-    drop(ui.daemon.take());
+    ui.fake().turn_away(usize::MAX);
+    ui.fake().restart();
     let gone = local.clone();
     ui.wait_until("connecting again", move |_, cx, app| {
         app.machine_status(&gone, cx) == Some(MachineStatus::Connecting)
     });
+    drop(ui.daemon.take());
     let before = rho_ui_core::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
     ui.cx.advance_clock(before);
     ui.frame();
@@ -5996,6 +5946,9 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
 
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
+    let release = crate::app_update::FakeRelease::new(futures::channel::mpsc::unbounded().1);
+    let checked = std::rc::Rc::clone(&release.checked);
+    switch_releases::app_update(&mut ui, |update, cx| update.pretend_release(release, cx));
     ui.fake().speak_newer_protocol();
     ui.fake().restart();
     let newer = local.clone();
@@ -6003,6 +5956,7 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
         app.machine_status(&newer, cx) == Some(MachineStatus::NewerDaemon)
             && is_visible(window, "updates-entry")
     });
+    assert_eq!(checked.get(), 1, "looks for a newer rho-ui at once");
     open_updates(&mut ui);
     let row = UpdateItem::Rho(local.clone());
     ui.wait_until("its row says rho-ui is older", move |_, cx, app| {
@@ -6329,38 +6283,6 @@ fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
         ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });
     assert!(ui.fake().job_lists() > 1, "the list asked for again");
-}
-
-/// A steer the provider has already taken waits above the box like any
-/// other, but offers no way to take it back: it applies whatever happens.
-#[test]
-fn a_steer_the_provider_took_offers_no_withdraw() {
-    let script = Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    };
-    let mut ui = Harness::start_before_kept_steers("steer-taken", script, &[]);
-    ui.wait_until("the running job", |window, _, _| {
-        is_visible(window, "session-local-tui-1")
-    });
-    ui.click("session-local-tui-1");
-    ui.wait_for_session("the turn under way", |session| {
-        session.state() == &RunState::Running
-    });
-    ui.act(|window, cx| {
-        window.input("taken", cx);
-        window.press("enter", cx);
-    });
-    ui.wait_for_session("the steer taken", |session| {
-        session
-            .pending_steers()
-            .map(|steer| (steer.prompt().text(), steer.can_withdraw()))
-            .eq([("taken", false)])
-    });
-    ui.wait_until("the queued steer", |window, _, _| {
-        is_visible(window, "unread-0") && !is_visible(window, "edit-unread-0")
-    });
-    ui.shot("taken");
 }
 
 /// A steer opens a turn of its own, as the session's replay shows it: the
@@ -10343,38 +10265,6 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
     assert_eq!((typed.as_str(), held), ("deleting", None));
 }
 
-/// A message on its way as the user stops the turn starts none, though the
-/// daemon refuses it for a turn that then ends: it goes back in the composer.
-#[test]
-fn a_message_refused_after_stop_goes_back_in_the_composer() {
-    let daemon = FakeDaemon::start(Script::default());
-    daemon.keep_no_queue();
-    keep(&daemon, &["s1"]);
-    let mut ui = Harness::open(
-        "stopped-in-flight",
-        daemon.target(),
-        Some(daemon),
-        Projects::default(),
-    );
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-s1")
-    });
-    ui.click("session-local-s1");
-    ui.wait_for_session("the session", |session| !session.is_replaying());
-    ui.fake().hold(Answers::Prompts);
-    // The daemon begins a turn of its own as it refuses this one.
-    ui.send("busy");
-    ui.wait_for_daemon("the prompt", |fake| fake.waiting(Answers::Prompts) == 1);
-    ui.click("composer-stop");
-    ui.fake().release(Answers::Prompts);
-    ui.wait_until("the message back", |_, cx, app| {
-        app.active_session()
-            .is_some_and(|view| view.read(cx).composer_text(cx) == "busy")
-    });
-    assert_eq!(ui.session().held(), None);
-    assert_eq!(ui.fake().prompts("s1"), 0);
-}
-
 fn arm_stop(ui: &mut Harness) {
     ui.act(|window, cx| window.press("escape", cx));
     assert_eq!(
@@ -10952,47 +10842,6 @@ fn a_copy_offered_as_image_and_file_attaches_once() {
     let prompt = ui.cx.update(|cx| held(cx, app.read(cx)));
     ui.act(|window, _| assert_eq!(composer_attachments(window), [1], "one tile"));
     assert_eq!(image_bytes(prompt.attachments()), [saved.as_slice()]);
-}
-
-/// A daemon whose steers carry text alone, a rho from before
-/// `steer_attachments`, would drop a steer's images: a message with images
-/// waits for the turn to end instead, and a message sent after it waits
-/// with it rather than reach the model first as a steer.
-#[test]
-fn images_wait_for_a_daemon_that_steers_with_text_alone() {
-    let daemon = FakeDaemon::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    daemon.steer_with_text_alone();
-    keep(&daemon, &[]);
-    let mut ui = Harness::open(
-        "image-order",
-        daemon.target(),
-        Some(daemon),
-        Projects::default(),
-    );
-    ui.wait_until("the running job", |window, _, _| {
-        is_visible(window, "session-local-tui-1")
-    });
-    ui.click("session-local-tui-1");
-    ui.wait_for_session("the turn under way", |session| {
-        session.state() == &RunState::Running && !session.entries().is_empty()
-    });
-    ui.paste(pasted_png(160, 90, BLUE));
-    ui.type_in("look at this");
-    ui.click("composer-queue");
-    ui.wait_until("the held message", |window, _, _| {
-        is_visible(window, "unread-0")
-    });
-    ui.send("then fix it");
-    ui.wait_for_session("both held", |session| {
-        session.held().is_some_and(|held| {
-            held.text() == "look at this\nthen fix it" && held.attachments().len() == 1
-        })
-    });
-    assert_eq!(ui.fake().steers(TUI_SESSION), [], "nothing steered");
-    ui.shot("held");
 }
 
 /// New session opens the project window over its draft: the user's
@@ -12175,10 +12024,10 @@ fn a_signed_out_session_signs_in_from_its_card() {
 }
 
 /// Settings → Providers lists only the profiles signed in. Add provider
-/// offers the rest: an account's login starts as it is picked, showing
-/// its page until the provider approves it; a profile signed out leaves
-/// the list, an API key's once the user confirms, and one picked but not
-/// signed in can be removed again.
+/// opens the form of any other: an account's login starts on its Sign in,
+/// showing its page until the provider approves it; a profile signed out
+/// leaves the list, an API key's once the user confirms, and a form
+/// cancelled leaves nothing.
 #[test]
 fn providers_add_a_login_and_sign_out() {
     let fake = FakeDaemon::start(Script::default());
@@ -12209,16 +12058,17 @@ fn providers_add_a_login_and_sign_out() {
         is_visible(window, "providers-add") && !is_visible(window, "providers-store-os")
     });
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("pro", cx));
+    ui.act(|window, cx| window.input("account", cx));
     ui.act(|window, cx| window.press("enter", cx));
+    ui.click("provider-form-save");
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "providers-fake-login-prompt")
+        is_visible(window, "provider-form-prompt")
     });
     ui.shot("login");
     ui.fake().approve_login();
+    provider_forms::wait_closed(&mut ui);
     ui.wait_until("signed in", |window, _, _| {
         is_visible(window, "providers-fake-login-logout")
-            && !is_visible(window, "providers-fake-login-prompt")
     });
     assert!(ui.fake().signed_in(LOGIN_AUTH));
 
@@ -12241,25 +12091,17 @@ fn providers_add_a_login_and_sign_out() {
     assert!(!ui.fake().signed_in(KEY_AUTH));
 
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("other", cx));
+    ui.act(|window, cx| window.input("mistral", cx));
     ui.settle();
     ui.shot("menu");
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until("the key's box", |window, _, _| {
-        is_visible(window, "providers-fake-other-key-save")
+    ui.wait_until("the key's form", |window, _, _| {
+        is_visible(window, "provider-form-key")
     });
-    ui.shot("adding");
-    ui.click("providers-fake-other-key-remove");
-    ui.wait_until("the profile off the list again", |window, _, _| {
-        !is_visible(window, "providers-fake-other-key") && is_visible(window, "providers-add")
-    });
-    ui.click("providers-add");
-    ui.act(|window, cx| window.input(KEY_AUTH, cx));
-    ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until(
-        "the signed-out provider can be added again",
-        |window, _, _| is_visible(window, "providers-fake-api-key-save"),
-    );
+    ui.act(|window, cx| window.input("sk-", cx));
+    ui.click("provider-form-cancel");
+    provider_forms::wait_closed(&mut ui);
+    assert!(!ui.fake().signed_in(OTHER_KEY_AUTH));
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -99,7 +99,7 @@ impl BackgroundWork {
         Self {
             id: BackgroundId(work.item),
             title: work.title,
-            process_title: None,
+            process_title: work.process_title,
             ended_at: None,
             status: match work.status {
                 Status::Completed => BackgroundStatus::Completed,

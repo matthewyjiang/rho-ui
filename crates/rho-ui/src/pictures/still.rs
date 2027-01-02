@@ -7,11 +7,10 @@ use std::io::Cursor;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
 
-/// The largest file read for one, as for playing it.
-#[cfg(not(target_family = "wasm"))]
-pub(super) const LIMIT: usize = rho_ui_media::INPUT_LIMIT;
-#[cfg(target_family = "wasm")]
-pub(super) const LIMIT: usize = 48 << 20;
+/// The largest file read for one, as it is read whole, maybe from another
+/// machine: of 76 clips shared in a chat, the largest had 2.3 MB. A larger one
+/// shows no picture until it is played.
+pub(super) const LIMIT: usize = 16 << 20;
 
 /// The most pixels it has either way: a tile of the Shared tab at 150% on a
 /// screen of twice the pixels is under 400 wide.

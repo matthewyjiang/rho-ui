@@ -283,11 +283,7 @@ impl ForgeService for Fake {
         clippy::unused_async_trait_impl,
         reason = "the trait's method returns a future; a scripted answer has nothing to await"
     )]
-    async fn act_by_host(
-        &self,
-        _: Caller,
-        params: ForgeActParams,
-    ) -> Result<ForgeActResponse, RpcError> {
+    async fn act(&self, _: Caller, params: ForgeActParams) -> Result<ForgeActResponse, RpcError> {
         let ForgeActParams {
             pull_request,
             action,

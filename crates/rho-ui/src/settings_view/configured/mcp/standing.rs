@@ -3,8 +3,8 @@
 //! without, then how a session found it ([`Found`]).
 
 use rho_ui_core::{
-    ConfiguredMcpServer, Enablement, McpSave, McpSeenOutcome, McpServerSeen,
-    SessionMcpServerAnswer, SessionMcpStatus,
+    ConfiguredMcpServer, Enablement, McpSave, McpSeenOutcome, McpServerSeen, SessionMcpServer,
+    SessionMcpStatus,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 /// session on the machine to start it as configured now.
 #[derive(Clone, Copy)]
 pub(super) enum Found<'a> {
-    Live(&'a SessionMcpServerAnswer),
+    Live(&'a SessionMcpServer),
     Seen(&'a McpServerSeen),
 }
 
@@ -25,17 +25,17 @@ impl<'a> Found<'a> {
     /// first, whose servers are `live`, then the last to start it.
     pub(super) fn of(
         server: &'a ConfiguredMcpServer,
-        live: Option<&'a [SessionMcpServerAnswer]>,
+        live: Option<&'a [SessionMcpServer]>,
     ) -> Option<Self> {
         if !server.enabled {
             return None;
         }
         live.into_iter()
             .flatten()
-            .find(|it| it.server.identity == server.identity)
+            .find(|it| it.identity == server.identity)
             // A session started before a server was turned on says nothing
             // of it as it is now.
-            .filter(|it| it.server.enabled)
+            .filter(|it| it.enabled)
             .map(Found::Live)
             .or_else(|| server.seen.as_ref().map(Found::Seen))
     }
@@ -63,10 +63,10 @@ impl<'a> Found<'a> {
     }
 }
 
-fn live_standing(live: &SessionMcpServerAnswer) -> Option<Standing> {
-    let why = live.server.error.as_ref();
-    Some(match live.server.status {
-        SessionMcpStatus::Connected => Standing::connected(live.server.tool_count),
+fn live_standing(live: &SessionMcpServer) -> Option<Standing> {
+    let why = live.error.as_ref();
+    Some(match live.status {
+        SessionMcpStatus::Connected => Standing::connected(live.tool_count),
         SessionMcpStatus::Connecting => Standing::plain(Mark::Off, "Connecting…", None),
         SessionMcpStatus::NeedsSecret => Standing::needs_key(why.cloned()),
         SessionMcpStatus::NeedsLogin => Standing::needs_sign_in(),

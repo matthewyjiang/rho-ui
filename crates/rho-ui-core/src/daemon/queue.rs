@@ -2,7 +2,7 @@
 //! ([`crate::MessageQueue`]).
 
 use rho_protocol::{
-    methods, ContentBlock, QueueRemoval, SessionPromptAnswer, SessionPromptSentParams,
+    methods, ContentBlock, QueueRemoval, SessionPromptResponse, SessionPromptSentParams,
     SessionQueueMessageParams,
 };
 
@@ -29,8 +29,8 @@ pub enum Prompted {
 }
 
 impl Prompted {
-    pub(super) fn from_wire(answer: &SessionPromptAnswer) -> Self {
-        let turn = TurnId::from_wire(&answer.response.turn);
+    pub(super) fn from_wire(answer: &SessionPromptResponse) -> Self {
+        let turn = TurnId::from_wire(&answer.turn);
         if answer.queued {
             Self::Queued(turn)
         } else {
@@ -52,8 +52,7 @@ pub enum Unqueued {
 impl Daemon {
     /// What became of the prompt named `key` in session `id`, sending
     /// nothing; `None` if the daemon knows none, as once it was taken out of
-    /// the queue. It must name `prompt_retries`, as one that
-    /// [`crate::DaemonInfo::keeps_steers`] does.
+    /// the queue.
     ///
     /// # Errors
     ///

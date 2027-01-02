@@ -113,7 +113,6 @@ struct Editor {
 impl Editor {
     fn save(&self, key: &str, value: Option<Value>, cx: &mut App) {
         let params = Setting::new(
-            self.target.spot.workspace.clone(),
             self.id.clone(),
             self.revision.clone(),
             key.to_owned(),
@@ -140,10 +139,7 @@ impl Editor {
         let invalid = field.error.is_some();
         let control: Control = match (&field.default, value) {
             (Value::Bool(_), Value::Bool(_)) if invalid => {
-                let items = ["On", "Off"].map(|name| choices::Choice {
-                    value: name.into(),
-                    label: name.into(),
-                });
+                let items = ["On", "Off"].map(|name| choices::Choice::new(name, name));
                 Box::new(choices::control(
                     id,
                     label,
@@ -171,10 +167,7 @@ impl Editor {
                 let items = field
                     .choices
                     .iter()
-                    .map(|v| choices::Choice {
-                        value: v.clone().into(),
-                        label: v.clone().into(),
-                    })
+                    .map(|v| choices::Choice::new(v.clone(), v.clone()))
                     .collect();
                 Box::new(choices::control(
                     id,

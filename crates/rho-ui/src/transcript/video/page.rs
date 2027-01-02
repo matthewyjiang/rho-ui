@@ -3,7 +3,7 @@
 
 use super::{
     bar::{Now, Stage},
-    After, Command, Failure, File, State, Viewer,
+    Command, Failure, File, State, Viewer,
 };
 use crate::{
     path_links,
@@ -25,8 +25,9 @@ const BAR_STEP: f32 = 250.;
 
 type Changes = mpsc::Receiver<()>;
 
-/// Takes the page's one video, within the click on Play.
-pub(super) fn claim(_: After) -> Result<(Video, Changes), Failure> {
+/// Makes the video, within the click on Play. The one stopped for it may be
+/// there a moment longer, and plays no more.
+pub(super) fn claim() -> Result<(Video, Changes), Failure> {
     Video::new().map_err(refused)
 }
 
@@ -74,7 +75,6 @@ async fn read(file: File) -> Result<Parts, Failure> {
 fn refused(why: Refused) -> Failure {
     let text = |text: &'static str| SharedString::from(text);
     match why {
-        Refused::Busy => Failure::Other(text("Another clip is still in use.")),
         Refused::NoRoom => Failure::Other(text("The browser has no room for this video.")),
         Refused::Format => Failure::Unavailable(text("This browser can’t play this video.")),
     }

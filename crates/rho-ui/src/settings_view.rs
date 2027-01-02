@@ -100,9 +100,9 @@ pub(crate) use machines::{MachinesView, Places};
 use narrow::{Front, Narrow};
 use panels::PanelsFields;
 #[cfg(test)]
-pub(crate) use providers::wizard;
+pub(crate) use providers::monitor;
 use providers::ProvidersFields;
-use rho::RhoFields;
+use rho::{choices, RhoFields};
 use shared_setup::SharedSetupFields;
 use skills::SkillsFields;
 pub(crate) use source_control::AddForge;
@@ -590,8 +590,8 @@ impl SettingsView {
         let reset_select = select.clone();
         SettingItem::new(
             title,
-            SettingField::render(move |options, window, cx| {
-                Select::new(&select)
+            SettingField::render(move |options, _, cx| {
+                let select = Select::new(&select)
                     .id(role.element_id())
                     .placeholder(format!(
                         "{} (unavailable)",
@@ -599,10 +599,9 @@ impl SettingsView {
                     ))
                     .search_placeholder("Search fonts")
                     .with_size(options.size())
-                    .accessibility_label(title)
-                    .w(rems(CONTROL_REMS))
-                    .max_w_full()
-                    .menu_width(narrow::menu_width(20., window))
+                    .accessibility_label(title);
+                // A font's name can be longer than the other controls.
+                choices::sized(select, rems(choices::PICKER_REMS))
             })
             .on_reset(
                 move |cx| role.current(cx.global::<Settings>()) != role.default_family(),

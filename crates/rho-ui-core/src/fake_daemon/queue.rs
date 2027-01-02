@@ -3,15 +3,12 @@
 //! under way (`prompt_steers`) waits first, and that turn reads it as it does
 //! a steer, unless a person is asked something. Each other runs once the
 //! turn before it completed, as a turn that asks to run `ls`. After any
-//! other end they are held until the next prompt, which runs first. The
-//! daemon names `prompt_queue` unless told to act as one from before it
-//! ([`super::FakeDaemon::keep_no_queue`]).
+//! other end they are held until the next prompt, which runs first.
 
 use rho_protocol::{
     AboutAct, AboutAuthor, ContentBlock, ErrorCode, IdempotencyKey, MessageOrigin, PromptAbout,
-    QueueRemoval, QueueService, QueuedMessage, RpcError, SearchLocation, SessionCancelParams,
-    SessionCancelResponse, SessionCapability, SessionEvent, SessionPromptAnswer,
-    SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
+    QueueRemoval, QueueService, QueuedMessage, RpcError, SearchLocation, SessionCapability,
+    SessionEvent, SessionPromptParams, SessionPromptQuery, SessionPromptResponse, SessionQueue,
     SessionQueueMessageParams, SessionQueueReadResponse, SessionQueueRemoveResponse,
     SessionQueueSendNowResponse, SteerId, TurnId,
 };
@@ -254,7 +251,7 @@ impl Fake {
     pub(super) async fn prompt_or_queue(
         &self,
         query: SessionPromptQuery,
-    ) -> Result<SessionPromptAnswer, RpcError> {
+    ) -> Result<SessionPromptResponse, RpcError> {
         let SessionPromptQuery {
             mut params,
             about,
@@ -262,11 +259,11 @@ impl Fake {
             steer,
             ..
         } = query;
-        let (queues, during) = {
+        let during = if steer { During::Steer } else { During::Wait };
+        {
             let state = self.lock();
-            let keeps = &state.steers;
             if let Some(about) = about.as_deref() {
-                if !keeps.reads_about() || !state.bot.is_chat(&params.session) {
+                if !state.bot.is_chat(&params.session) {
                     return Err(RpcError::new(
                         ErrorCode::InvalidParams,
                         "Reactions and replies need a bot's private chat.",
@@ -276,15 +273,12 @@ impl Fake {
                     params.content = vec![ContentBlock::Text { text }];
                 }
             }
-            let steers = steer && keeps.keeps_steers();
-            let during = if steers { During::Steer } else { During::Wait };
-            (queue && keeps.keeps_queue(), during)
-        };
+        }
         let text = match params.content.first() {
             Some(ContentBlock::Text { text }) => text.clone(),
             _ => String::new(),
         };
-        let waits = queues && refused_prompt(&text).is_none();
+        let waits = queue && refused_prompt(&text).is_none();
         let id = params.session.clone();
         match self.try_prompt(params.clone(), about.as_deref()).await {
             Err(error) if waits && error.error_code() == Some(ErrorCode::SessionBusy) => {
@@ -299,7 +293,7 @@ impl Fake {
                 if std::mem::take(&mut session.messages.held) {
                     session.publish_queue();
                 }
-                Ok(SessionPromptAnswer::new(response, None))
+                Ok(response)
             }
         }
     }
@@ -313,12 +307,12 @@ impl Fake {
         text: &str,
         during: During,
         busy: RpcError,
-    ) -> Result<(SessionPromptAnswer, Wait), RpcError> {
+    ) -> Result<(SessionPromptResponse, Wait), RpcError> {
         let id = params.session.clone();
         let mut state = self.lock();
         let session = state.session(&id)?;
         if let Some(key) = &params.idempotency_key {
-            let retry = |turn| SessionPromptAnswer::retry(SessionPromptResponse { turn }, None);
+            let retry = |turn| SessionPromptResponse::retry(turn, None);
             if let Some(turn) = session.messages.sent_with(key) {
                 return Ok((
                     retry(turn).waiting(),
@@ -350,12 +344,7 @@ impl Fake {
             };
         let date = state.next_date();
         let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
-        let answer = SessionPromptAnswer::new(
-            SessionPromptResponse {
-                turn: turn.id.clone(),
-            },
-            None,
-        );
+        let answer = SessionPromptResponse::new(turn.id.clone(), None);
         let session = state.session(&id)?;
         let steering_bot = about.is_some();
         let at = session.messages.add(Waiting {
@@ -371,7 +360,7 @@ impl Fake {
         session.publish_queue();
         let free = (session.turn.as_ref()).is_some_and(|turn| turn.input.is_none());
         if during == During::Steer && free && !stays_unread(text) {
-            let kept = SteerId::new(answer.response.turn.as_str());
+            let kept = SteerId::new(answer.turn.as_str());
             session.read_kept(at);
             session.updated_at = date;
             if !steering_bot {
@@ -440,13 +429,5 @@ impl QueueService for Fake {
         };
         hold::released(wait).await?;
         Ok(SessionQueueRemoveResponse::new(QueueRemoval::Removed))
-    }
-
-    async fn stop_turn(
-        &self,
-        params: SessionCancelParams,
-        turn: TurnId,
-    ) -> Result<SessionCancelResponse, RpcError> {
-        self.stop(params, Some(turn)).await
     }
 }

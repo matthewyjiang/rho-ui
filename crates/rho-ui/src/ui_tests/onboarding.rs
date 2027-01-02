@@ -61,7 +61,7 @@ pub(super) fn wait_for_models(ui: &mut Harness) {
 /// This machine, the only one, sets up over the whole window, from the
 /// providers rho offers, popular first and the rest behind More, read
 /// again when rho couldn't give them. A login
-/// starts only from Continue in browser and waits for it; one the daemon
+/// starts only from Sign in and waits for it; one the daemon
 /// refuses, as busy with another client's, can be tried again; Back stops
 /// it, so another can start. The model picked is written to rho, and Done
 /// returns to the app.
@@ -98,14 +98,14 @@ fn this_machine_sets_up_with_a_login() {
     ui.shot("provider-picked");
 
     next(&mut ui);
-    shoot_at(&mut ui, "onboarding-continue", "login");
+    shoot_at(&mut ui, "provider-form-save", "login");
     // A login under way in another client refuses this one, to try again.
     ui.fake().login_elsewhere();
-    next(&mut ui);
-    shoot_at(&mut ui, "onboarding-problem", "login-busy");
+    ui.click("provider-form-save");
+    shoot_at(&mut ui, "provider-form-problem", "login-busy");
     ui.fake().end_login_elsewhere();
-    next(&mut ui);
-    shoot_at(&mut ui, "onboarding-prompt", "login-prompted");
+    ui.click("provider-form-save");
+    shoot_at(&mut ui, "provider-form-prompt", "login-prompted");
 
     ui.click("onboarding-back");
     ui.wait_until("the login stopped", |window, cx, app| {
@@ -113,9 +113,9 @@ fn this_machine_sets_up_with_a_login() {
             && app.auths().read(cx).login(&MachineId::local()).is_none()
     });
     next(&mut ui);
-    next(&mut ui);
+    ui.click("provider-form-save");
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "onboarding-prompt")
+        is_visible(window, "provider-form-prompt")
     });
     ui.fake().approve_login();
     wait_for_models(&mut ui);
@@ -142,7 +142,7 @@ fn a_replacement_connection_restores_the_method_but_not_its_key() {
     ui.click("onboarding-provider-0");
     next(&mut ui);
     click_label(&mut ui, "API key");
-    ui.click("onboarding-key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.input("discard-me", cx));
 
     let fresh = FakeDaemon::start(unset());
@@ -154,8 +154,8 @@ fn a_replacement_connection_restores_the_method_but_not_its_key() {
         app.read(cx)
             .onboarding()
             .read(cx)
-            .key(&local)
-            .expect("key")
+            .form(&local)
+            .expect("the form")
             .clone()
     });
     ui.cx.update(|cx| {
@@ -171,37 +171,21 @@ fn a_replacement_connection_restores_the_method_but_not_its_key() {
         let auths = app.auths().read(cx);
         app.onboarding()
             .read(cx)
-            .key(&local)
-            .is_some_and(|key| key != &old)
+            .form(&local)
+            .is_some_and(|form| form != &old)
             && auths.store(&local).is_some()
-            && is_visible(window, "onboarding-key")
-    });
-    ui.cx.update(|cx| {
-        let setup = app.read(cx).onboarding().read(cx);
-        assert!(setup.key(&local).expect("key").read(cx).value().is_empty());
+            && is_visible(window, "provider-form-key")
     });
     ui.shot("new-form");
-    // A delayed Enter from the retired input must not submit the new form.
-    ui.act(|window, cx| {
-        window.input("not-submitted", cx);
-        old.update(cx, |_, cx| {
-            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
-                shift: false,
-                secondary: false,
-            });
-        });
-    });
+    // Nothing typed before is left to save.
+    ui.act(|window, _| assert!(!is_usable(window, "provider-form-save")));
+    assert!(!fresh.signed_in(KEY_AUTH));
     ui.cx.update(|cx| {
-        let setup = app.read(cx).onboarding().read(cx);
-        assert_eq!(
-            setup.key(&local).expect("key").read(cx).value().as_ref(),
-            "not-submitted"
-        );
         let auths = app.read(cx).auths().clone();
         auths.update(cx, |auths, cx| auths.forget(&local, cx));
     });
     ui.wait_until("a real loss leaves sign-in", |window, _, _| {
-        !is_visible(window, "onboarding-key")
+        !is_visible(window, "provider-form-key")
     });
     assert!(!fresh.signed_in(KEY_AUTH));
 }
@@ -289,7 +273,7 @@ fn a_missing_keyring_waits_for_an_explicit_choice() {
         let auths = app.auths().read(cx);
         is_visible(window, "onboarding-store-file")
             && is_visible(window, "onboarding-problem")
-            && !auths.store_busy(&machine)
+            && !auths.changing_credentials(&machine)
             && auths
                 .store(&machine)
                 .is_some_and(|s| s.store == CredentialStoreKind::Os)
@@ -300,7 +284,7 @@ fn a_missing_keyring_waits_for_an_explicit_choice() {
     ui.click("onboarding-store-file");
     ui.wait_until("the sign-in form, not a login", |window, cx, app| {
         let auths = app.auths().read(cx);
-        is_visible(window, "onboarding-continue")
+        is_visible(window, "provider-form-save")
             && auths.login(&machine).is_none()
             && auths
                 .store(&machine)
@@ -319,9 +303,9 @@ pub(super) fn sign_in_with_key(ui: &mut Harness, key: &str) {
 
 /// Enters `key` in the key box, and goes on.
 pub(super) fn enter_key(ui: &mut Harness, key: &str) {
-    ui.click("onboarding-key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.input(key, cx));
-    next(ui);
+    ui.click("provider-form-save");
 }
 
 /// A model list that fails is read again on Retry, and the setup goes
@@ -357,8 +341,8 @@ fn a_failed_model_list_is_read_again() {
 
 /// This machine sets up on a local Ollama server: its address, rho's own
 /// filled in, then its models. A server that doesn't answer says why under
-/// the field; one behind a key takes it under the address, and lists its
-/// models once both are saved.
+/// the field and saves nothing; one behind a key takes it under the
+/// address, and lists its models once both are saved.
 #[test]
 fn this_machine_sets_up_on_an_ollama_server() {
     let mut ui = Harness::start("onboarding-host", unset());
@@ -375,42 +359,24 @@ fn this_machine_sets_up_on_an_ollama_server() {
     });
     ui.act(|window, cx| window.click("onboarding-provider-2", cx));
     next(&mut ui);
-    shoot_at(&mut ui, "onboarding-address", "address");
-    let address = |cx: &App, app: &RhoApp| {
-        let address = app.onboarding().read(cx).address(&MachineId::local());
-        address.map(|address| address.read(cx).value().to_string())
-    };
-    ui.wait_until("rho's address for it", |_, cx, app| {
-        address(cx, app).as_deref() == Some(OLLAMA_ADDRESS)
-    });
-
-    click_label(&mut ui, "API key");
-    shoot_at(&mut ui, "onboarding-key", "address-key");
-    click_label(&mut ui, "No sign-in");
-    ui.wait_until("the key gone", |window, _, _| {
-        !is_visible(window, "onboarding-key")
-    });
-    // Arrows go from one way to the next: the key's box doesn't take them.
-    ui.act(|window, cx| window.press("right", cx));
-    ui.wait_until("the key's box", |window, _, _| {
-        is_visible(window, "onboarding-key")
-    });
-    ui.act(|window, cx| window.press("right", cx));
-    ui.wait_until("the key gone again", |window, _, _| {
-        !is_visible(window, "onboarding-key")
-    });
-
+    shoot_at(&mut ui, "provider-form-address", "address");
     ui.fake().stop_ollama();
-    next(&mut ui);
-    shoot_at(&mut ui, "onboarding-problem", "address-unreachable");
+    ui.click("provider-form-save");
+    shoot_at(&mut ui, "provider-form-address-line", "address-unreachable");
+    let unsaved = ui
+        .fake()
+        .config_table_entry(ConfigTable::Providers, "ollama");
+    assert_eq!(unsaved, None, "a server that didn't answer isn't saved");
     ui.fake().start_ollama();
-    click_label(&mut ui, "API key");
-    ui.click("onboarding-key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.input("sk-ollama", cx));
-    next(&mut ui);
+    ui.click("provider-form-save");
     wait_for_models(&mut ui);
     ui.shot("address-model");
-    assert!(ui.fake().signed_in(KEY_AUTH), "the server's key saved");
+    assert!(
+        ui.fake().signed_in("ollama-api-key"),
+        "the server's key saved"
+    );
     assert_eq!(
         ui.fake()
             .config_table_entry(ConfigTable::Providers, "ollama"),
@@ -492,7 +458,7 @@ fn a_short_window_scrolls_the_providers() {
         matches!(
             journey.map(Journey::step),
             Some(Step::SignIn { provider: on, .. }) if *on == provider
-        ) && is_visible(window, "onboarding-key")
+        ) && is_visible(window, "provider-form-key")
     });
 }
 
@@ -544,17 +510,17 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
     next(&mut ui);
     // The provider's first way in is its account; its key is the other.
     click_label(&mut ui, "API key");
-    shoot_at(&mut ui, "onboarding-key", "key");
-    ui.click("onboarding-key");
+    shoot_at(&mut ui, "provider-form-key", "key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.press("secondary-l", cx));
     ui.act(|window, cx| window.input(REFUSED_KEY, cx));
-    next(&mut ui);
-    shoot_at(&mut ui, "onboarding-problem", "key-refused");
+    ui.click("provider-form-save");
+    shoot_at(&mut ui, "provider-form-key-line", "key-refused");
     assert!(!remote.signed_in(KEY_AUTH));
 
-    ui.click("onboarding-key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.input("sk-fake", cx));
-    next(&mut ui);
+    ui.click("provider-form-save");
     wait_for_models(&mut ui);
     assert!(remote.signed_in(KEY_AUTH));
     ui.shot("model");

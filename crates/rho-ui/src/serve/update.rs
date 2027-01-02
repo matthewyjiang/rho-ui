@@ -10,14 +10,17 @@ use axum::{
     response::Response,
 };
 use rho_ui_core::{
+    platform,
     release::{self, ProgramFile},
     server::wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
-    AppOffer, DaemonError, NewerRelease, OfferState,
+    AppOffer, DaemonError, NewerRelease, OfferState, ReleaseChannel,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
+
+use crate::updates::switch::followed_by;
 
 use super::{
     auth::Token,
@@ -345,7 +348,7 @@ fn watch_releases(program: &Program, updates: &Updates) -> JoinHandle<()> {
         let starts = || {
             updates.send(Event::Checking);
             // The desktop app on this machine may switch them.
-            crate::settings::Settings::load().releases
+            followed_by(&current, &crate::settings::Settings::load())
         };
         let checked = |_, found| updates.send(Event::Checked(found));
         release::watch(&current, starts, tokio::time::sleep, checked).await;
@@ -481,6 +484,16 @@ async fn install(program: &Program, version: &str) -> Result<Tried, Failure> {
     match program.try_out().await {
         Ok(tried) => {
             replaced.accept();
+            if release::ends_beta(&program.version.to_string(), version) {
+                let mut settings = crate::settings::Settings::load();
+                settings.releases = ReleaseChannel::Stable;
+                settings.save();
+                if let Some(why) = &settings.unsaved {
+                    platform::say(format_args!(
+                        "rho-ui: couldn't save the switch back to Stable, so it still gets betas: {why}"
+                    ));
+                }
+            }
             Ok(tried)
         }
         Err(why) => {

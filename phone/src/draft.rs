@@ -180,12 +180,6 @@ impl Draft {
                 self.live.retry();
                 return;
             }
-            if !self
-                .attachments
-                .supported(&self.live.client.get(), &target.machine)
-            {
-                return;
-            }
             self.abandoned.set(false);
             self.busy.set(true);
             self.error.set(String::new());

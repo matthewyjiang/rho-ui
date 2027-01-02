@@ -77,7 +77,7 @@ impl InstallNotice {
             let _ = this.update(cx, |this, cx| {
                 this.read = None;
                 // One that couldn't be read leaves the message alone.
-                if let Ok(Some(runtimes)) = listed {
+                if let Ok(runtimes) = listed {
                     if let Some(command) = this.info(&runtimes).and_then(RuntimeInfo::install) {
                         this.found = Found::Install(command.to_owned().into());
                         cx.notify();

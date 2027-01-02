@@ -1,6 +1,6 @@
 //! Going to a turn, from a click on the rail, its keys, or the commands
 //! for the turn before and after, which work with no rail too; and to what
-//! waits for the user on a surface or the original of a quote.
+//! waits for the user on a surface, or any message, as the original of a quote.
 //!
 //! The transcript glides to a prompt that is loaded. One that isn't is
 //! sought: the view stays still while pages of older history come in
@@ -10,12 +10,24 @@ use std::{rc::Rc, time::Duration};
 
 use web_time::Instant;
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Pixels, Rems, SharedString, Window};
-use rho_ui_core::{chat::SearchLocation, Entry, SessionTree};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    bubble::{Bubble, BubbleContent, BubbleVariant},
+    ActiveTheme as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, relative, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Rems, SharedString, Styled as _, Window,
+};
+use rho_ui_core::{Entry, Location, SessionTree};
 
 use super::super::Transcript;
-use crate::surface_view::{PartId, Surfaces};
+use crate::{
+    design::space,
+    surface_view::{PartId, Surfaces},
+    wide_tables,
+};
 
 /// How long the transcript glides to a turn.
 const GLIDE: Duration = Duration::from_millis(380);
@@ -35,8 +47,8 @@ pub(crate) enum Goal {
     Turn(SharedString),
     /// What waits for the user.
     Part(PartId),
-    /// The message a reply quotes.
-    Quote(SearchLocation),
+    /// A message, such as one a reply quotes.
+    Message(Location),
 }
 
 impl Jump {
@@ -44,8 +56,16 @@ impl Jump {
     pub(super) fn turn(&self) -> Option<&SharedString> {
         match &self.goal {
             Goal::Turn(id) => Some(id),
-            Goal::Part(_) | Goal::Quote(_) => None,
+            Goal::Part(_) | Goal::Message(_) => None,
         }
+    }
+
+    /// Whether the message it went to is marked.
+    pub(super) fn marks_message(&self) -> bool {
+        matches!(
+            (&self.goal, self.stage),
+            (Goal::Message(_), Stage::Landed(_))
+        )
     }
 }
 
@@ -66,8 +86,9 @@ pub(super) enum Stage {
     /// It glides there, or will from the next frame.
     Landing(Option<Glide>),
     /// It is there: the turn is the current one until the user scrolls, as
-    /// near the end the view can't scroll far enough for it. Holds how far
-    /// down the view its prompt was drawn, once it was.
+    /// near the end the view can't scroll far enough for it, and a message
+    /// is marked as long. Holds how far down the view it was drawn, once it
+    /// was.
     Landed(Option<Pixels>),
 }
 
@@ -94,9 +115,74 @@ impl Goal {
     fn first_stage(&self) -> Stage {
         match self {
             Self::Turn(_) => Stage::Landing(None),
-            Self::Part(_) | Self::Quote(_) => Stage::Finding,
+            Self::Part(_) | Self::Message(_) => Stage::Finding,
         }
     }
+}
+
+/// The message a jump went to, which is marked until the user scrolls: a
+/// bubble by its color, a reply, which has none, by one behind its text.
+#[derive(Clone, Copy)]
+pub(crate) struct Landed {
+    /// Whether code or a table of the reply runs past its prose.
+    is_wide: bool,
+}
+
+impl Landed {
+    /// `bubble`, which is a `variant`, marked if its message is.
+    pub(crate) fn bubble(
+        landed: Option<Self>,
+        bubble: Bubble,
+        variant: BubbleVariant,
+        cx: &App,
+    ) -> Bubble {
+        let bubble = bubble.with_variant(variant);
+        if landed.is_none() {
+            return bubble;
+        }
+        let own = match variant {
+            BubbleVariant::Outline => cx.theme().background,
+            _ => cx.theme().muted,
+        };
+        bubble.content(BubbleContent::new().bg(on(own, cx)))
+    }
+
+    /// The color behind part `part` of a reply, whose prose takes `prose` of its
+    /// column. It joins that of the part before, and goes on over the gap
+    /// `below` to the next, if one follows.
+    pub(crate) fn behind(
+        self,
+        prose: f32,
+        (part, below): (usize, Option<Rems>),
+        cx: &App,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let radius = theme.radius_lg;
+        // Less above and below: a line of text is taller than its letters.
+        let (beside, over) = (space::SIBLING, space::PART);
+        let first = part == 0;
+        let color = div()
+            .id("message-highlight")
+            .test_support()
+            .absolute()
+            .left(-beside)
+            .right(-beside)
+            .top(if first { -over } else { Rems(0.) })
+            .bottom(-below.unwrap_or(over))
+            .when(first, |it| it.rounded_t(radius))
+            .when(below.is_none(), |it| it.rounded_b(radius))
+            .bg(on(theme.background, cx));
+        div()
+            .absolute()
+            .inset_0()
+            .w(relative(if self.is_wide { 1. } else { prose }))
+            .child(color)
+    }
+}
+
+/// What a list's selected row looks like on `color`.
+fn on(color: Hsla, cx: &App) -> Hsla {
+    color.blend(cx.theme().list_active)
 }
 
 /// The entry that draws `surface`.
@@ -152,11 +238,23 @@ impl Transcript {
         }
     }
 
+    /// Whether a jump went to `entry`, and the user hasn't scrolled since.
+    pub(crate) fn landed_on(&self, entry: &Entry) -> Option<Landed> {
+        let jump = self.rail.jump.borrow();
+        let jump = jump.as_ref().filter(|jump| jump.marks_message())?;
+        let Goal::Message(at) = &jump.goal else {
+            return None;
+        };
+        entry.is_at(at).then(|| Landed {
+            is_wide: matches!(entry, Entry::Agent(reply) if wide_tables::runs_wide(reply.text())),
+        })
+    }
+
     /// The part a jump is on its way to.
     pub(crate) fn goes_to_part(&self) -> Option<PartId> {
         match &self.rail.jump.borrow().as_ref()?.goal {
             Goal::Part(part) => Some(part.clone()),
-            Goal::Turn(_) | Goal::Quote(_) => None,
+            Goal::Turn(_) | Goal::Message(_) => None,
         }
     }
 
@@ -214,7 +312,7 @@ impl Transcript {
             window.request_animation_frame();
             return None;
         }
-        let landing = if matches!(jump.goal, Goal::Quote(_)) {
+        let landing = if matches!(jump.goal, Goal::Message(_)) {
             // A newly loaded message may have no height until the list draws it.
             let view = self.scroll.view().size.height;
             let height = self.scroll.heights.borrow().of(item);
@@ -244,10 +342,11 @@ impl Transcript {
         if through < 1. {
             window.request_animation_frame();
             jump.stage = Stage::Landing(Some(glide));
-        } else if jump.turn().is_some() {
+        } else if let Goal::Part(part) = &jump.goal {
+            landed = Some(part.clone());
+            *slot = None;
+        } else {
             jump.stage = Stage::Landed(None);
-        } else if let Some(Goal::Part(part)) = slot.take().map(|jump| jump.goal) {
-            landed = Some(part);
         }
         self.scroll.put(item, landing + left, cx);
         landed
@@ -325,19 +424,10 @@ impl Transcript {
                 item: self.prompt_item(id, entries)?,
                 down: Some(Pixels::ZERO),
             }),
-            Goal::Quote(message) => {
-                let item = match message {
-                    SearchLocation::Message { id } => self.prompt_item(id.as_str(), entries)?,
-                    SearchLocation::ToolCall { id } => {
-                        let entry = entries.iter().rposition(
-                            |entry| matches!(entry, Entry::Tool(call) if call.id() == id.as_str()),
-                        )?;
-                        self.item_of_row(self.timeline.row_of(entry)?)
-                    }
-                    _ => return None,
-                };
+            Goal::Message(at) => {
+                let entry = entries.iter().rposition(|entry| entry.is_at(at))?;
                 Some(Spot {
-                    item,
+                    item: self.item_of_row(self.timeline.row_of(entry)?),
                     down: Some(Pixels::ZERO),
                 })
             }

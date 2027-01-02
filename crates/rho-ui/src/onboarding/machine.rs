@@ -23,7 +23,9 @@
 
 use std::collections::BTreeSet;
 
-use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime, RuntimeSignInState, BEDROCK};
+use rho_ui_core::{
+    ModelRef, PermissionMode, Runtime, RuntimeSignInState, SetupInput, SetupKind, SetupMethod,
+};
 
 use crate::agent_sign_in;
 use crate::rho_settings::Model;
@@ -231,55 +233,57 @@ impl Provider {
     /// The way to it that is signed in, if one is. A server's never
     /// counts: its models list only once its address is set.
     fn signed_in(&self, facts: &Facts) -> Option<&Method> {
-        self.methods().find(|method| {
-            !matches!(method.kind, MethodKind::Endpoint { .. })
-                && facts.signed_in.contains(&method.auth)
-        })
+        self.methods()
+            .find(|method| !method.is_server() && facts.signed_in.contains(&method.auth))
     }
 }
+
+/// One way to sign in to a [`Provider`]: a form rho describes. It stays the
+/// same one when what rho saved for it, and so its form, changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Method {
+    /// The auth profile it signs in to; empty until a new server has one.
+    pub(crate) auth: String,
+    /// The rho provider whose models the profile reaches, likewise.
+    pub(crate) provider: String,
+    pub(crate) form: Box<SetupMethod>,
+}
+
+impl PartialEq for Method {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.auth, &self.provider, &self.form.id)
+            == (&other.auth, &other.provider, &other.form.id)
+    }
+}
+
+impl Eq for Method {}
 
 impl Method {
+    pub(crate) fn new(form: SetupMethod) -> Self {
+        Self {
+            auth: form.auth.clone().unwrap_or_default(),
+            provider: form.provider.clone().unwrap_or_default(),
+            form: Box::new(form),
+        }
+    }
+
+    /// Whether it reaches a server the user runs, at an address.
+    pub(crate) fn is_server(&self) -> bool {
+        self.form
+            .fields
+            .iter()
+            .any(|field| matches!(field.input, SetupInput::Address { .. }))
+    }
+
+    /// Whether it can't do without saving a credential.
     fn needs_store(&self) -> bool {
-        !matches!(self.kind, MethodKind::Endpoint { key: false, .. })
+        self.form.kind == SetupKind::Login
+            || self
+                .form
+                .fields
+                .iter()
+                .any(|field| field.required && matches!(field.input, SetupInput::Key(_)))
     }
-
-    /// Whether signing in with it takes an API key.
-    pub(crate) fn takes_key(&self) -> bool {
-        matches!(
-            self.kind,
-            MethodKind::Key | MethodKind::Endpoint { key: true, .. }
-        )
-    }
-
-    /// Whether signing in with it asks for an AWS region first.
-    pub(crate) fn asks_region(&self) -> bool {
-        self.provider == BEDROCK
-    }
-}
-
-/// One way to sign in to a [`Provider`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Method {
-    /// The auth profile it signs in to.
-    pub(crate) auth: String,
-    /// The rho provider whose models the profile reaches.
-    pub(crate) provider: String,
-    /// A short label read beside the provider's name, such as `API key`.
-    pub(crate) label: String,
-    pub(crate) kind: MethodKind,
-}
-
-/// How a [`Method`] signs in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MethodKind {
-    /// With an API key the user pastes.
-    Key,
-    /// With the provider's login, in a browser.
-    Login,
-    /// At the address of a server the user runs, as a local Ollama
-    /// server, with its API key if `key`. `default` is the address rho
-    /// offers first.
-    Endpoint { key: bool, default: Option<String> },
 }
 
 /// Where an onboarding is.
@@ -339,60 +343,13 @@ impl Step {
         )
     }
 
-    /// The profile whose key the step's key box takes, if it shows one.
-    pub(crate) fn key_for(&self) -> Option<&str> {
+    /// The way to sign in whose form the step shows, or keeps while where
+    /// keys are saved is settled.
+    pub(crate) fn form(&self) -> Option<&Method> {
         match self {
-            Self::SignIn {
-                method,
-                state: SignIn::Key { .. } | SignIn::Saving,
-                ..
-            } => Some(&method.auth),
-            Self::SignIn {
-                method,
-                state: SignIn::Endpoint(_),
-                ..
-            } if method.takes_key() => Some(&method.auth),
+            Self::SignIn { method, .. } => Some(method),
             _ => None,
         }
-    }
-
-    /// The address the step's address box starts with, rho's own for the
-    /// server or none, if it shows the box.
-    pub(crate) fn address_for(&self) -> Option<&str> {
-        match self {
-            Self::SignIn {
-                method:
-                    Method {
-                        kind: MethodKind::Endpoint { default, .. },
-                        ..
-                    },
-                ..
-            } => Some(default.as_deref().unwrap_or_default()),
-            _ => None,
-        }
-    }
-
-    /// Whether the step shows the boxes of an AWS login.
-    pub(crate) fn asks_aws_login(&self) -> bool {
-        matches!(
-            self,
-            Self::SignIn {
-                method,
-                state: SignIn::Login(Login::Idle { .. }),
-                ..
-            } if method.asks_region()
-        )
-    }
-
-    /// Whether a login is under way at this step.
-    fn runs_login(&self) -> bool {
-        matches!(
-            self,
-            Self::SignIn {
-                state: SignIn::Login(Login::Starting | Login::Prompted(_)),
-                ..
-            }
-        )
     }
 }
 
@@ -420,98 +377,20 @@ impl Install {
     }
 }
 
-/// How far signing in has come, by the method's kind.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the sign-in step shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignIn {
     /// Waiting for a storage choice or a fresh status, never a login retry.
     Store(StoreFailure),
-    /// The key box, with why the provider refused the last key, if it did.
-    Key {
-        refused: Option<String>,
-    },
-    /// A key on its way to the daemon.
-    Saving,
-    Login(Login),
-    /// A server's address, and its key if the method takes one.
-    Endpoint(Connect),
+    /// The method's form, which saves what it holds, or runs its login, and
+    /// says how that goes ([`crate::provider_form::ProviderForm`]).
+    Form,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoreFailure {
     Unreachable,
     Refused,
-}
-
-impl SignIn {
-    /// Only an idle form submits. A status arriving just before the click
-    /// blocks submission too; a store choice has its own controls.
-    fn submit(self, method: &Method, facts: &Facts) -> (Self, Option<Effect>) {
-        if facts.store_failure.is_some() && method.needs_store() {
-            return (self, None);
-        }
-        let (state, effect) = match self {
-            Self::Key { .. } => (
-                Self::Saving,
-                Effect::SaveKey {
-                    auth: method.auth.clone(),
-                },
-            ),
-            Self::Login(Login::Idle { .. }) => (
-                Self::Login(Login::Starting),
-                Effect::StartLogin {
-                    auth: method.auth.clone(),
-                },
-            ),
-            Self::Endpoint(Connect::Idle { .. }) => (
-                Self::Endpoint(Connect::Connecting),
-                Effect::SetEndpoint(EndpointSetup {
-                    provider: method.provider.clone(),
-                    auth: method.auth.clone(),
-                    key: method.takes_key(),
-                }),
-            ),
-            _ => return (self, None),
-        };
-        (state, Some(effect))
-    }
-}
-
-/// A login's progress.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Login {
-    /// Not started, or ended without signing in, and why it failed, if it
-    /// did.
-    Idle { failed: Option<String> },
-    /// Started; its prompt hasn't arrived.
-    Starting,
-    /// What the user must do in the browser.
-    Prompted(LoginPrompt),
-}
-
-/// How far reaching a server has come.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Connect {
-    /// The address box, with why the last try failed, if it did.
-    Idle { failed: Option<ConnectFailed> },
-    /// The address, and the key, on their way, then its models.
-    Connecting,
-}
-
-/// Why reaching a server failed, and whether its address is to blame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectFailed {
-    /// rho refused the address, or nothing answered there.
-    Address(String),
-    /// Anything else, as a key refused or missing.
-    Other(String),
-}
-
-impl ConnectFailed {
-    pub(crate) fn why(&self) -> &str {
-        match self {
-            Self::Address(why) | Self::Other(why) => why,
-        }
-    }
 }
 
 /// How the user came to the sign-in step.
@@ -577,30 +456,17 @@ pub(crate) enum Event {
     ProviderRead(Option<Provider>),
     PickMethod(Method),
     PickModel(ModelRef),
-    StoreRefused {
-        auth: String,
-    },
+    /// The form's key couldn't be saved.
+    StoreRefused,
     StoreReady,
-    /// The key for `auth` saved, or didn't.
-    KeyAnswered {
+    /// The form set up `auth`, which reaches `provider`'s models.
+    Connected {
+        provider: String,
         auth: String,
-        answer: Result<(), String>,
-    },
-    /// The prompt of `auth`'s login arrived.
-    LoginPrompted {
-        auth: String,
-        prompt: LoginPrompt,
-    },
-    /// `auth`'s login ended: signed in, or why not, as when cancelled.
-    LoginEnded {
-        auth: String,
-        ended: Result<(), String>,
     },
     /// The agent was signed in at its step.
     AgentSignedIn,
     SaveAnswered(Result<(), String>),
-    /// The server's address saved and its models fetched, or why not.
-    EndpointAnswered(Result<(), ConnectFailed>),
     /// [`Facts`] changed, as when a sign-in elsewhere lands or the model
     /// list arrives.
     FactsChanged,
@@ -611,17 +477,6 @@ pub(crate) enum Event {
 pub(crate) enum Effect {
     /// Run rho's installer, unless one runs; its progress is [`Rho`].
     Install,
-    /// Save the key box's text for `auth`; answer with
-    /// [`Event::KeyAnswered`] for it.
-    SaveKey { auth: String },
-    /// Start `auth`'s login; answer with [`Event::LoginPrompted`] and
-    /// [`Event::LoginEnded`].
-    StartLogin { auth: String },
-    /// Stop the login under way, which may have ended already. Its end
-    /// may still arrive, once the step has left it.
-    CancelLogin,
-    /// Reach the server: answer with [`Event::EndpointAnswered`].
-    SetEndpoint(EndpointSetup),
     /// Ask the daemon for its models again; [`Facts`] follow.
     ReadModels,
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
@@ -637,16 +492,6 @@ pub(crate) enum Effect {
     /// Remember the agent for the machine's new sessions, and open one: the
     /// onboarding is over.
     UseAgent(Runtime),
-}
-
-/// The server an [`Effect::SetEndpoint`] reaches: the owner saves the
-/// address box's text as rho `provider`'s address, and the key box's for
-/// `auth` if `key`, then fetches its models with `auth`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EndpointSetup {
-    pub(crate) provider: String,
-    pub(crate) auth: String,
-    pub(crate) key: bool,
 }
 
 /// The steps one onboarding goes through, fixed when it starts, for its
@@ -797,48 +642,29 @@ fn signed_in(provider: Provider, method: Method, facts: &Facts) -> Step {
     model_step(Scope::SignedIn { provider, method }, facts)
 }
 
-/// The sign-in step for `method` of `provider`, before anything is sent:
-/// a server's asks its address.
+/// The sign-in step for `method` of `provider`, before anything is sent.
 fn sign_in(provider: Provider, method: Method, entry: Entry) -> Step {
-    let state = match method.kind {
-        MethodKind::Key => SignIn::Key { refused: None },
-        MethodKind::Login => SignIn::Login(Login::Idle { failed: None }),
-        MethodKind::Endpoint { .. } => SignIn::Endpoint(Connect::Idle { failed: None }),
-    };
     Step::SignIn {
         provider,
         method,
-        state,
+        state: SignIn::Form,
         entry,
     }
 }
 
 /// The one place a step changes: where `event` takes `step`, `None` once
 /// the machine is set up, and what the owner must do for it. A move that
-/// leaves a running login, other than by its end, stops it. One that comes
-/// to the models after their list failed has it read again, as the sign-in
-/// may have mended it.
+/// comes to the models after their list failed has it read again, as the
+/// sign-in may have mended it.
 pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
-    let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
     let was_model = matches!(step, Step::Model { .. });
     let (mut after, effect) = transition(step, event, facts);
     if let (Some(failure), Some(Step::SignIn { method, state, .. })) =
         (facts.store_failure, &mut after)
     {
-        if method.needs_store()
-            && matches!(
-                state,
-                SignIn::Key { .. }
-                    | SignIn::Login(Login::Idle { .. })
-                    | SignIn::Endpoint(Connect::Idle { .. })
-            )
-        {
+        if method.needs_store() && *state == SignIn::Form {
             *state = SignIn::Store(failure);
         }
-    }
-    if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
-        debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
-        return (after, Some(Effect::CancelLogin));
     }
     if facts.models == Models::Failed && !was_model && matches!(after, Some(Step::Model { .. })) {
         debug_assert_eq!(effect, None, "a move to the models asks nothing else");
@@ -847,8 +673,7 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Op
     (after, effect)
 }
 
-/// [`next`], before what it adds to a move: stopping a login, or reading
-/// the models again. An event that means nothing at `step` leaves it.
+/// [`next`], before what it adds to a move: reading the models again. An event that means nothing at `step` leaves it.
 #[expect(
     clippy::too_many_lines,
     reason = "one match over every step and event is the point"
@@ -1172,83 +997,33 @@ fn sign_in_next(
                 None => (with(provider, method, state), None),
             }
         }
-        (state, Event::Continue) => {
-            let (state, effect) = state.submit(&method, facts);
-            (with(provider, method, state), effect)
+        (
+            SignIn::Form,
+            Event::Connected {
+                provider: reached,
+                auth,
+            },
+        ) => {
+            let method = Method {
+                provider: reached,
+                auth,
+                ..method
+            };
+            (Some(signed_in(provider, method, facts)), None)
         }
-        (SignIn::Saving | SignIn::Endpoint(Connect::Connecting), Event::StoreRefused { auth })
-            if auth == method.auth =>
-        {
-            (
-                with(provider, method, SignIn::Store(StoreFailure::Refused)),
-                None,
-            )
-        }
+        (SignIn::Form, Event::StoreRefused) => (
+            with(provider, method, SignIn::Store(StoreFailure::Refused)),
+            None,
+        ),
         (SignIn::Store(StoreFailure::Refused), Event::Back) if facts.store_failure.is_none() => {
-            (Some(sign_in(provider, method, entry)), None)
+            (with(provider, method, SignIn::Form), None)
         }
-        (SignIn::Store(_), Event::StoreReady) => (Some(sign_in(provider, method, entry)), None),
-        (SignIn::Saving, Event::KeyAnswered { auth, answer }) if auth == method.auth => {
-            match answer {
-                Ok(()) => (Some(signed_in(provider, method, facts)), None),
-                Err(why) => (
-                    with(provider, method, SignIn::Key { refused: Some(why) }),
-                    None,
-                ),
-            }
-        }
-
-        (
-            SignIn::Key { .. }
-            | SignIn::Login(Login::Idle { .. })
-            | SignIn::Endpoint(Connect::Idle { .. }),
-            Event::PickMethod(picked),
-        ) => (Some(sign_in(provider, picked, entry)), None),
-        (
-            SignIn::Store(_)
-            | SignIn::Key { .. }
-            | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
-            | SignIn::Endpoint(Connect::Idle { .. }),
-            Event::Back,
-        ) => (
+        (SignIn::Store(_), Event::StoreReady) => (with(provider, method, SignIn::Form), None),
+        (SignIn::Form, Event::PickMethod(picked)) => (with(provider, picked, SignIn::Form), None),
+        (_, Event::Back) => (
             Some(Step::providers(Some(Picked::Provider(provider)))),
             None,
         ),
-
-        (SignIn::Endpoint(Connect::Connecting), Event::EndpointAnswered(answer)) => match answer {
-            Ok(()) => (Some(signed_in(provider, method, facts)), None),
-            Err(why) => (
-                with(
-                    provider,
-                    method,
-                    SignIn::Endpoint(Connect::Idle { failed: Some(why) }),
-                ),
-                None,
-            ),
-        },
-
-        (
-            SignIn::Login(Login::Starting | Login::Prompted(_)),
-            Event::LoginPrompted { auth, prompt },
-        ) if auth == method.auth => (
-            with(provider, method, SignIn::Login(Login::Prompted(prompt))),
-            None,
-        ),
-        (
-            SignIn::Login(Login::Starting | Login::Prompted(_)),
-            Event::LoginEnded { auth, ended },
-        ) if auth == method.auth => match ended {
-            Ok(()) => (Some(signed_in(provider, method, facts)), None),
-            Err(why) => (
-                with(
-                    provider,
-                    method,
-                    SignIn::Login(Login::Idle { failed: Some(why) }),
-                ),
-                None,
-            ),
-        },
-
         (state, _) => (with(provider, method, state), None),
     }
 }

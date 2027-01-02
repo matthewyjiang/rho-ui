@@ -391,7 +391,7 @@ impl Configured {
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
-                daemon.extensions(place),
+                daemon.extensions(),
                 daemon.agents(place),
                 daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,

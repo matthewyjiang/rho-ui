@@ -254,12 +254,14 @@ fn a_pick_beside_a_half_typed_key_starts_no_message() {
 fn half_type_and_close(ui: &mut Harness) {
     open_settings_page(ui, "Models");
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("other", cx));
+    ui.act(|window, cx| window.input("mistral", cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the key box", |window, _, _| {
-        is_visible(window, "providers-fake-other-key-save")
+        is_visible(window, "provider-form-key")
     });
     ui.act(|window, cx| window.input("sk-", cx));
+    ask_first::click_outside(ui);
+    ui.settle();
     ask_first::click_outside(ui);
     ui.settle();
     ui.act(|window, _| assert!(!is_visible(window, "settings-view"), "Settings closed"));

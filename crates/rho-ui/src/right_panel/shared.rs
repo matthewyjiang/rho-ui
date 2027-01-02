@@ -15,6 +15,7 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDate, Utc};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     input::{InputEvent, InputState},
     menu::PopupMenu,
@@ -25,18 +26,18 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, Pixels, SharedString, Subscription, Task, WeakEntity,
     Window,
 };
-use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Voice};
+use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Synced, UnreadMessages, Voice};
 use web_time::Instant;
 
 use self::lines::{Item, Kind, Line, RowId, Shown, Way};
-use super::{RightPanel, Surface, Tab, TabKey, TabLinks};
+use super::{PanelLayout, RightPanel, Surface, Tab, TabKey, TabLinks};
 use crate::{
     attachments::Preview,
     copy_image::CopyImage,
     held_menu::HeldMenu,
     lightbox::{self, Picture},
     machines::{Place, SessionKey},
-    motion,
+    menus, motion,
     pictures::{Load, Pictures, Slot},
     pull_requests::PullRequests,
     row_keys::{RowCursor, RowKey},
@@ -44,6 +45,10 @@ use crate::{
     session_view::SessionView,
     workspaces::Workspaces,
 };
+
+/// How many bytes of pictures' files it holds before it lets go of those out
+/// of view: one week of a bot's chat shared 73 MiB.
+const PICTURES_HELD: usize = 128 << 20;
 
 /// How the messages before those read are.
 enum Older {
@@ -58,9 +63,13 @@ pub(super) struct SharedSurface {
     links: TabLinks,
     list: SharedList,
     older: Older,
+    /// What reads the messages new to the list.
+    reading: Option<Task<()>>,
     /// The pictures in files, and those of messages.
     pictures: Entity<Pictures>,
     pasted: HashMap<SharedKey, Load>,
+    /// Those drawn last.
+    drawn: HashSet<SharedKey>,
     /// What came while the tab showed, and when: it fades in.
     came: HashMap<SharedKey, Instant>,
     newest: Option<DateTime<Utc>>,
@@ -84,6 +93,8 @@ pub(super) struct SharedSurface {
     is_stale: bool,
     scroll: ListState,
     cursor: RowCursor<RowId>,
+    /// What the chat is on its way to, as older messages have to come first.
+    going: Option<Item>,
     menu: Entity<HeldMenu>,
     /// Draws the tab again as the session changes.
     watch: Option<Subscription>,
@@ -144,9 +155,13 @@ impl SharedSurface {
     ) -> Self {
         let pictures = cx.new(|_| Pictures::shared(place, workspaces));
         let events = [
-            cx.subscribe(&pictures, |_, _, _: &crate::pictures::PictureRead, cx| {
-                cx.notify();
-            }),
+            cx.subscribe(
+                &pictures,
+                |this, _, _: &crate::pictures::PictureRead, cx| {
+                    this.let_pictures_go(cx);
+                    cx.notify();
+                },
+            ),
             cx.observe(prs, |this, _, cx| {
                 this.is_stale = true;
                 cx.notify();
@@ -157,8 +172,10 @@ impl SharedSurface {
             links,
             list: SharedList::new(Voice::Replies),
             older: Older::Waiting,
+            reading: None,
             pictures,
             pasted: HashMap::new(),
+            drawn: HashSet::new(),
             came: HashMap::new(),
             newest: None,
             is_at_start: true,
@@ -174,6 +191,7 @@ impl SharedSurface {
             scroll: ListState::new(0, ListAlignment::Top, Pixels::ZERO)
                 .with_uniform_item_height(cx.theme().font_size * 3.25),
             cursor: RowCursor::new(cx),
+            going: None,
             menu: cx.new(|_| HeldMenu::default()),
             watch: Self::watch(view, cx),
             _events: events,
@@ -182,7 +200,10 @@ impl SharedSurface {
 
     fn watch(view: &WeakEntity<SessionView>, cx: &mut Context<'_, Self>) -> Option<Subscription> {
         let view = view.upgrade()?;
-        Some(cx.observe(&view, |_, _, cx| cx.notify()))
+        Some(cx.observe(&view, |this, _, cx| {
+            this.arrive(cx);
+            cx.notify();
+        }))
     }
 
     /// Follows `view`, the session's view now: one made again for the
@@ -195,6 +216,7 @@ impl SharedSurface {
             self.list = SharedList::new(Voice::Replies);
             self.older = Older::Waiting;
             self.is_stale = true;
+            self.going = None;
             cx.notify();
         }
         self.pictures.update(cx, Pictures::retry);
@@ -221,7 +243,14 @@ impl SharedSurface {
             self.older = Older::Waiting;
         }
         let had = self.list.has_begun();
-        let changed = self.list.sync(view.session());
+        let changed = match self.list.sync(view.session()) {
+            Synced::Same => false,
+            Synced::Changed => true,
+            Synced::Unread(messages) => {
+                self.read(messages, cx);
+                false
+            }
+        };
         if changed || std::mem::take(&mut self.is_stale) {
             self.rebuild(cx);
             if had && changed {
@@ -229,6 +258,22 @@ impl SharedSurface {
             }
             self.newest = self.list.items().iter().find_map(|item| item.at);
         }
+    }
+
+    /// Reads `messages`, unless it is at some: then the next draw asks again.
+    fn read(&mut self, messages: UnreadMessages, cx: &Context<'_, Self>) {
+        if self.reading.is_some() {
+            return;
+        }
+        let read = cx.background_spawn(async move { messages.read() });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.list.take(read);
+                this.reading = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// Notes what came since the last look.
@@ -334,8 +379,11 @@ impl SharedSurface {
             return;
         };
         let voice = self.list.voice();
+        // Reading a page's text takes too long for the UI thread.
+        let page =
+            cx.background_spawn(async move { daemon.shared_page(&session, &through, voice).await });
         self.older = Older::Reading(cx.spawn(async move |this, cx| {
-            let page = daemon.shared_page(&session, &through, voice).await;
+            let page = page.await;
             let _ = this.update(cx, |this, cx| {
                 this.older = match page {
                     Ok(page) => {
@@ -384,6 +432,7 @@ impl SharedSurface {
                 };
                 let _ = this.update(cx, |this, cx| {
                     this.pasted.insert(key, load);
+                    this.let_pictures_go(cx);
                     cx.notify();
                 });
             })
@@ -392,6 +441,29 @@ impl SharedSurface {
         };
         self.pasted.insert(key.clone(), load.clone());
         load
+    }
+
+    /// Forgets the pictures out of view once all take too much.
+    fn let_pictures_go(&mut self, cx: &mut Context<'_, Self>) {
+        let pasted = self.pasted.values().map(Load::held).sum::<usize>();
+        if self.pictures.read(cx).held() + pasted <= PICTURES_HELD {
+            return;
+        }
+        let drawn = &self.drawn;
+        self.pasted.retain(|key, load| {
+            let kept = drawn.contains(key);
+            if !kept {
+                load.release(cx);
+            }
+            kept
+        });
+        let files = drawn.iter().filter_map(|key| match key {
+            SharedKey::Picture(path) | SharedKey::Video(path) => Some(path.as_str()),
+            _ => None,
+        });
+        let files = files.collect();
+        self.pictures
+            .update(cx, |pictures, cx| pictures.keep(&files, cx));
     }
 
     /// How the picture `item` is, or a video's first one, stands; `None` for
@@ -471,12 +543,74 @@ impl SharedSurface {
                 url
             }
             Shared::Picture { src: path } | Shared::Video { path } => path,
-            Shared::Pasted(_) => return menu,
+            Shared::Pasted(_) => "",
         };
+        if let Some(view) = self.links.view(cx) {
+            menu = view.update(cx, |view, cx| view.address_menu(address, menu, cx));
+        }
+        let (surface, item) = (cx.weak_entity(), item.clone());
+        let show = menus::action("Show in chat", Lucide::MessageSquare);
+        menu.separator().item(show.on_click(move |_, window, cx| {
+            let _ = surface.update(cx, |this, cx| {
+                if !this.goes_to(&item.key) {
+                    this.show_in_chat(&item, window, cx);
+                }
+            });
+        }))
+    }
+
+    /// Has the chat go to the message that shared `item` last, or calls that
+    /// off while it is on its way there.
+    fn show_in_chat(&mut self, item: &Item, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.goes_to(&item.key) {
+            self.call_off(cx);
+            return;
+        }
         let Some(view) = self.links.view(cx) else {
-            return menu;
+            return;
         };
-        view.update(cx, |view, cx| view.address_menu(address, menu, cx))
+        self.going = Some(item.clone());
+        let at = item.shared.message.clone();
+        view.update(cx, |view, cx| view.show_message(at, window, cx));
+        self.arrive(cx);
+        cx.notify();
+    }
+
+    fn goes_to(&self, key: &SharedKey) -> bool {
+        self.going.as_ref().is_some_and(|item| item.key == *key)
+    }
+
+    /// Has the chat stay where it is; whether it was on its way.
+    fn call_off(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.going.take().is_none() {
+            return false;
+        }
+        if let Some(view) = self.links.view(cx) {
+            view.update(cx, |view, cx| view.stay(cx));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Once the chat is where it was sent, a panel that lies over it shuts.
+    fn arrive(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let view = view.read(cx);
+        if view.is_on_its_way() {
+            return;
+        }
+        // The user may have called it off in the chat, or the messages
+        // didn't come.
+        let arrived = self
+            .going
+            .take()
+            .is_some_and(|item| view.session().entry_at(&item.shared.message).is_some());
+        // Another tab may have been picked since.
+        if arrived && PanelLayout::is_over(cx) && self.links.is_showing(Surface::Shared, cx) {
+            PanelLayout::toggle(cx);
+        }
     }
 
     fn toggle(&mut self, day: NaiveDate, cx: &mut Context<'_, Self>) {
@@ -572,6 +706,7 @@ impl SharedSurface {
                 self.reveal();
                 self.cursor.open_menu(window, cx);
             }
+            RowKey::Leave if self.call_off(cx) => {}
             RowKey::Leave if self.query.is_empty() => cx.propagate(),
             RowKey::Leave => self.search(window, cx).update(cx, |input, cx| {
                 input.clean(window, cx);

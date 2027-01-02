@@ -21,6 +21,13 @@ impl Updates {
         cx.notify();
     }
 
+    /// Goes on with what waits for a machine, and checks rho-ui if a Rho now
+    /// refuses it as too old.
+    pub(super) fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
+        (self.app_update).update(cx, |update, cx| update.check_if_refused(&self.machines, cx));
+        self.advance(cx);
+    }
+
     /// Whether a check of rho-ui or of a connected machine's Rho is under
     /// way.
     pub(crate) fn checking(&self, cx: &App) -> bool {

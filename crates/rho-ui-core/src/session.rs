@@ -44,9 +44,9 @@ use rho_protocol::display::{
 use rho_protocol::{
     AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
     DiscordMessage, EntryId, JobState, MessageOrigin, MissingHook, ReplayStart, Resolution, Seq,
-    SessionActivity, SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall,
-    SessionEvent, SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests,
-    StreamId, ToolCallUpdate, TurnErrorKind, TurnOutcome,
+    SessionActivity, SessionAttachResponse, SessionBackgroundEndedResponse, SessionCall,
+    SessionEvent, SessionEventParams, SessionOptions as WireOptions, SessionPullRequests, StreamId,
+    ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
 
 use crate::{
@@ -100,9 +100,11 @@ pub struct SessionUpdate {
 impl SessionUpdate {
     /// What a `rho/session/event` notification carries, with the session
     /// it is for.
-    pub(crate) fn from_wire(envelope: SessionEventEnvelope) -> (SessionId, Self) {
-        let SessionEventEnvelope {
-            params,
+    pub(crate) fn from_wire(envelope: SessionEventParams) -> (SessionId, Self) {
+        let SessionEventParams {
+            session,
+            seq,
+            event,
             at,
             notification,
             after_entry,
@@ -111,15 +113,15 @@ impl SessionUpdate {
             ..
         } = envelope;
         let update = Self {
-            seq: params.seq,
-            event: params.event,
+            seq,
+            event,
             at: at.and_then(unix_millis),
             notification,
             after_entry,
             about,
             origin: origin.map(Origin::from_wire),
         };
-        (params.session.into(), update)
+        (session.into(), update)
     }
 
     /// The session's pull requests, when this update says they changed:
@@ -297,7 +299,7 @@ impl Worktree {
 /// work. Hand it to [`Session::attached`].
 #[derive(Debug)]
 pub struct Attached {
-    pub(crate) answer: Box<SessionAttachAnswer>,
+    pub(crate) answer: Box<SessionAttachResponse>,
     /// The session's ended background work, read just before the attach,
     /// from a daemon that keeps it (`ended_background`); `None` from an
     /// earlier one.
@@ -316,15 +318,12 @@ impl Attached {
     /// The directory the session works in: in its worktree, for one that
     /// has one.
     pub fn workspace(&self) -> &Path {
-        &self.answer.response.workspace
+        &self.answer.workspace
     }
 
     /// How long the turn under way had run when the attachment began.
     pub fn turn_elapsed(&self) -> Option<Duration> {
-        self.answer
-            .response
-            .turn_elapsed_ms
-            .map(Duration::from_millis)
+        self.answer.turn_elapsed_ms.map(Duration::from_millis)
     }
 }
 
@@ -1795,12 +1794,11 @@ impl Session {
         if !attached.observed || !answer.missing.is_empty() {
             self.missing_hooks = answer.missing;
         }
-        let response = answer.response;
         // A new stream is a new daemon, or the session reloaded: a turn
         // that was under way lost the steers it had not read, and what it
         // had of those the daemon keeps is told anew.
         let was = self.stream.as_ref();
-        if was.is_some_and(|was| *was != response.stream) {
+        if was.is_some_and(|was| *was != answer.stream) {
             self.drop_steers();
             self.early_steers.clear();
             self.early_deliveries.clear();
@@ -1819,34 +1817,34 @@ impl Session {
                 }
             }
         };
-        self.stream = Some(response.stream);
-        self.workspace = Some(response.workspace);
-        if response.title.is_some() {
-            self.title = response.title;
+        self.stream = Some(answer.stream);
+        self.workspace = Some(answer.workspace);
+        if answer.title.is_some() {
+            self.title = answer.title;
         }
-        self.apply_options(response.options);
+        self.apply_options(answer.options);
         // The replay ends with the session's activity, from a daemon that
         // reports it.
         self.activity = SessionActivity::Unknown;
         // The attach's state is no turn starting or ending: the replay
         // after it marks its own, from the conversation's beginning or from
         // where the session left off.
-        self.running_turn = response.turn.as_ref().map(TurnId::from_wire);
-        self.settle(response.state);
-        for request in response.inputs {
+        self.running_turn = answer.turn.as_ref().map(TurnId::from_wire);
+        self.settle(answer.state);
+        for request in answer.inputs {
             self.open_input(InputRequest::from_wire(request));
         }
         if let Some(ended) = attached.ended {
             self.keep_ended(ended);
         }
-        self.set_background(response.background, None);
-        let replay = match response.replay_events {
+        self.set_background(answer.background, None);
+        let replay = match answer.replay_events {
             0 => Sync::Live,
             events => Sync::Replaying(events),
         };
         let caught_up = matches!(replay, Sync::Live);
         let held = std::mem::replace(&mut self.sync, replay);
-        // The events held so far all came after the response.
+        // The events held so far all came after the answer.
         if caught_up {
             self.settle_remembered();
         }
@@ -2145,14 +2143,7 @@ impl Session {
     /// `None` while the session hasn't shown it, as before its replay
     /// reaches it.
     pub fn entry_at(&self, at: &Location) -> Option<usize> {
-        self.entries.iter().position(|entry| match (entry, at) {
-            (Entry::User(message), Location::Message(id)) => message.id() == id,
-            (Entry::Agent(message) | Entry::Thought(message), Location::Message(id)) => {
-                message.id() == id
-            }
-            (Entry::Tool(call), Location::ToolCall(id)) => call.id() == id,
-            _ => false,
-        })
+        self.entries.iter().position(|entry| entry.is_at(at))
     }
 
     /// Whether rho is working.
@@ -2367,12 +2358,6 @@ impl Session {
         self.ended_turn.as_ref()
     }
 
-    /// Whether a turn runs now, or one ended after `ended`, an earlier
-    /// [`Self::ended_turn`].
-    pub fn has_turn_since(&self, ended: Option<&TurnId>) -> bool {
-        self.state.is_busy() || self.ended_turn.as_ref() != ended
-    }
-
     /// The messages the daemon keeps, for turns of their own or for the turn
     /// under way to read.
     pub fn queue(&self) -> &MessageQueue {
@@ -2404,16 +2389,14 @@ impl Session {
     }
 
     /// Holds `prompt`, a message sent while a turn was under way that the
-    /// turn refused, or that a steer can't carry (attachments, for a daemon
-    /// that steers with text alone), or that would overtake one already
-    /// held. It goes as a prompt once that turn ends; see [`Self::take_due`].
+    /// turn refused, or that would overtake one already held. It goes as a
+    /// prompt once that turn ends; see [`Self::take_due`].
     /// One sent before the daemon answered the prompt before it is held too,
     /// until its sender takes it to send on ([`Self::take_held`]).
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the
-    /// first. A daemon that [`crate::DaemonInfo::keeps_queue`] keeps what
-    /// waits for the turn itself, in [`Self::queue`].
+    /// first. What waits for the turn in the daemon is in [`Self::queue`].
     pub fn hold(&mut self, prompt: Prompt, sent_after: Option<TurnId>) {
         self.held = Some(match self.held.take() {
             Some(mut held) => {
@@ -2675,7 +2658,6 @@ impl Session {
             item.ended_at = work
                 .ended_at
                 .and_then(|at| DateTime::from_timestamp(i64::try_from(at).ok()?, 0));
-            item.process_title = work.process_title;
             let work = item;
             let work = if work.status() == BackgroundStatus::Running {
                 work.ended_unseen()

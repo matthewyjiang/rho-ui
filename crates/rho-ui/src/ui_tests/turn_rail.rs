@@ -145,7 +145,7 @@ fn pass(ui: &mut Harness, idle: Duration) -> usize {
 }
 
 /// Turns the wheel over the transcript, up if positive.
-fn wheel(ui: &mut Harness, up: f32) {
+pub(super) fn wheel(ui: &mut Harness, up: f32) {
     let position = ui.bounds_of("transcript").center();
     ui.act(|window, cx| {
         window.pointer_move(position, None, cx);

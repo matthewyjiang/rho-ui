@@ -573,7 +573,6 @@ fn status_tag(status: HookStatus, theme: &Theme) -> Option<Tag> {
         HookStatus::Stale => (Tag::warning(), "Dropped on reload"),
         HookStatus::NeedsReopen => (Tag::warning(), "Needs reopening"),
         HookStatus::Untrusted => (Tag::secondary(), "Untrusted"),
-        HookStatus::Disabled => (Tag::secondary(), "Disabled"),
         _ => (Tag::secondary(), "Unknown"),
     };
     Some(tag.pill(theme).flex_none().child(label))

@@ -35,8 +35,6 @@ use smol::block_on;
 
 #[path = "daemon/limits.rs"]
 mod limits;
-#[path = "daemon/provider_change.rs"]
-mod provider_change;
 mod support;
 #[path = "daemon/uploads.rs"]
 mod uploads;
@@ -1656,7 +1654,7 @@ fn stopping_keeps_the_quote_and_leaves_the_reaction_waiting() {
     });
 }
 
-/// A legacy steer carries only content, so it must not silently drop a quote.
+/// A steer carries only content, so it must not silently drop a quote.
 #[test]
 fn steering_refuses_a_quoted_reply() {
     use rho_ui_core::chat::{AboutAuthor, PromptAbout, SearchLocation};
@@ -1665,7 +1663,6 @@ fn steering_refuses_a_quoted_reply() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
-    fake.without_prompt_about();
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let post = SearchLocation::ToolCall {
@@ -1759,13 +1756,11 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
     });
 }
 
-/// A refused prompt is an error in the daemon's words, and one that finds a
-/// turn under way, as one the daemon started itself, is told apart as busy,
-/// so the UI can hold it for later.
+/// A refused prompt is an error in the daemon's words, and one the session
+/// is too busy for is told apart.
 #[test]
 fn refused_prompts_say_why_and_busy_ones_are_told_apart() {
     let fake = FakeDaemon::start(Script::default());
-    fake.keep_no_queue();
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let session = new_session(&daemon).await;
@@ -1779,7 +1774,7 @@ fn refused_prompts_say_why_and_busy_ones_are_told_apart() {
             ))
         );
         let busy = daemon
-            .prompt(session.id(), &"busy".into(), &PromptKey::generate())
+            .prompt(session.id(), &"deleting".into(), &PromptKey::generate())
             .await;
         assert!(matches!(busy, Err(DaemonError::Busy(_))), "{busy:?}");
     });
@@ -1885,8 +1880,7 @@ async fn end(events: &mut DaemonEvents) -> Option<DaemonEvent> {
 /// What a test has the fake daemon do.
 type Act = fn(&FakeDaemon);
 
-/// A daemon that says how it ends says so last, before it closes each
-/// connection; an earlier one closes without a word.
+/// A daemon says how it ends last, before it closes each connection.
 #[test]
 fn a_daemon_says_how_it_ends_before_it_closes() {
     let fake = FakeDaemon::start(Script::default());
@@ -1904,8 +1898,7 @@ fn a_daemon_says_how_it_ends_before_it_closes() {
     ];
     block_on(async {
         for (act, ending) in ends {
-            let (daemon, mut events) = connect(&fake).await;
-            assert!(daemon.info().says_how_it_ends());
+            let (_daemon, mut events) = connect(&fake).await;
             act(&fake);
             let said = end(&mut events).await;
             assert!(
@@ -1917,12 +1910,6 @@ fn a_daemon_says_how_it_ends_before_it_closes() {
                 "{ending:?}: the stream ends"
             );
         }
-        fake.say_nothing_of_how_it_ends();
-        let (daemon, mut events) = connect(&fake).await;
-        assert!(!daemon.info().says_how_it_ends());
-        fake.restart();
-        let said = end(&mut events).await;
-        assert!(said.is_none(), "an earlier daemon says nothing: {said:?}");
     });
 }
 
@@ -1970,7 +1957,6 @@ fn a_local_daemon_finds_an_agent_on_the_login_path() {
         let runtimes = daemon.list_runtimes().await.expect("a runtime list");
         let claude = runtimes
             .iter()
-            .flatten()
             .find(|info| info.runtime() == Runtime::ClaudeCode)
             .expect("Claude Code is listed");
         assert_eq!(claude.unavailable(), None);
@@ -2528,7 +2514,7 @@ fn a_refused_save_stores_nothing() {
         assert!(matches!(saved, Err(McpEditError::Daemon(_))), "{saved:?}");
     });
     assert_eq!(fake.mcp_server("linear"), None);
-    assert_eq!(fake.asked_secret("linear", "Authorization"), None);
+    assert_eq!(fake.stored_secret("linear", "Authorization"), None);
 }
 
 /// Moving a server with a new key deletes the old key, writes the entry,
@@ -2563,7 +2549,7 @@ fn a_move_never_leaves_a_key_beside_another_address() {
         let there = || {
             let (value, _) = fake.mcp_server("docs").expect("docs stays");
             let url = value["url"].as_str().expect("a URL").to_owned();
-            (url, fake.asked_secret("docs", "KEY"))
+            (url, fake.stored_secret("docs", "KEY"))
         };
         let as_owned = |(url, key): (&str, Option<&str>)| (url.to_owned(), key.map(str::to_owned));
         block_on(async {
@@ -2657,12 +2643,12 @@ fn a_save_again_deletes_what_the_last_one_could_not() {
             matches!(&saved, Ok(left) if left[0].name == "OLD"),
             "{saved:?}"
         );
-        assert_eq!(fake.asked_secret("docs", "OLD").as_deref(), Some("old"));
+        assert_eq!(fake.stored_secret("docs", "OLD").as_deref(), Some("old"));
         let mut draft = draft.landed();
         let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
         assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
-        assert_eq!(fake.asked_secret("docs", "OLD"), None);
-        assert_eq!(fake.asked_secret("docs", "A").as_deref(), Some("new"));
+        assert_eq!(fake.stored_secret("docs", "OLD"), None);
+        assert_eq!(fake.stored_secret("docs", "A").as_deref(), Some("new"));
 
         // Nor does it go to another command that names it again.
         let stored = daemon.set_mcp_secret("docs", "OLD", "old").await;
@@ -2674,7 +2660,7 @@ fn a_save_again_deletes_what_the_last_one_could_not() {
         });
         let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
         assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
-        assert_eq!(fake.asked_secret("docs", "OLD"), None);
+        assert_eq!(fake.stored_secret("docs", "OLD"), None);
     });
 }
 
@@ -2701,7 +2687,7 @@ fn an_add_keeps_the_key_of_a_server_someone_else_added() {
         stored.expect("it stores");
         let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
         assert!(matches!(saved, Err(McpEditError::Taken(_))), "{saved:?}");
-        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("theirs"));
+        assert_eq!(fake.stored_secret("docs", "KEY").as_deref(), Some("theirs"));
     });
 }
 
@@ -2735,13 +2721,19 @@ fn a_save_deletes_no_key_it_need_not() {
             matches!(&saved, Ok(left) if left[0].step == SecretStep::Store { cleared: false }),
             "{saved:?}"
         );
-        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("old key"));
+        assert_eq!(
+            fake.stored_secret("docs", "KEY").as_deref(),
+            Some("old key")
+        );
 
         "other-mcp".clone_into(&mut draft.command);
         fake.edit_mcp_server("docs", Some((entry("theirs"), &[])));
         let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
         assert!(matches!(saved, Err(McpEditError::Changed(_))), "{saved:?}");
-        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("old key"));
+        assert_eq!(
+            fake.stored_secret("docs", "KEY").as_deref(),
+            Some("old key")
+        );
     });
 }
 
@@ -2789,7 +2781,7 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
         mcp_config: McpConfigSeed::Listed,
         ..Script::default()
     });
-    let stored = fake.asked_secret(MCP_NOTES, MCP_NOTES_SECRET);
+    let stored = fake.stored_secret(MCP_NOTES, MCP_NOTES_SECRET);
     assert!(stored.is_some(), "notes has its key stored");
     let added = |source: DraftSource| {
         let mut draft = McpServerDraft::default();
@@ -2836,7 +2828,7 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
         ]
     );
     assert_eq!(
-        fake.asked_secret(MCP_NOTES, MCP_NOTES_SECRET),
+        fake.stored_secret(MCP_NOTES, MCP_NOTES_SECRET),
         stored,
         "nothing stored"
     );

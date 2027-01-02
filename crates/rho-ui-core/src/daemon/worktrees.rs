@@ -131,7 +131,8 @@ impl Daemon {
         // worktrees go unnamed.
         let (response, jobs) = futures::future::join(
             self.client.request::<methods::WorktreePrune>(&params),
-            self.client.request::<methods::JobList>(&JobListParams {}),
+            self.client
+                .request::<methods::JobList>(&JobListParams::default()),
         )
         .await;
         let response = response?;

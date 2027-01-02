@@ -1,12 +1,11 @@
-//! An in-memory inventory for the user and one project. Like Rho, a grant
+//! An in-memory inventory. Like Rho, a grant
 //! change invalidates both revisions; a setting change only its own.
 
 use std::collections::VecDeque;
-use std::path::Path;
 
 use rho_protocol::{
-    ErrorCode, ExtensionEntry, ExtensionOrigin, ExtensionSettingValue, ExtensionStatus,
-    ExtensionsApplyParams, ExtensionsListParams, ExtensionsListResponse, ExtensionsPrepareParams,
+    ErrorCode, ExtensionEntry, ExtensionSettingValue, ExtensionStatus, ExtensionsApplyParams,
+    ExtensionsListParams, ExtensionsListResponse, ExtensionsPrepareParams,
     ExtensionsPrepareResponse, ExtensionsSetEnabledParams, ExtensionsSetSettingParams, RpcError,
     EXTENSIONS_APPLY, EXTENSIONS_LIST, EXTENSIONS_PREPARE, EXTENSIONS_SET_ENABLED,
     EXTENSIONS_SET_SETTING,
@@ -29,7 +28,7 @@ struct ExpectedChange {
 }
 
 impl FakeDaemon {
-    /// Replaces the machine's extension inventory, including its project entries.
+    /// Replaces the machine's extension inventory.
     pub fn set_extensions(&self, entries: Vec<ExtensionEntry>) {
         let mut state = self.service.lock();
         state.extensions.entries = entries;
@@ -61,46 +60,29 @@ impl FakeDaemon {
     }
 }
 
-fn visible(entry: &ExtensionEntry, workspace: Option<&Path>) -> bool {
-    workspace.is_some() || entry.origin != ExtensionOrigin::Project
-}
-
 fn invalid(message: &str) -> RpcError {
     RpcError::new(ErrorCode::InvalidParams, message.to_owned())
 }
 
 impl State {
-    fn inventory(&self, workspace: Option<&Path>) -> ExtensionsListResponse {
-        let mut list = ExtensionsListResponse::new(
-            self.extensions
-                .entries
-                .iter()
-                .filter(|entry| visible(entry, workspace))
-                .cloned()
-                .collect(),
-        );
-        list.project = workspace.map(Path::to_path_buf);
-        list
+    fn inventory(&self) -> ExtensionsListResponse {
+        ExtensionsListResponse::new(self.extensions.entries.clone())
     }
 
-    fn extension_mut(
-        &mut self,
-        workspace: Option<&Path>,
-        id: &str,
-    ) -> Result<&mut ExtensionEntry, RpcError> {
+    fn extension_mut(&mut self, id: &str) -> Result<&mut ExtensionEntry, RpcError> {
         self.extensions
             .entries
             .iter_mut()
-            .find(|entry| entry.id == id && visible(entry, workspace))
+            .find(|entry| entry.id == id)
             .ok_or_else(|| invalid("unknown extension"))
     }
 
     pub(super) fn extensions_list(
         &self,
-        params: &ExtensionsListParams,
+        _params: &ExtensionsListParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
         self.configured.served(EXTENSIONS_LIST)?;
-        Ok(self.inventory(params.workspace.as_deref()))
+        Ok(self.inventory())
     }
 
     pub(super) fn extensions_prepare(
@@ -140,7 +122,7 @@ impl State {
             .filter(|(review, _)| review == params)
             .ok_or_else(|| invalid("review the extension change again"))?;
         self.extensions.entries = after;
-        Ok(self.inventory(params.request.workspace.as_deref()))
+        Ok(self.inventory())
     }
 
     pub(super) fn extensions_set_enabled(
@@ -148,8 +130,7 @@ impl State {
         params: &ExtensionsSetEnabledParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
         self.configured.served(EXTENSIONS_SET_ENABLED)?;
-        let workspace = params.workspace.as_deref();
-        let entry = self.extension_mut(workspace, &params.id)?;
+        let entry = self.extension_mut(&params.id)?;
         if params.enabled {
             if params.revision.is_none() || params.revision != entry.revision {
                 return Err(invalid(
@@ -172,7 +153,7 @@ impl State {
             settings.revision.push('+');
         }
         self.extensions.reviewed = None;
-        Ok(self.inventory(workspace))
+        Ok(self.inventory())
     }
 
     pub(super) fn extensions_set_setting(
@@ -180,8 +161,7 @@ impl State {
         params: ExtensionsSetSettingParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
         self.configured.served(EXTENSIONS_SET_SETTING)?;
-        let workspace = params.workspace.as_deref();
-        let entry = self.extension_mut(workspace, &params.id)?;
+        let entry = self.extension_mut(&params.id)?;
         let settings = entry
             .settings
             .as_mut()
@@ -213,6 +193,6 @@ impl State {
         field.error = None;
         settings.revision.push('+');
         self.extensions.reviewed = None;
-        Ok(self.inventory(workspace))
+        Ok(self.inventory())
     }
 }

@@ -6,6 +6,8 @@ The **Shared** tab of the right panel lists what was sent in a chat: links, pull
 
 A picture or a video opens over the window. A video plays there at once, and stops one that plays in a message.
 
+**Show in chat**, on an item or in its right-click menu, goes to the newest message that has it. Older messages may have to load first: a second click or <kbd>Esc</kbd> stops that.
+
 It goes back to the chat's first message, however long the chat is. It reads the older part as you scroll, or at once when what you search for isn't in the newer part. In the tab, <kbd>Ctrl</kbd>+<kbd>F</kbd> goes to the filter, which also finds words said around a link.
 
 ## What it lists

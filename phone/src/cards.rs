@@ -131,12 +131,12 @@ fn requests<F: Future<Output = Result<(), ClientError>> + 'static>(
                 spawn(async move {
                     if let Err(error) = answer(id, reply).await {
                         problem.set(Some(match error {
-                            ClientError::UnknownInput { .. } => "Request closed",
+                            ClientError::UnknownInput { .. } => "Request closed".to_owned(),
                             ClientError::NotConnected { .. } | ClientError::NotAttached { .. } => {
-                                "Disconnected"
+                                "Disconnected".to_owned()
                             }
-                            ClientError::InvalidAnswer { .. } => "Invalid answer",
-                            _ => "Answer refused",
+                            ClientError::InvalidAnswer { message } => message,
+                            _ => "Answer refused".to_owned(),
                         }));
                         sending.set(false);
                     }
@@ -430,7 +430,7 @@ struct Room {
     /// Down to the end of the first question, and of its first choice's name,
     /// if it asks any.
     asked: Memo<Points>,
-    problem: Signal<Option<&'static str>>,
+    problem: Signal<Option<String>>,
     field: Field,
     viewport: Signal<Points>,
     /// Above the choices.

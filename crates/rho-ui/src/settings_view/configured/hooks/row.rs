@@ -376,7 +376,6 @@ fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> St
         HookStatus::Active => (Mark::Warn, "Active"),
         HookStatus::Off => (Mark::Off, "Off"),
         HookStatus::Untrusted => (Mark::Off, "Untrusted"),
-        HookStatus::Disabled => (Mark::Off, "Disabled"),
         _ => (Mark::Off, "Unknown"),
     };
     Standing {

@@ -113,12 +113,11 @@ impl ProviderLimit {
         if self.failure() != Some(LimitsFailure::SignedOut) {
             return None;
         }
-        let runtime = match self.section.id.as_str() {
-            "antigravity" => Runtime::Antigravity,
-            "claude-code" => Runtime::ClaudeCode,
-            _ => return None,
-        };
-        self.daemon.info().signs_in(runtime).then_some(runtime)
+        match self.section.id.as_str() {
+            "antigravity" => Some(Runtime::Antigravity),
+            "claude-code" => Some(Runtime::ClaudeCode),
+            _ => None,
+        }
     }
 
     /// Why the last update failed, not a measure of quota left.
