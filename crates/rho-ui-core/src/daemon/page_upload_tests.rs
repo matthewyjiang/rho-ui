@@ -45,10 +45,7 @@ impl Slices for Picked {
     }
 
     fn descriptor(&self) -> UploadFile {
-        UploadFile {
-            bytes: u64::try_from(self.len).expect("a short file"),
-            extension: None,
-        }
+        UploadFile::new(u64::try_from(self.len).expect("a short file"))
     }
 
     fn slice(&self, offset: u64, len: u32) -> impl Future<Output = io::Result<Vec<u8>>> + Send {

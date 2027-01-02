@@ -265,14 +265,10 @@ impl UploadSource for Upload {
                 .as_deref()
                 .map_or(self.0.path.as_path(), Path::new),
         );
-        UploadFile {
-            bytes: self.0.stamp.bytes,
-            extension,
-        }
-    }
-
-    fn name(&self) -> Option<&str> {
-        crate::daemon::uploads::upload_name(self.0.name())
+        let name = crate::daemon::uploads::upload_name(self.0.name());
+        UploadFile::new(self.0.stamp.bytes)
+            .with_extension(extension)
+            .with_name(name.map(str::to_owned))
     }
 
     async fn open(self) -> io::Result<Reader> {

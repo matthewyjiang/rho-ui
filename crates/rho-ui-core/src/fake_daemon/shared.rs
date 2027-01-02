@@ -564,6 +564,7 @@ impl State {
                 seen,
                 value,
                 local,
+                ..
             } => {
                 let current = values(&self.config).remove(&item);
                 if let Some(why @ SharedStatus::Invalid { .. }) =

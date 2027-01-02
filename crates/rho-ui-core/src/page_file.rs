@@ -192,10 +192,7 @@ impl Slices for Upload {
 
     fn descriptor(&self) -> UploadFile {
         let extension = upload_extension(Path::new(self.0.name()));
-        UploadFile {
-            bytes: self.0.bytes(),
-            extension,
-        }
+        UploadFile::new(self.0.bytes()).with_extension(extension)
     }
 
     async fn slice(&self, offset: u64, len: u32) -> io::Result<Vec<u8>> {
