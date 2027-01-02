@@ -77,6 +77,7 @@ use crate::{
 
 mod add_setup;
 mod add_to_prompt;
+mod added_dirs;
 mod agent_results;
 mod agent_sign_in;
 mod agents;
@@ -6564,65 +6565,6 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     assert_eq!(count(&mut ui), 1, "the title counts it all the same");
     // The box's daemon lasts the test.
     drop(remote);
-}
-
-/// The title bar's ⋯ menu lists the directories a session reaches
-/// besides its workspace, and adds one: a path the daemon refuses says why and stays
-/// in the box to fix, and one it takes is listed, as the session has it.
-/// One of the user's projects is added with a click.
-#[test]
-fn a_session_adds_a_directory_from_its_title_bar() {
-    let dir = tempfile::tempdir().expect("a directory to add");
-    let project = tempfile::tempdir().expect("a project to add");
-    let daemon = FakeDaemon::start(Script::default());
-    keep(&daemon, &["s1", "old"]);
-    let mut ui = Harness::open(
-        "added-dirs",
-        daemon.target(),
-        Some(daemon),
-        Projects::of([project.path()]),
-    );
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-s1")
-    });
-    ui.click("session-local-s1");
-    ui.wait_for_daemon("s1 attached", |daemon| daemon.followers("s1") == 1);
-    open_from_menu(&mut ui, "Add directories");
-    let missing = dir.path().join("missing");
-    ui.act(|window, cx| {
-        window.input(&missing.to_string_lossy(), cx);
-        window.press("enter", cx);
-    });
-    ui.wait_until("the refusal", |window, _, _| {
-        is_visible(window, "added-dirs-error")
-    });
-    ui.shot("refused");
-
-    ui.act(|window, cx| {
-        window.press("secondary-a", cx);
-        window.input(&dir.path().to_string_lossy(), cx);
-        window.press("enter", cx);
-    });
-    ui.wait_for_session("the directory added", |session| {
-        session.added_dirs() == [dir.path()]
-    });
-    // The projects take no click until the daemon answers the add, as the
-    // Add button says: a list row tells a test nothing of it.
-    ui.wait_until("it is listed, the add answered", |window, _, _| {
-        is_visible(window, "added-dir-0")
-            && !is_visible(window, "added-dirs-error")
-            && is_usable(window, "added-dirs-add")
-    });
-    ui.shot("added");
-
-    ui.click("add-project-0");
-    let mut both = vec![dir.path().to_path_buf(), project.path().to_path_buf()];
-    // In the daemon's order.
-    both.sort();
-    ui.wait_for_session("the project added", |session| session.added_dirs() == both);
-    ui.wait_until("it is listed, and no longer offered", |window, _, _| {
-        is_visible(window, "added-dir-1") && !is_visible(window, "add-project-0")
-    });
 }
 
 /// The sidebar slides shut to a rail and opens again, with Ctrl+B or its

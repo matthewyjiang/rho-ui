@@ -1009,7 +1009,7 @@ impl SessionView {
             &self.daemon,
             &self.session,
             &self.workspace,
-            DirsAccess::Add(projects.clone()),
+            DirsAccess::Add(projects.clone(), self.machines.clone()),
             self.kind(cx),
             window,
             cx,

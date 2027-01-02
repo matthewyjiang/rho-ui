@@ -99,6 +99,7 @@ mod commands;
 mod config_files;
 mod configured;
 mod devices;
+mod directories;
 pub(crate) mod export;
 mod extensions;
 mod forges;
@@ -2667,30 +2668,6 @@ impl Daemon {
         };
         self.client
             .request::<methods::SessionRename>(&params)
-            .await?;
-        Ok(())
-    }
-
-    /// Lets session `id`'s tools reach the directory `path`, an absolute
-    /// path on the daemon's machine, from its next turn on. The daemon
-    /// saves it with the session, saving even a session no prompt has
-    /// yet, and sends every attached client the session's options with
-    /// it, which [`crate::Session::added_dirs`] then lists. While a turn
-    /// runs, the daemon adds it, and answers, once the turn ends.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `path` is not a directory there, the session reaches it
-    /// already, or the connection is gone.
-    pub async fn add_directory(&self, id: &SessionId, path: &Path) -> Result<(), DaemonError> {
-        let params = SessionConfigureParams {
-            session: id.to_wire(),
-            change: SessionChange::AddDirectory {
-                path: path.to_path_buf(),
-            },
-        };
-        self.client
-            .request::<methods::SessionConfigure>(&params)
             .await?;
         Ok(())
     }

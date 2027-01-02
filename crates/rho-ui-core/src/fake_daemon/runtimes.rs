@@ -640,7 +640,7 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
         | Change::StartedSessionReasoning { .. }
         | Change::AgentCatalog => Needs::Delegation,
         Change::Context { .. } => Needs::AddContext,
-        Change::AddDirectory { .. } => Needs::AddDirectory,
+        Change::AddDirectory { .. } | Change::RemoveDirectory { .. } => Needs::AddDirectory,
         Change::SelectNode { .. } => Needs::Fork,
         Change::RewindWorkspace { .. } => Needs::Rewind,
         _ => return None,

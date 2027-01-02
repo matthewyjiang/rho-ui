@@ -172,7 +172,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     ui.shot("projects");
     badges_fan_apart(&mut ui);
 
-    open_from_menu(&mut ui, "2 projects");
+    open_from_menu(&mut ui, "Projects…");
     ui.wait_until("the popover lists them", |window, _, _| {
         is_visible(window, "added-dir-1")
     });

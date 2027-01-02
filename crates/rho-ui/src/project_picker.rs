@@ -103,11 +103,6 @@ const SEARCH_REMS: f32 = 2.;
 /// The border under the search field.
 #[expect(clippy::disallowed_methods, reason = "a border is a pixel")]
 const SEARCH_BORDER: Pixels = px(1.);
-/// A [`project_row`]'s height: measured at 51.5 px with a 16 px rem
-/// (3.219 rem) and 64.5 px with a 20 px rem (3.225 rem), in the default
-/// font and Noto Sans. Both lists of the added directories' popover draw
-/// them.
-pub(crate) const ROW_REMS: f32 = 3.22;
 /// How long Kit's search field keeps its spinner after a search ends: its
 /// 100 ms against flicker (gpui-component 1.1.0 `list.rs`, `search`), and
 /// three 60 Hz frames more, as that timer starts a moment after this one.
@@ -1773,22 +1768,9 @@ fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
 /// beside the pointer.
 const UNREAD_TIP_REMS: f32 = 20.;
 
-/// Tile side shared by project badges and folder tiles in picker rows.
-const TILE_REMS: f32 = 1.75;
 /// Tile side in the project window's one-line rows: 20 px at a 16 px rem,
 /// the height of the `text_sm` line it sits on.
 const LINE_TILE_REMS: f32 = 1.25;
-/// A project's row: its badge, its name, and under it its path, with the
-/// home directory as `~`. Callers add what goes on the right. Both lists
-/// of the added directories' popover draw the same.
-pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
-    row(
-        Badge::new(workspace.mark(), rems(TILE_REMS)).into_any_element(),
-        workspace.name.clone(),
-        div().truncate().child(workspace.path.clone()),
-        cx,
-    )
-}
 
 /// One line of the project window: a tile, the name, and after it the
 /// path, muted. Callers add what goes on the right.
@@ -1808,24 +1790,6 @@ fn line(tile: gpui_kit::AnyElement, name: SharedString, path: SharedString, cx: 
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(path),
-        )
-}
-
-/// One two-line row: a tile, the name, and under it the path. Callers add
-/// what goes on the right.
-fn row(tile: gpui_kit::AnyElement, name: SharedString, path: impl IntoElement, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    h_flex()
-        .w_full()
-        .gap(space::SIBLING)
-        .py_0p5()
-        .child(tile)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(name).text_sm().truncate())
-                .child(div().text_xs().text_color(muted).child(path)),
         )
 }
 
