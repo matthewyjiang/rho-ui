@@ -27,6 +27,8 @@ impl Global for AppUpdates {}
 pub(super) enum Remedy {
     /// The Updates dialog, which offers it or says how it is going.
     Dialog,
+    /// A switch to the beta, which the same dialog asks about.
+    Switch,
     /// Its daemon, which can't tell whether a newer Rho is out, so the
     /// dialog has no row for it.
     Daemon,
@@ -47,7 +49,7 @@ pub(crate) fn control_name(action: &str, machine: &MachineId, cx: &App) -> Share
 }
 
 /// Goes with a message that asks to update Rho on a machine: Update…,
-/// which opens the Updates dialog on it, or why the check for a newer one
+/// which opens the Updates dialog on it, Switch…, or why the check for a newer one
 /// failed, or where Rho UI can't update it, the command that does; nothing
 /// once it is updated. It redraws the view it is in as the updates change.
 #[derive(IntoElement)]
@@ -90,6 +92,11 @@ impl RenderOnce for UpdateRho {
             Remedy::Dialog => {
                 let button = button("Update…", cx);
                 row(button.on_click(move |_, window, cx| dialog::open_on(&machine, window, cx)))
+                    .into_any_element()
+            }
+            Remedy::Switch => {
+                let button = button("Switch…", cx);
+                row(button.on_click(|_, window, cx| dialog::switch_to_beta(window, cx)))
                     .into_any_element()
             }
             Remedy::Daemon => {

@@ -22,7 +22,7 @@ irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex
 
 The script installs the [latest release](https://github.com/matthewyjiang/rho-ui/releases/latest) after checking its checksum. Then open **Rho** from your app menu, or run `rho-ui`.
 
-- **Rho:** Rho UI needs [Rho](https://github.com/matthewyjiang/rho) 3 or later to run your sessions, and offers to install it on a machine without it. A remote machine, reached over ssh, needs Rho 3.1 or later: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
+- **Rho:** Rho UI needs [Rho](https://github.com/matthewyjiang/rho) 4 to run your sessions (0.42 and older use Rho 3), and offers to install it on a machine without it. A remote machine is reached over ssh: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
 - **Linux:** glibc 2.28 or later. The desktop window also needs Wayland or X11 and a recent enough graphics driver; Ubuntu 20.04's own software driver is too old. [Requirements](https://matthewyjiang.github.io/rho-ui/guide/requirements) lists the systems tried.
 - **Updating:** Rho UI offers **Update** when a release is out. Running the script again updates it too.
 

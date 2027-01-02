@@ -312,6 +312,55 @@ fn a_newer_daemon_that_refused_rho_ui_switches_back() {
     shots(&mut ui, "back");
 }
 
+/// A machine left on Stable, whose older daemon refuses this beta of rho-ui,
+/// is offered the switch rather than a restart or an update, which wouldn't
+/// help, in Updates and About; it switches over the connection it refused,
+/// and connects.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_stable_daemon_too_old_for_a_beta_rho_ui_switches_to_it() {
+    // Once rho-ui needs a full release, Stable has it: an update helps.
+    if crate::machines::fit::needed().pre.is_empty() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon("3.46.0", UpdateMethod::Script, "4.0.0-beta.2");
+    let cost = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    local.speak_older_protocol(cost, &dir.path().join("never"));
+    let (mut ui, _app_ends) = open("switch-older", dir.path(), local, &[], None);
+    let here = MachineId::local();
+    ui.wait_until("no restart to help", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx)
+            == Some(MachineStatus::OlderRho { needs_beta: true })
+    });
+    open_updates(&mut ui);
+    ui.wait_until("the switch in its row", |window, _, _| {
+        is_visible(window, "update-switch-local")
+    });
+    shots(&mut ui, "row");
+    close_dialogs(&mut ui);
+    show_about(&mut ui);
+    ui.wait_until("the switch in About", |window, _, _| {
+        is_usable(window, "about-local-update")
+    });
+    shots(&mut ui, "about");
+    ui.click("about-local-update");
+    ui.wait_until("what the switch would do", |window, _, _| {
+        is_usable(window, "switch-confirm")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+    shots(&mut ui, "asked");
+    ui.click("switch-confirm");
+    connected(&mut ui, &here);
+    ui.wait_for_daemon("the switch", |daemon| {
+        daemon.switches() == [ReleaseChannel::Beta]
+    });
+}
+
 /// Back to Stable, a machine is done first, and its older daemon refuses
 /// the beta Rho UI that still runs: that holds no restart, which ends it.
 #[test]
@@ -341,7 +390,7 @@ fn a_machine_back_on_stable_first_holds_no_restart() {
     ui.wait_until("the refusal", move |_, cx, app| {
         matches!(
             app.machine_status(&here, cx),
-            Some(MachineStatus::OlderDaemon { .. })
+            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })
         )
     });
     app_ends.unbounded_send(Ok(())).expect("the install");

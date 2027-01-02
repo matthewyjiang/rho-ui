@@ -20,6 +20,7 @@
 //! that refused rho-ui for being older is asked again after a failed
 //! lookup: it names no version to keep the failure with.
 
+mod found;
 mod said;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -48,6 +49,7 @@ use crate::{
     workspaces::tilde,
 };
 
+use found::{is_fresh, State};
 pub(crate) use said::{last_lines, render_by_hand, render_said};
 
 /// How long a check that found rho stays fresh. Each check asks GitHub's
@@ -64,23 +66,6 @@ pub(crate) enum Change {
     Update {
         switch: Option<ReleaseChannel>,
     },
-}
-
-/// What is known of one machine's rho.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum State {
-    /// A check is under way, after `last`, none for the first: what that
-    /// found holds until this one ends.
-    Checking { last: Option<Box<State>> },
-    /// What the last check found, and when.
-    Checked { check: RhoCheck, at: Instant },
-    /// The check failed, as when ssh can't reach the machine, which its
-    /// connection says too; why, in the script's or ssh's words.
-    CheckFailed(SharedString),
-    /// `Change` is under way.
-    Changing(Change),
-    /// `change` failed; why, in rho's, the script's or ssh's words.
-    Failed { change: Change, why: SharedString },
 }
 
 /// What the views offer to do about a machine's rho.
@@ -234,7 +219,7 @@ impl Installs {
         };
         match self.machines.read(cx).status(machine) {
             Some(MachineStatus::Ready { updates_rho, .. }) => *updates_rho,
-            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => {
+            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. }) => {
                 !matches!(bridge, Unscripted::Linked(_))
             }
             _ => false,
@@ -387,42 +372,6 @@ impl Installs {
         }
     }
 
-    /// The rho installed on `machine` and what its update is, as the last
-    /// check that ended found.
-    fn found(&self, machine: &MachineId) -> Option<(&str, &Update)> {
-        match self.last(machine)? {
-            State::Checked {
-                check: RhoCheck::Installed { current, update },
-                ..
-            } => Some((current, update)),
-            _ => None,
-        }
-    }
-
-    /// The version of the rho installed on `machine`, once a check found it.
-    pub(crate) fn installed(&self, machine: &MachineId) -> Option<&str> {
-        self.found(machine).map(|(current, _)| current)
-    }
-
-    /// The newest rho out for `machine`, once a check there told:
-    /// the one installed if no newer one is out.
-    pub(crate) fn newest(&self, machine: &MachineId) -> Option<&str> {
-        let (current, update) = self.found(machine)?;
-        match update {
-            Update::UpToDate => Some(current),
-            Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
-            Update::Unknown(_) | Update::CantCheck => None,
-        }
-    }
-
-    /// The rho installed on `machine`, once a check found it, if its
-    /// daemon runs another version, `running`: what a restart of the daemon
-    /// would run instead. A restart into the same version changes nothing.
-    pub(crate) fn restart_runs(&self, machine: &MachineId, running: &str) -> Option<&str> {
-        self.installed(machine)
-            .filter(|installed| *installed != running)
-    }
-
     /// Checks `machine`'s rho unless a check or change is under way, or a
     /// check that found rho is fresh (see [`is_fresh`]). `running` is the
     /// version its daemon runs, once one answers.
@@ -432,7 +381,9 @@ impl Installs {
         running: Option<&str>,
         cx: &mut Context<'_, Self>,
     ) {
-        if !is_fresh(self.states.get(machine), running) {
+        if is_fresh(self.states.get(machine), running) {
+            self.rule_out_restart(machine, cx);
+        } else {
             self.run_check(machine, cx);
         }
     }
@@ -571,7 +522,8 @@ impl Installs {
                 match checked {
                     Ok(Some(check)) => {
                         let at = Instant::now();
-                        this.states.insert(id, State::Checked { check, at });
+                        this.states.insert(id.clone(), State::Checked { check, at });
+                        this.rule_out_restart(&id, cx);
                     }
                     // Its daemon can't tell.
                     Ok(None) => {
@@ -704,21 +656,6 @@ impl Installs {
                 cx.notify();
             }
         }
-    }
-}
-
-/// Whether `state` needs no new check: one or a change is under way, or a
-/// check found rho within [`CHECK_EVERY`] and the daemon, if `running`,
-/// runs the version it found. A daemon on another version means rho
-/// changed since, as when the user updated it in a terminal.
-fn is_fresh(state: Option<&State>, running: Option<&str>) -> bool {
-    match state {
-        Some(State::Checking { .. } | State::Changing(_)) => true,
-        Some(State::Checked {
-            check: RhoCheck::Installed { current, .. },
-            at,
-        }) => at.elapsed() < CHECK_EVERY && running.is_none_or(|running| running == current),
-        _ => false,
     }
 }
 

@@ -432,11 +432,12 @@ static TEST_SHELL: LazyLock<PathBuf> =
 #[cfg(windows)]
 static TEST_SHELL: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("cmd.exe"));
 
-/// Writes a `rho` at `path` that answers as rho 3.1.0, with 3.2.0 out:
-/// `update --check --json` says whether an update is available with the
-/// `sh` expression `available`, `update` creates `updated` beside it, and
+/// Writes a `rho` at `path` that answers as rho 3.1.0, with 3.2.0 out
+/// while the `sh` expression `available` holds, and then as the Rho this
+/// rho-ui needs, with nothing newer. `update` creates `updated` beside it, and
 /// `daemon restart` creates `restarted`.
 fn write_fake_rho(path: &Path, available: &str) {
+    let needed = crate::machines::fit::needed();
     let script = format!(
         r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -445,9 +446,9 @@ case $1 in
   daemon) [ "$2" = restart ] && touch "$dir/restarted" ;;
   update)
     if [ "$2" = --check ]; then
-      if {available}; then a=true; else a=false; fi
-      printf '{{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}}
-' "$a"
+      if {available}; then c=3.1.0 l=3.2.0 a=true; else c={needed} l=$c a=false; fi
+      printf '{{"current":"%s","latest":"%s","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}}
+' "$c" "$l" "$a"
     else
       touch "$dir/updated"
     fi ;;
@@ -5911,7 +5912,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     // Past the dialog's exit, so the next one is the only one.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the installed Rho found older too", |window, cx, app| {
-        app.machine_status(&local, cx) == Some(MachineStatus::OlderRho)
+        app.machine_status(&local, cx) == Some(MachineStatus::OlderRho { needs_beta: false })
             && is_visible(window, "update-connect-local")
             && !is_visible(window, "update-restart-older-local")
     });

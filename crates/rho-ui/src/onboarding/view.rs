@@ -35,10 +35,11 @@ use super::machine::{
 };
 use super::{Choice, Listing, Onboarding};
 mod recovery;
+mod unreachable;
 use crate::bedrock_form;
 use crate::design::space;
 use crate::logos;
-use crate::machines::{self, DaemonAction, MachineId};
+use crate::machines::{self, MachineId};
 use crate::segmented;
 use crate::session_settings::{failure_buttons, runtime_id, Attempt};
 use crate::sign_in::{browser_elsewhere, prompt_details};
@@ -247,34 +248,6 @@ impl Ui {
                     cx,
                 ),
             )
-            .into_any_element()
-    }
-
-    /// `primary`, unless the machine's daemon doesn't answer though rho is
-    /// there: then why, and what connects it again.
-    fn or_unreachable(&self, primary: Button, cx: &App) -> AnyElement {
-        let onboarding = self.onboarding.read(cx);
-        let Some((why, action)) = onboarding.unreachable(&self.machine, cx) else {
-            return primary.into_any_element();
-        };
-        let machines = onboarding.machines.clone();
-        let (connect, _) = machines.read(cx).connect_label(&self.machine);
-        v_flex()
-            .items_center()
-            .gap(rems(1.25))
-            .child(problem(why, cx))
-            .when_some(action, |this, action| {
-                let label = match action {
-                    DaemonAction::Restart(_) => "Restart Rho…",
-                    _ => connect,
-                };
-                this.child(
-                    Button::new("onboarding-retry")
-                        .primary()
-                        .label(label)
-                        .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx)),
-                )
-            })
             .into_any_element()
     }
 

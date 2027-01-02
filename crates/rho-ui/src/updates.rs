@@ -36,7 +36,7 @@ use crate::design::{space, IconLine, TOOL};
 use crate::{
     app_update::{AppUpdate, Restart, Server},
     design::{OnIconLine as _, Pill as _},
-    machines::{self, fit, Fit, MachineId, MachineStatus, Machines},
+    machines::{self, fit, Connection, Fit, MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
 
@@ -415,6 +415,7 @@ impl Updates {
         for machine in machines.iter() {
             let id = &machine.id;
             let ran = self.run.as_ref().and_then(|run| run.rho.get(id));
+            let together = app_installed && ran.is_some();
             let (mut from, mut to) = ran.cloned().unwrap_or_else(|| {
                 let installed = installs
                     .installed(id)
@@ -435,13 +436,12 @@ impl Updates {
                 (_, Some(MachineStatus::NotBack(why))) => RowState::NotBack { why: why.clone() },
                 // Updated or switched back with rho-ui, whose own restart
                 // connects them.
-                (_, Some(MachineStatus::NewerDaemon | MachineStatus::OlderDaemon { .. }))
-                    if app_installed && ran.is_some() =>
-                {
+                (_, status) if together && Connection::of(status) == Connection::Outdated => {
                     RowState::Done
                 }
-                (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) => {
-                    self.older(id, cx)
+                (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })) => {
+                    let fix = OlderFix::of(id, machines, installs, cx);
+                    RowState::Older { fix }
                 }
                 (_, Some(MachineStatus::NewerDaemon)) => RowState::Newer,
                 (
@@ -516,23 +516,6 @@ impl Updates {
         rows.iter().any(|row| row.state == RowState::CheckFailed)
     }
 
-    /// What `machine`'s row says while its daemon doesn't connect for being
-    /// older than rho-ui.
-    fn older(&self, machine: &MachineId, cx: &App) -> RowState {
-        let installs = self.installs.read(cx);
-        // An older daemon over a bridge updates rho itself.
-        let update_out = matches!(installs.offer(machine, cx), Some(Offer::Update { .. }))
-            || installs.offers_daemon_update(machine, cx);
-        let fix = if update_out {
-            OlderFix::Update
-        } else if self.machines.read(cx).restarts_older(machine) {
-            OlderFix::Restart
-        } else {
-            OlderFix::ByHand
-        };
-        RowState::Older { fix }
-    }
-
     /// Whether `machine`'s Rho is in a run under way, or one that ended just
     /// now: it may yet restart into its update, though the old one still runs.
     fn settling(&self, machine: &MachineId, cx: &App) -> bool {
@@ -586,6 +569,9 @@ impl Updates {
                 }
                 | RowState::Behind { installed: Some(_) },
             ) => Remedy::Dialog,
+            Some(RowState::Older {
+                fix: OlderFix::Switch,
+            }) => Remedy::Switch,
             Some(RowState::Done | RowState::Newer) => Remedy::Nothing,
             Some(
                 RowState::InTerminal { .. }

@@ -16,7 +16,7 @@ use rho_ui_core::ReleaseChannel;
 use super::{
     super::{
         switch::{Switch, SwitchState},
-        Chosen, Phase, Row, RowState, Updates,
+        AppUpdates, Chosen, Phase, Row, RowState, Updates,
     },
     checkbox_room, key, row_button, show, Content, Line, Said, UpdatesDialog, Words,
 };
@@ -43,6 +43,13 @@ pub(crate) fn open_switch(
 ) {
     let to = (!updates.read(cx).running(cx)).then_some(to);
     show(updates.clone(), machines.clone(), None, to, window, cx);
+}
+
+/// [`open_switch`] to the beta, for a machine that connects only with it.
+pub(crate) fn switch_to_beta(window: &mut Window, cx: &mut App) {
+    let updates = cx.global::<AppUpdates>().0.clone();
+    let machines = updates.read(cx).machines.clone();
+    open_switch(&updates, &machines, ReleaseChannel::Beta, window, cx);
 }
 
 impl UpdatesDialog {

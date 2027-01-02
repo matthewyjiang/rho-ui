@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI requires Rho 3+. [Update Rho](./update-rho).
+Rho UI [requires Rho 4](./requirements). [Update Rho](./update-rho).
 
 [Older versions (3.1–3.20)](./versions-older).
 

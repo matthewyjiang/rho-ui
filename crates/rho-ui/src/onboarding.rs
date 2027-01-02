@@ -364,7 +364,7 @@ impl Onboarding {
             | MachineStatus::NotBack(_)
             | MachineStatus::Stopped => Some(DaemonAction::Connect(machine.clone())),
             MachineStatus::OlderDaemon { .. } => Some(DaemonAction::Restart(machine.clone())),
-            MachineStatus::OlderRho | MachineStatus::NewerDaemon => None,
+            MachineStatus::OlderRho { .. } | MachineStatus::NewerDaemon => None,
         };
         Some((machines::unreachable_note(machines, machine)?, action))
     }

@@ -138,8 +138,13 @@ pub(super) fn about_page(
                     let field = controls(machines, id, "Older than Rho UI".into(), buttons);
                     row(field, Some(machines::OLDER_DAEMON.into()))
                 }
-                Some(MachineStatus::OlderRho) => {
-                    row(older_rho(id), Some(machines::OLDER_RHO.into()))
+                Some(MachineStatus::OlderRho { needs_beta }) => {
+                    let why = if *needs_beta {
+                        machines::STABLE_RHO
+                    } else {
+                        machines::OLDER_RHO
+                    };
+                    row(older_rho(id), Some(why.into()))
                 }
                 Some(MachineStatus::NewerDaemon) => {
                     let field = controls(machines, id, "Newer than Rho UI".into(), Vec::new());

@@ -2617,7 +2617,7 @@ impl SidebarView {
                 ..
             }
             | MachineStatus::OlderDaemon { .. }
-            | MachineStatus::OlderRho
+            | MachineStatus::OlderRho { .. }
             | MachineStatus::NewerDaemon
             | MachineStatus::NotBack(_) => return None,
             MachineStatus::Connecting => {
