@@ -13,13 +13,13 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     separator::Separator,
-    setting::{SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingGroup, SettingItem, SettingPage},
     v_flex, Icon, IconName, Sizable as _,
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
     div, prelude::FluentBuilder, AnyElement, App, Context, Div, FontWeight, IntoElement,
-    ParentElement as _, SharedString, Styled, Window,
+    ParentElement as _, Rems, SharedString, StyleRefinement, Styled, Window,
 };
 
 pub(super) struct Section {
@@ -37,6 +37,34 @@ pub(super) struct Section {
     action: Option<Action>,
     /// What else the search finds its title by.
     keywords: &'static [&'static str],
+    spacing: Spacing,
+}
+
+/// What is between the items of a section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spacing {
+    /// A line, with room around it.
+    Lines,
+    /// Nothing: they are [`row`]s.
+    Rows,
+}
+
+/// How tall a [`row`] is, at least: 40 px, which leaves 4 px above and below
+/// a 32 px control.
+pub(super) const ROW: Rems = Rems(2.5);
+/// The gap Kit leaves between the items of a group, `gap_4`.
+const ITEM_GAP: Rems = Rems(1.);
+
+/// A row of [`Section::rows`], found by `keywords`: it touches the next one,
+/// so what it draws brings its own height.
+pub(super) fn row<E: IntoElement>(
+    keywords: impl IntoIterator<Item = SharedString>,
+    draw: impl Fn(&RenderOptions, &mut Window, &mut App) -> E + 'static,
+) -> SettingItem {
+    SettingItem::render(move |options, window, cx| {
+        div().my(-(ITEM_GAP * 0.5)).child(draw(options, window, cx))
+    })
+    .keywords(keywords)
 }
 
 impl FluentBuilder for Section {}
@@ -53,7 +81,14 @@ impl Section {
             is_reading: false,
             action: None,
             keywords: &[],
+            spacing: Spacing::Lines,
         }
+    }
+
+    /// Lists `rows`, each made by [`row`], with nothing between them.
+    pub(super) fn rows(mut self, rows: impl IntoIterator<Item = SettingItem>) -> Self {
+        self.spacing = Spacing::Rows;
+        self.items(rows)
     }
 
     /// Stands in for contents of the page that are still being read. A
@@ -169,12 +204,13 @@ impl Section {
                 self.action,
                 self.keywords,
                 &self.items,
+                self.spacing,
             )
         });
         let mut rows = Vec::new();
         rows.extend(heading);
         for (index, item) in self.items.into_iter().enumerate() {
-            if index > 0 && query.is_empty() {
+            if index > 0 && query.is_empty() && self.spacing == Spacing::Lines {
                 rows.push(SettingItem::render(|_, _, _| Separator::horizontal()));
             }
             rows.push(item);
@@ -207,6 +243,7 @@ fn heading(
     action: Option<Action>,
     keywords: &[&'static str],
     items: &[SettingItem],
+    spacing: Spacing,
 ) -> SettingItem {
     let mut terms = vec![title.clone()];
     terms.extend(description.clone());
@@ -243,6 +280,8 @@ fn heading(
             .w_full()
             // Text needs the whole gap to the first row, a title less.
             .when(under.is_none(), Styled::mb_neg_1)
+            // The row above ends below its item.
+            .when(spacing == Spacing::Rows, Styled::mt_1)
             .text_sm()
             .child(line)
             .children(under.map(|text| super::Tone::Muted.text(text, cx)))
@@ -411,6 +450,33 @@ impl Destination {
         self
     }
 
+    /// The style of the header Kit draws, with `over` under its title.
+    fn header(
+        &self,
+        front: Front,
+        over: Option<narrow::Header>,
+        heading: &narrow::Heading,
+    ) -> StyleRefinement {
+        let is_detail = matches!(heading, narrow::Heading::Detail(_));
+        let mut header = match over {
+            Some(rows) => narrow::header_over_tools(front, rows),
+            None if is_detail || front == Front::Page => {
+                page_header().pl(gpui_kit::rems(narrow::BACK_ROOM_REMS))
+            }
+            None => page_header(),
+        };
+        let in_rows = |section: &Section| section.spacing == Spacing::Rows;
+        if over.is_none() && self.sections.iter().any(in_rows) {
+            header = header.pb(space::PART);
+        }
+        if is_detail {
+            // Kit names the page in the list by its title too, and can't cut
+            // it to fit: the line over it draws the detail's instead.
+            header = header.text_color(gpui_kit::transparent_black());
+        }
+        header
+    }
+
     /// The page as Kit draws it. `search` is what is typed in the search,
     /// for the selected page alone, which stays selected while it is read.
     pub(super) fn finish(
@@ -425,28 +491,24 @@ impl Destination {
         let detail = view.detail.as_ref().filter(|detail| detail.tab() == tab);
         let title = tab.page().title;
         let name = detail.map_or_else(|| SharedString::from(title), super::Detail::title);
-        let header = if detail.is_some() {
-            page_header().pl(gpui_kit::rems(narrow::BACK_ROOM_REMS))
-        } else {
-            page_header()
-        };
-        let inset = detail.map_or(narrow::Heading::Page, |_| narrow::Heading::Detail);
-        let mut page = front.page(SettingPage::new(name.clone()).header_style(&header));
+        let heading = narrow::Heading::of(detail);
+        let mut page = front.page(SettingPage::new(title));
         let panel = &view.panel;
         let handle = cx.weak_entity();
-        let scoped = front == Front::Page && tab.by_machine();
+        let scoped = front == Front::Page
+            && tab.by_machine()
+            && detail.is_none_or(super::Detail::by_machine);
         let picker = scoped.then(|| view.rho_picker(&view.rho_scope(cx), cx));
         let tabbed = tab.page().tabs.len() > 1;
         let below = self.tools.is_some() && front == Front::Page;
-        if scoped || tabbed {
-            page = page.header_style(&narrow::header_over_tools(
-                front,
-                if below {
-                    narrow::Header::TabsAndTools
-                } else {
-                    narrow::Header::Tabs
-                },
-            ));
+        let under = heading.subtitle().filter(|_| front == Front::Page).cloned();
+        let over = (scoped || tabbed || under.is_some()).then_some(if below {
+            narrow::Header::TabsAndTools
+        } else {
+            narrow::Header::Tabs
+        });
+        if front != Front::List {
+            page = page.header_style(&self.header(front, over, &heading));
         }
         self.terms.extend([title, tab.title()]);
         self.terms.extend(tab.aliases(query));
@@ -489,7 +551,7 @@ impl Destination {
                 .action
                 .as_ref()
                 .map(|action| at_end(action, window, cx));
-            let under = if tabbed || scoped {
+            let rows = if tabbed || scoped {
                 let tabs = super::SettingsView::tabs(tab, front, handle.clone());
                 let mut header_rows = v_flex().gap(space::SIBLING).child(
                     h_flex()
@@ -516,10 +578,13 @@ impl Destination {
                 }
                 Some(narrow::under_title(header_rows, front, window, cx))
             } else {
-                None
+                under.clone().map(|text| {
+                    let text = super::Tone::Muted.text(text, cx);
+                    narrow::under_title(text, front, window, cx)
+                })
             };
-            narrow::title_line(name.clone(), inset, beside, action, front, window, cx)
-                .children(under)
+            narrow::title_line(name.clone(), &heading, beside, action, front, window, cx)
+                .children(rows)
         });
         (page, found)
     }

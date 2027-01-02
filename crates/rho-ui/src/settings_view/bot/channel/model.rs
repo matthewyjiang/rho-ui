@@ -1,16 +1,16 @@
 //! The model of the session that answers in a channel, which the channel's
-//! row shows and changes as that session's composer does.
+//! page shows and changes as that session's composer does.
 //!
 //! Showing it never loads the session. Where a view follows the session, its
-//! own settings show here too; else they are read once, as the channel
-//! unfolds. A pick then opens the session, which Rho starts if the channel
+//! own settings show here too; else they are read once, as the page
+//! opens. A pick then opens the session, which Rho starts if the channel
 //! has none yet, and makes the change in the view that follows it from then
 //! on, off screen. So a turn under way, and a handoff, hold and ask as they do
 //! in the composer.
 
 use super::*;
 
-use gpui_kit::{relative, AppContext as _, Context, Render, Subscription};
+use gpui_kit::{AppContext as _, Context, Render, Subscription};
 use rho_ui_core::{Daemon, OptionChange, SessionId, SessionOptions};
 
 use crate::{
@@ -20,12 +20,6 @@ use crate::{
     session_settings::{Reach, Scope, SessionSettings, SettingsEvent},
     session_view::SessionView,
 };
-
-/// The most of its row that the model and a switch that waits take, which
-/// leaves the label whole.
-const MODEL_SHARE: f32 = 0.6;
-
-const LABEL: &str = "Model";
 
 /// The session that answers in the channel.
 enum Answering {
@@ -180,6 +174,9 @@ impl ChannelModel {
             return;
         }
         self.problem = None;
+        // A view that Rho refused would fail this pick with its own reason.
+        let is_refused = |view: &Entity<SessionView>| view.read(cx).unfollowed_why().is_some();
+        self.kept.take_if(|(kept, _)| is_refused(&kept.view));
         self.picked = Some((change, cx.entity()));
         cx.notify();
         let opened = self.sessions.open(&self.key, &self.channel, window, cx);
@@ -278,12 +275,11 @@ impl Render for ChannelModel {
             || settings.is_some_and(|settings| settings.read(cx).is_switching());
         let trigger = Button::new(id("model"))
             .outline()
-            .with_size(TOOL)
-            .min_w(LEVEL_WIDTH)
-            .max_w_full()
+            .with_size(FIELD)
+            .w_full()
             .justify_between()
             .loading(busy)
-            .accessibility_label(format!("{LABEL} in {}: {shown}", self.name))
+            .accessibility_label(format!("{MODEL} in {}: {shown}", self.name))
             .child(whole_on_hover(div().id(id("model-name")), shown))
             .dropdown_caret(true);
         let control = match settings.filter(|_| known && !busy) {
@@ -291,22 +287,10 @@ impl Render for ChannelModel {
                 .map(IntoElement::into_any_element),
             None => Some(trigger.disabled(true).into_any_element()),
         };
-        let control = h_flex()
-            .ml_auto()
-            .min_h(LIST_ROW)
-            .min_w(LEVEL_WIDTH)
-            .max_w(relative(MODEL_SHARE))
-            .children(control);
         let problem = self
             .problem
             .clone()
             .map(|why| problem_line(id("model-trouble"), why, cx));
-        // The label stays beside the button when a switch that waits wraps,
-        // and the button goes under it where both don't fit.
-        let label = h_flex().h(LIST_ROW).flex_shrink_0().child(LABEL);
-        let line = h_flex().items_start().flex_wrap().gap_x(space::GROUP);
-        v_flex()
-            .child(line.child(label).child(control))
-            .children(problem)
+        setting(MODEL, div().w_full().children(control), problem, window)
     }
 }

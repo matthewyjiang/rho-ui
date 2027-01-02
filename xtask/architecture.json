@@ -37,7 +37,7 @@
   "crates/rho-ui/src/session_view/history.rs": 1051,
   "crates/rho-ui/src/settings.rs": 1299,
   "crates/rho-ui/src/settings_sync.rs": 1063,
-  "crates/rho-ui/src/settings_view.rs": 1292,
+  "crates/rho-ui/src/settings_view.rs": 1273,
   "crates/rho-ui/src/settings_view/machines.rs": 1253,
   "crates/rho-ui/src/settings_view/machines/graph.rs": 1140,
   "crates/rho-ui/src/settings_view/rho.rs": 1328,

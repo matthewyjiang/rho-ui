@@ -283,7 +283,7 @@ export type Icon =
   | "pc-case" | "pencil" | "phone" | "pin" | "pin-off" | "pipette" | "play" | "plug" | "plus" | "printer" | "puzzle" | "redo" | "redo-2"
   | "refresh-cw" | "replace" | "reply" | "resize-corner" | "rewind" | "rotate-ccw" | "rotate-cw" | "rows-2" | "scan"
   | "scroll-text" | "search" | "search-x" | "send" | "server" | "settings" | "settings-2" | "share-2" | "shield"
-  | "shield-off" | "shopping-cart" | "skip-back" | "skip-forward" | "smartphone" | "sort-ascending"
+  | "shield-alert" | "shield-off" | "shopping-cart" | "skip-back" | "skip-forward" | "smartphone" | "sort-ascending"
   | "sort-descending" | "square" | "square-dashed" | "square-pen" | "square-terminal" | "star" | "star-fill"
   | "star-half" | "star-off" | "sun" | "tag" | "terminal" | "text-quote" | "thumbs-down" | "thumbs-up" | "ticket"
   | "timer"

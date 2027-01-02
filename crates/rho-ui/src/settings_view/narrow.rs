@@ -9,15 +9,16 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     setting::{SettingGroup, SettingItem, SettingPage},
-    Sizable as _, WindowExt as _,
+    ActiveTheme as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Stateful, StyleRefinement, Styled, Window,
+    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window,
 };
 
 use super::{dialog_size, page_header, space, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
-use crate::window_fit::Room;
+use crate::{title_bar::whole_on_hover, window_fit::Room};
 
 /// Room on the left of a page's title for the button back to the list.
 pub(super) const BACK_ROOM_REMS: f32 = 3.;
@@ -149,7 +150,6 @@ impl SettingsView {
         let close = title_button().right_2().child(
             Button::new("close")
                 .ghost()
-                .small()
                 .icon(Lucide::Close)
                 .accessibility_label("Close")
                 .on_click(|_, window, cx| window.close_dialog(cx)),
@@ -175,8 +175,9 @@ impl SettingsView {
                     .icon(Lucide::ArrowLeft)
                     .accessibility_label(back_label)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.detail.take().is_none() {
-                            this.narrow.listed = true;
+                        match this.detail.take() {
+                            Some(detail) => this.left(&detail, cx),
+                            None => this.narrow.listed = true,
                         }
                         this.focus_no_field(window, cx);
                         cx.notify();
@@ -205,18 +206,33 @@ pub(super) fn header_over_tools(front: Front, rows: Header) -> StyleRefinement {
     header
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum Heading {
+    /// Kit draws the title.
     Page,
-    Detail,
+    /// The line draws it, with what tells it from another of its name.
+    Detail(Option<SharedString>),
+}
+
+impl Heading {
+    /// The heading of `detail`, or of a page of the list.
+    pub(super) fn of(detail: Option<&super::Detail>) -> Self {
+        detail.map_or(Self::Page, |detail| Self::Detail(detail.subtitle()))
+    }
+
+    pub(super) const fn subtitle(&self) -> Option<&SharedString> {
+        match self {
+            Self::Page => None,
+            Self::Detail(subtitle) => subtitle.as_ref(),
+        }
+    }
 }
 
 /// The line of a page's title, `name`, with `beside` right after it and
 /// `action`, if it has one, at its end. Kit gives what is beside a title no
 /// more room than it needs, so this lies over the title.
 pub(super) fn title_line(
-    name: gpui_kit::SharedString,
-    heading: Heading,
+    name: SharedString,
+    heading: &Heading,
     beside: Div,
     action: Option<Div>,
     front: Front,
@@ -224,16 +240,35 @@ pub(super) fn title_line(
     cx: &App,
 ) -> Div {
     let before = match front {
-        Front::Both if matches!(heading, Heading::Detail) => PAGES_REMS + BACK_ROOM_REMS,
+        Front::Both if matches!(heading, Heading::Detail(_)) => PAGES_REMS + BACK_ROOM_REMS,
         Front::Both => PAGES_REMS + PAGE_REMS,
         Front::List | Front::Page => BACK_ROOM_REMS,
     };
     let across = dialog_size(window, cx).width / window.rem_size() - before - CLOSE_ROOM_REMS;
+    let title = div().id("settings-title");
+    let (title, subtitle) = match heading {
+        Heading::Page => (title.invisible().child(name), None),
+        Heading::Detail(subtitle) => {
+            // A narrow window has it under the title.
+            let subtitle = subtitle.clone().filter(|_| front == Front::Both);
+            let title = title.role(Role::Heading).aria_label(name.clone());
+            (whole_on_hover(title, name), subtitle)
+        }
+    };
     h_flex()
         .absolute()
         .left_0()
         .w(rems(across))
-        .child(div().invisible().child(name))
+        .text_color(cx.theme().foreground)
+        .child(title)
+        .children(subtitle.map(|text| {
+            super::Tone::Muted
+                .text(text, cx)
+                .min_w_0()
+                .truncate()
+                .pl(space::SIBLING)
+                .font_weight(FontWeight::NORMAL)
+        }))
         .child(beside.flex_1().min_w_0())
         // `beside` takes no room here where it lies under the title.
         .children(action.map(Styled::ml_auto))

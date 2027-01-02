@@ -99,7 +99,8 @@ const APPROVAL: &str = "bot-channel-work-approval-c-agents-local-fake-1";
 const POSTS: &str = "bot-channel-post-approval-c-agents-local-fake-1";
 const WEB: &str = "bot-channel-web-access-c-agents-local-fake-1";
 const SHELL: &str = "bot-channel-shell-access-c-agents-local-fake-1";
-pub(super) const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
+/// Of the first bot's #agents: opens its page.
+pub(super) const CHANNEL: &str = "bot-channel-row-c-agents-local-fake-1";
 
 pub(super) fn approval_bot() -> rho_ui_core::Bot {
     let mut bot = on_discord("Robin");
@@ -130,8 +131,8 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
     let first = local.add_bot(original.clone());
     let second = local.add_bot(original.clone());
     let mut ui = open_bots("work-approval", &local, &[], StateDb::in_memory());
-    ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
-    ui.click(FOLD);
+    ui.wait_until("first bot", |window, _, _| is_usable(window, CHANNEL));
+    ui.click(CHANNEL);
     for (switch, on) in [
         (APPROVAL, true),
         (POSTS, true),
@@ -141,7 +142,29 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
         ui.wait_until(switch, |window, _, _| {
             is_usable(window, switch) && window.find(switch).checked() == Some(on)
         });
-        ui.click(switch);
+        if [WEB, SHELL].contains(&switch) {
+            // Nothing changes until what it lets others do is agreed to.
+            ui.click(switch);
+            ui.click("confirm-cancel");
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.settle();
+            ui.act(|window, _| assert_eq!(window.find(switch).checked(), Some(false)));
+            ui.click(switch);
+            ui.settle();
+            for (size, page) in [((390., 844.), "390"), ((1200., 1000.), "wide")] {
+                scale_window(&mut ui, 100, size);
+                shots(
+                    &mut ui,
+                    &format!("{}-{page}", if switch == WEB { "web" } else { "shell" }),
+                );
+            }
+            ui.click("confirm-ok");
+            // The question fades out.
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.settle();
+        } else {
+            ui.click(switch);
+        }
         ui.wait_until("switched", |window, _, _| {
             is_usable(window, switch) && window.find(switch).checked() == Some(!on)
         });
@@ -160,8 +183,8 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
     assert_eq!(changed, original);
     drop(ui);
     let mut ui = open_bots("work-approval-reopened", &local, &[], StateDb::in_memory());
-    ui.wait_until("reconnected", |window, _, _| is_usable(window, FOLD));
-    ui.click(FOLD);
+    ui.wait_until("reconnected", |window, _, _| is_usable(window, CHANNEL));
+    ui.click(CHANNEL);
     ui.wait_until("still off", |window, _, _| {
         is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(false)
     });
@@ -185,8 +208,8 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
     let local = keeper();
     let id = local.add_bot(approval_bot());
     let mut ui = open_bots("work-approval-relink", &local, &[], StateDb::in_memory());
-    ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
-    ui.click(FOLD);
+    ui.wait_until("first bot", |window, _, _| is_usable(window, CHANNEL));
+    ui.click(CHANNEL);
     ui.wait_until("switch", |window, _, _| is_usable(window, APPROVAL));
     local.hold(Answers::BotCalls);
     ui.click(APPROVAL);
@@ -271,37 +294,71 @@ fn a_pending_level_never_moves_to_the_surviving_bot() {
     let first = local.add_bot(on_discord("Robin"));
     let second = local.add_bot(on_discord("Robin"));
     let mut ui = open_bots("bot-level-peers", &local, &[], StateDb::in_memory());
-    // Both bots' channels are in view, unfolded.
-    scale_window(&mut ui, 100, (1200., 1000.));
+    let theirs = "bot-channel-row-c-agents-local-fake-2";
     ui.wait_until("both channels", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents-local-fake-2")
+        is_usable(window, CHANNEL) && is_usable(window, theirs)
     });
-    ui.click("bot-channel-fold-c-agents-local-fake-2");
+    ui.click(theirs);
     ui.click("bot-channel-add-folder-c-agents-local-fake-2");
     bot::pick(&mut ui, "/w/shop");
-    ui.wait_until("only the second bot can read it", |window, _, _| {
+    ui.wait_until("the second bot can read it", |window, _, _| {
         is_visible(window, "bot-folder-/w/shop-local-fake-2")
-            && window.try_find("bot-folder-/w/shop-local-fake-1").is_none()
     });
-    ui.click("bot-channel-fold-c-agents-local-fake-1");
-    let one = "bot-level-c-agents-u-john-local-fake-1";
-    let two = "bot-level-c-agents-u-john-local-fake-2";
-    ui.wait_until("both levels", |window, _, _| {
-        is_usable(window, one) && is_usable(window, two)
-    });
-    let before = ui.label(one);
+    let level = "bot-level-c-agents-u-john-local-fake-2";
     local.hold(Answers::BotCalls);
-    ui.click(two);
+    ui.click(level);
     click_menu_item(&mut ui, "No access: Ignored");
-    ui.wait_until("just the second waiting", |window, _, _| {
-        !is_usable(window, two) && is_usable(window, one) && label_of(window, one) == before
-    });
+    ui.wait_until("it waiting", |window, _, _| !is_usable(window, level));
     local.edit_bot_by_id(&second, |bot| *bot = None);
     local.release(Answers::BotCalls);
     ui.wait_until("the refusal", |window, _, _| {
         window.try_find("notice-words").is_some()
     });
+    ui.wait_until("its page gone with it", |window, _, _| {
+        is_usable(window, CHANNEL) && window.try_find(theirs).is_none()
+    });
     assert_eq!(local.bot_by_id(&first), Some(on_discord("Robin")));
+}
+
+/// What is on a channel's page is found from any page, and leads to the
+/// page of the channel that has it, whose way back is to the channels.
+#[test]
+fn a_search_for_a_channels_setting_opens_its_page() {
+    let local = keeper();
+    let mut bot = approval_bot();
+    let channels = &mut bot.discord.as_mut().unwrap().channels;
+    // An older Rho has no shell access; one is enough to tell them apart.
+    channels[0].shell_access = None;
+    local.add_bot(bot);
+    let mut ui = open_bots("bot-channel-search", &local, &[], StateDb::in_memory());
+    let (agents, other) = (CHANNEL, "bot-channel-row-c-other-local-fake-1");
+    ui.wait_until("both", |window, _, _| {
+        is_usable(window, agents) && is_usable(window, other)
+    });
+    shots(&mut ui, "list-wide");
+    open_settings_page(&mut ui, "General");
+    for (words, found) in [("shell access", [false, true]), ("can read", [true, true])] {
+        search_settings(&mut ui, words);
+        open_settings_page(&mut ui, "Bots");
+        ui.wait_until(words, |window, _, _| {
+            [agents, other].map(|row| is_visible(window, row)) == found
+        });
+    }
+    search_settings(&mut ui, "shell access");
+    shots(&mut ui, "found");
+    ui.click(other);
+    ui.wait_until("its setting", |window, _, _| {
+        window
+            .try_find("bot-channel-shell-access-c-other-local-fake-1")
+            .is_some()
+            && window.try_find(other).is_none()
+    });
+    ui.click("settings-back");
+    ui.wait_until("every channel", |window, _, _| {
+        is_usable(window, agents) && is_usable(window, other)
+    });
+    scale_window(&mut ui, 100, (390., 844.));
+    shots(&mut ui, "list-390");
 }
 
 /// A Discord channel id alone cannot make an old conversation writable.
@@ -311,9 +368,7 @@ fn a_channel_needs_one_matching_session_owner() {
     let first = local.add_bot(on_discord("Robin"));
     let second = local.add_bot(on_discord("Finch"));
     let mut ui = open_bots("bot-seat-peers", &local, &[], StateDb::in_memory());
-    let open = "bot-channel-open-c-agents-local-fake-2";
-    ui.wait_until("both bots", |window, _, _| is_usable(window, open));
-    ui.click(open);
+    bot::open_session_of(&mut ui, "c-agents-local-fake-2");
     ui.settle();
     ui.wait_until("Finch answers", |window, _, _| {
         is_visible(window, "title-bot") && is_usable(window, "open-in-discord")

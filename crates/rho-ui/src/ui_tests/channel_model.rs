@@ -16,7 +16,7 @@ use super::{
 const SESSION: &str = "in-agents";
 
 /// Of the first bot's #agents.
-const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
+const CHANNEL: &str = "bot-channel-row-c-agents-local-fake-1";
 const MODEL: &str = "bot-channel-model-c-agents-local-fake-1";
 const TROUBLE: &str = "bot-channel-model-trouble-c-agents-local-fake-1";
 
@@ -54,9 +54,9 @@ fn pick(ui: &mut Harness, row: &'static str) {
     ui.click(row);
 }
 
-fn unfold(ui: &mut Harness) {
-    ui.wait_until("the channel", |window, _, _| is_usable(window, FOLD));
-    ui.click(FOLD);
+fn open_page(ui: &mut Harness) {
+    ui.wait_until("the channel", |window, _, _| is_usable(window, CHANNEL));
+    ui.click(CHANNEL);
 }
 
 /// Closes Settings, and draws the next frame: what a press left for it holds
@@ -81,7 +81,7 @@ fn shots_of(ui: &mut Harness, step: &str) {
     scale_window(ui, 100, (1200., 900.));
 }
 
-/// Unfolding a channel reads its session's model and leaves the session
+/// A channel's page reads its session's model and leaves the session
 /// unloaded. A pick opens it off screen, changes that session alone, sends
 /// nothing to it, and is what the next read finds. Settings closed, the
 /// session goes again.
@@ -91,7 +91,7 @@ fn a_channels_model_shows_unloaded_and_changes_off_screen() {
     let first = answers_in(&local, "Robin");
     let second = local.add_bot(on_discord("Finch"));
     let mut ui = open_bots("channel-model", &local, &[], StateDb::in_memory());
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Small");
     shots_of(&mut ui, "row");
     assert_eq!((local.attaches(SESSION), local.followers(SESSION)), (0, 0));
@@ -124,7 +124,7 @@ fn a_channels_model_shows_unloaded_and_changes_off_screen() {
     ui.wait_until("it let go", |_, _, _| local.followers(SESSION) == 0);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Large");
     assert_eq!(local.attaches(SESSION), 1);
 }
@@ -141,7 +141,7 @@ fn a_channel_never_used_starts_on_the_model_picked() {
     let first = local.add_bot(on_discord("Robin"));
     let second = local.add_bot(on_discord("Finch"));
     let mut ui = open_bots("channel-model-new", &local, &[], StateDb::in_memory());
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Default");
     shots_of(&mut ui, "row");
     ui.click(MODEL);
@@ -170,8 +170,7 @@ fn a_model_picked_while_the_bot_answers_waits_for_the_turn() {
     let local = keeper();
     let _bot = answers_in(&local, "Robin");
     let mut ui = open_bots("channel-model-turn", &local, &[], StateDb::in_memory());
-    ui.wait_until("the channel", |window, _, _| is_usable(window, FOLD));
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    super::bot::open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.wait_for_session("the channel's session", |session| {
         session.id().as_str() == SESSION && !session.is_replaying()
     });
@@ -182,7 +181,7 @@ fn a_model_picked_while_the_bot_answers_waits_for_the_turn() {
 
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Small");
     pick(&mut ui, "model-fake/large");
     ui.wait_until("the question", |window, _, _| {
@@ -231,7 +230,7 @@ fn a_switch_that_fails_after_settings_close_lets_the_session_go() {
     local.hand_off_model_changes(&id);
     local.script_handoff(&id, NextHandoff::Fails("out of quota".to_owned()));
     local.hold(Answers::Configures);
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Small");
     pick(&mut ui, "model-fake/large");
     confirm_switch(&mut ui);
@@ -251,7 +250,7 @@ fn a_channels_model_stays_where_its_session_wont_open() {
     let local = keeper();
     let _bot = answers_in(&local, "Robin");
     let mut ui = open_bots("channel-model-refused", &local, &[], StateDb::in_memory());
-    unfold(&mut ui);
+    open_page(&mut ui);
     wait_for_model(&mut ui, "Small");
     local.refuse_attaches(&SessionId::from(SESSION));
     pick(&mut ui, "model-fake/large");
@@ -273,14 +272,18 @@ fn a_channels_model_stays_where_its_session_wont_open() {
 fn the_model_menu_says_what_the_model_is_for() {
     const REACH: &str = "config-reach";
     const CHANNELS: &str = "config-channel-models";
+    const IN_CHANNEL: &str = "the second bot's channel";
     let local = keeper();
     let _alone = local.add_bot(super::bot::bot_in_rho());
     let _first = local.add_bot(on_discord("Robin"));
     let _second = local.add_bot(on_discord("Finch"));
     let mut ui = open_bots("channel-model-reach", &local, &[], StateDb::in_memory());
     let opened = |ui: &mut Harness, row: &'static str| {
-        ui.wait_until(row, |window, _, _| is_usable(window, row));
-        ui.click(row);
+        if row == IN_CHANNEL {
+            super::bot::open_session_of(ui, "c-agents-local-fake-2");
+        } else {
+            ui.click(row);
+        }
         // Settings fades out.
         ui.settle();
         ui.wait_until("its model", |window, _, _| {
@@ -296,10 +299,7 @@ fn the_model_menu_says_what_the_model_is_for() {
         shown
     };
     let shut = |ui: &mut Harness| ui.act(|window, cx| window.press("escape", cx));
-    assert_eq!(
-        opened(&mut ui, "bot-channel-open-c-agents-local-fake-2"),
-        [true, false]
-    );
+    assert_eq!(opened(&mut ui, IN_CHANNEL), [true, false]);
     shots_of(&mut ui, "channel");
     shut(&mut ui);
     ui.click("toggle-settled");
@@ -320,7 +320,7 @@ fn the_model_menu_says_what_the_model_is_for() {
         }
     }
     ui.click(CHANNELS);
-    ui.wait_until("that bot's first channel", |window, _, _| {
+    ui.wait_until("the page of that bot's only channel", |window, _, _| {
         is_usable(window, "bot-channel-model-c-agents-local-fake-3")
     });
     ui.act(|window, _| {

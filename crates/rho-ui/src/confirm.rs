@@ -166,6 +166,8 @@ pub(crate) enum Stakes {
     Loss,
     /// Something changes, and nothing is lost.
     Change,
+    /// Nothing is lost, but others can do more.
+    Risk,
 }
 
 /// A question asked before something happens. It opens on Cancel, so Enter
@@ -466,6 +468,7 @@ fn ask(
         let (color, ok) = match question.stakes {
             Stakes::Loss => (color.danger, ok.danger()),
             Stakes::Change => (color.primary, ok.primary()),
+            Stakes::Risk => (color.warning, ok.primary()),
         };
         let ok = answers(ok.label(question.confirm.clone()), answered, confirmed);
         let other = other.as_ref().map(|other| {

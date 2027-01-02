@@ -105,9 +105,9 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     let mut ui = open_bots("bot-folders", &local, &others, StateDb::in_memory());
     let theirs = on(&node0, "/w/shop");
     ui.wait_until("the channel", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents")
+        is_usable(window, "bot-channel-row-c-agents")
     });
-    ui.click("bot-channel-fold-c-agents");
+    ui.click("bot-channel-row-c-agents");
     for id in ["/w/shop", &theirs] {
         ui.wait_until("the button", |window, _, _| {
             is_usable(window, "bot-channel-add-folder-c-agents")
@@ -190,12 +190,12 @@ fn an_older_rho_is_offered_its_own_folders_alone() {
     let others = [("node0", Some(&node0))];
     let mut ui = open_bots("bot-folders-old", &local, &others, StateDb::in_memory());
     ui.wait_until("the channel", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents")
+        is_usable(window, "bot-channel-row-c-agents")
     });
     // By when it knows the links.
     ui.cx.advance_clock(crate::app::LINKS_POLL);
     ui.settle();
-    ui.click("bot-channel-fold-c-agents");
+    ui.click("bot-channel-row-c-agents");
     ui.settle();
     ui.click("bot-channel-add-folder-c-agents");
     let of = |path: &str| SharedString::from(format!("bot-pick-{path}"));
@@ -352,13 +352,14 @@ fn deleting_a_bot_names_what_goes() {
     ui.settle();
     assert!(local.bot().is_some());
 
+    ui.click("bot-channel-row-c-agents");
     ask(&mut ui, "bot-channel-menu-c-agents", "Remove…");
     says(&mut ui, "1 channel conversation");
     says(&mut ui, "Who has access");
     says(&mut ui, files);
     ui.click("confirm-ok");
-    ui.wait_until("the channel gone", |window, _, _| {
-        window.try_find("bot-channel-row-c-agents").is_none()
+    ui.wait_until("the channel gone, and its page", |window, _, _| {
+        window.try_find("bot-channel-row-c-agents").is_none() && is_usable(window, "bot-menu")
     });
     ui.settle();
     assert!(local.bot().is_some());

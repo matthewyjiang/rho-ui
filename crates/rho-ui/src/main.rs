@@ -1,10 +1,9 @@
 //! rho-ui: the desktop UI for the rho coding agent.
 //!
 //! `rho-ui [DIR] [--rho PROGRAM]` opens one window. DIR is where new
-//! sessions start, a project with none yet (see [`LaunchDir`]; without it,
-//! the current directory, or home when opened from the desktop: see
-//! [`default_workspace`]); PROGRAM is the `rho` that
-//! starts the daemon when none runs (default: `rho` on `PATH`).
+//! sessions start, a project with none yet (see [`LaunchDir`]; without it, see
+//! [`default_workspace`]); PROGRAM is the `rho` that starts the daemon when
+//! none runs (default: `rho` on `PATH`).
 //!
 //! Built for wasm, it is rho-ui's web build instead, which `rho-ui serve`
 //! serves to a browser; `web.rs` starts it.
@@ -345,6 +344,7 @@ gpui_kit::assets::icon_assets!(
         // A panel's own icon.
         Hammer,
         Shield,
+        ShieldAlert,
         Zap,
         CornerDownRight,
         CornerDownLeft,
