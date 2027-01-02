@@ -934,11 +934,14 @@ fn a_reaction_reverses_in_place() {
         s.entries().len() >= 2 && !s.state().is_busy()
     });
     ui.settle();
-    let toggle = |ui: &mut Harness| {
+    let toggle = |ui: &mut Harness, expected: Option<&str>| {
         hover(ui, "post-1".into());
         ui.click("React-1");
         ui.click("🎉");
-        ui.frame();
+        ui.wait_for_session("the confirmed reaction", |s| {
+            let marks = rho_ui_core::chat::Marks::new(s.entries(), s.queue(), []);
+            marks.get(1).map(|m| m.emoji.as_str()) == expected
+        });
     };
     let sample = |ui: &mut Harness, ms| {
         ui.cx.advance_clock(Duration::from_millis(ms));
@@ -949,17 +952,17 @@ fn a_reaction_reverses_in_place() {
         )
     };
     let before = ui.bounds_of("post-1-text").top();
-    toggle(&mut ui);
+    toggle(&mut ui, Some("🎉"));
     let growing = sample(&mut ui, 80);
     assert!(
         growing.1 > before && growing.1 < before + px(11.),
         "{growing:?}"
     );
-    toggle(&mut ui);
+    toggle(&mut ui, None);
     assert_eq!(sample(&mut ui, 0), growing);
     let shrinking = sample(&mut ui, 80);
     assert!(shrinking.0 < growing.0 && shrinking.1 < growing.1);
-    toggle(&mut ui);
+    toggle(&mut ui, Some("🎉"));
     assert_eq!(sample(&mut ui, 0), shrinking);
     ui.act(|w, cx| {
         w.resize(size(px(920.), px(740.)));
@@ -970,9 +973,9 @@ fn a_reaction_reverses_in_place() {
     let full = sample(&mut ui, 0);
     assert!(full.0 > growing.0);
     ui.cx.update(|cx| cx.set_reduce_motion(true));
-    toggle(&mut ui);
+    toggle(&mut ui, None);
     ui.act(|w, _| assert!(w.try_find("reaction-1").is_none()));
-    toggle(&mut ui);
+    toggle(&mut ui, Some("🎉"));
     assert_eq!(sample(&mut ui, 0), full);
 }
 
