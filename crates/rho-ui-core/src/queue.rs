@@ -1,6 +1,6 @@
 //! A session's queue: the messages sent while it was busy, which the
 //! daemon keeps and runs in order, each as a turn of its own or as part of
-//! the one under way, whether or not a client is connected ([`crate::DaemonInfo::keeps_queue`]). Every
+//! the one under way, whether or not a client is connected. Every
 //! client gets the whole list at each change.
 
 use rho_protocol::SessionQueue;

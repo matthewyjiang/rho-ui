@@ -84,7 +84,6 @@ fn returned(ui: &mut Harness, count: usize) -> Prompt {
 fn remote_files_survive_selection_and_machine_changes() {
     for switch in [false, true] {
         let remote = FakeDaemon::start(Script::default());
-        remote.enable_uploads();
         let mut ui = workstation(&remote);
         start_draft(&mut ui);
         let dir = tempfile::tempdir().unwrap();
@@ -125,33 +124,9 @@ fn remote_files_survive_selection_and_machine_changes() {
         assert_eq!(remote.prompts(session.id().as_str()), 1);
         assert!(matches!(&sent.attachments()[0],Attachment::File(f) if f.text().is_some()));
         assert!(
-            matches!(&sent.attachments()[1],Attachment::File(f) if f.text().is_none() && f.name()=="0.pdf")
+            matches!(&sent.attachments()[1],Attachment::File(f) if f.text().is_none() && f.name()=="report.pdf")
         );
     }
-}
-
-#[test]
-fn an_older_daemon_never_gets_just_the_inline_part() {
-    let remote = FakeDaemon::start(Script::default());
-    let mut ui = workstation(&remote);
-    start_draft(&mut ui);
-    choose_workstation(&mut ui);
-    let dir = tempfile::tempdir().unwrap();
-    let (notes, report) = notes_and_report(dir.path());
-    attach(&mut ui, &[notes, report]);
-    ui.send("Review the report and notes.");
-    ui.wait_until("update required", |w, _, _| {
-        is_visible(w, "composer-refusal") && composer_attachments(w).len() == 2
-    });
-    shots(&mut ui, "older");
-    ui.cx.update(|cx| {
-        let draft = ui.app.read(cx).draft().unwrap().read(cx);
-        assert_eq!(
-            draft.composer_prompt(cx).text(),
-            "Review the report and notes."
-        );
-        assert_eq!(remote.prompts(draft.session_key().unwrap().id.as_str()), 0);
-    });
 }
 
 /// The first Send moves the draft into its final view. No cancellation,
@@ -159,7 +134,6 @@ fn an_older_daemon_never_gets_just_the_inline_part() {
 #[test]
 fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     let remote = FakeDaemon::start(Script::default());
-    remote.enable_uploads();
     remote.hold(Answers::Uploads);
     let mut ui = workstation(&remote);
     start_draft(&mut ui);
@@ -202,7 +176,6 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
 #[test]
 fn losing_a_later_file_retains_the_first_in_the_same_session() {
     let remote = FakeDaemon::start(Script::default());
-    remote.enable_uploads();
     let mut ui = workstation(&remote);
     ui.click("session-workstation-s1");
     ui.wait_until("the session", |w, _, _| is_visible(w, "session-title"));
@@ -230,7 +203,6 @@ fn withdrawing_a_staged_upload_returns_the_original_path() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
-    remote.enable_uploads();
     let mut ui = workstation(&remote);
     ui.wait_until("the job", |w, _, _| {
         is_visible(w, "session-workstation-tui-1")
@@ -244,7 +216,7 @@ fn withdrawing_a_staged_upload_returns_the_original_path() {
     // Its upload shows as `unread-0` too, but only a steer can be removed.
     ui.wait_until("staged", |w, _, _| is_visible(w, "remove-unread-0"));
     assert!(
-        matches!(remote.steers(TUI_SESSION)[0].attachments(),[Attachment::File(file)] if file.name()=="0.pdf")
+        matches!(remote.steers(TUI_SESSION)[0].attachments(),[Attachment::File(file)] if file.name()=="report.pdf")
     );
     ui.click("edit-unread-0");
     assert!(
@@ -256,7 +228,6 @@ fn withdrawing_a_staged_upload_returns_the_original_path() {
 #[test]
 fn a_side_question_uploads_only_after_the_fork_is_attached() {
     let remote = FakeDaemon::start(Script::default());
-    remote.enable_uploads();
     let mut ui = workstation(&remote);
     ui.click("session-workstation-s1");
     ui.wait_for_session("ready", |s| s.state() == &RunState::Idle);
@@ -284,29 +255,24 @@ fn a_side_question_uploads_only_after_the_fork_is_attached() {
 #[test]
 fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
     for (held, stops) in [(false, true), (true, true), (true, false)] {
-        let remote = FakeDaemon::start(Script {
-            tui_job: TuiJob::Running,
-            ..Script::default()
-        });
-        remote.enable_uploads();
-        if held {
-            remote.steer_with_text_alone();
-        }
+        let remote = FakeDaemon::start(Script::default());
+        remote.add_models("fake", &[FIVE_LEVELS]);
         remote.hold(Answers::Uploads);
         let mut ui = workstation(&remote);
-        ui.wait_until("the job", |w, _, _| {
-            is_visible(w, "session-workstation-tui-1")
-        });
-        ui.click("session-workstation-tui-1");
+        queue::open_session(&mut ui, "session-workstation-s1");
+        ui.send("stream");
         ui.wait_for_session("running", |s| s.running_turn().is_some());
+        if held {
+            queue::switch_after_turn(&mut ui);
+        }
         let dir = tempfile::tempdir().unwrap();
         let (_, report) = notes_and_report(dir.path());
         attach(&mut ui, &[report]);
-        ui.send("wait");
         if held {
-            ui.wait_until("held", |w, _, _| is_visible(w, "unread-0"));
+            queue::queue(&mut ui, "wait", "unread-0");
             assert_eq!(remote.upload_sessions(), Vec::<String>::new());
         } else {
+            ui.send("wait");
             ui.wait_until("preparing", |w, _, _| {
                 is_visible(w, "edit-unread-0") && remote.waiting(Answers::Uploads) == 1
             });
@@ -315,21 +281,22 @@ fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
             ui.type_in("typed since");
             stop_by_key(&mut ui);
         } else {
-            remote.finish(TUI_SESSION);
+            let done = rho_ui_core::fake_daemon::StreamPart::Done("Sorted.");
+            remote.stream(&SessionId::from("s1"), done);
         }
         ui.wait_for_session("the turn over", |s| !s.state().is_busy());
         remote.release(Answers::Uploads);
         if stops {
             let back = returned(&mut ui, 1);
             assert_eq!(back.text(), "wait\n\ntyped since");
-            assert_eq!(remote.prompts(TUI_SESSION), 0);
+            assert_eq!(remote.prompts("s1"), 1);
         } else {
             ui.wait_until("the following turn", |w, _, _| {
                 is_visible(w, "approval-allow-once")
             });
-            assert_eq!(remote.prompts(TUI_SESSION), 1);
+            assert_eq!(remote.prompts("s1"), 2);
         }
-        assert_eq!(remote.steers(TUI_SESSION), []);
+        assert_eq!(remote.steers("s1"), []);
     }
 }
 
@@ -338,7 +305,6 @@ fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
 #[test]
 fn stop_takes_back_a_prompt_still_uploading() {
     let remote = FakeDaemon::start(Script::default());
-    remote.enable_uploads();
     remote.hold(Answers::Uploads);
     let mut ui = workstation(&remote);
     ui.click("session-workstation-s1");
@@ -362,7 +328,6 @@ fn stop_takes_back_a_prompt_still_uploading() {
 #[test]
 fn an_uploaded_prompt_stopped_before_its_turn_began_comes_back_without_an_error() {
     let remote = FakeDaemon::start(Script::default());
-    remote.enable_uploads();
     remote.hold(Answers::PromptStarts);
     let mut ui = workstation(&remote);
     ui.click("session-workstation-s1");
@@ -425,7 +390,6 @@ fn a_new_command_cant_retarget_a_file_after_the_turn_ends() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
-    remote.enable_uploads();
     let mut ui = workstation(&remote);
     ui.wait_until("the job", |w, _, _| {
         is_visible(w, "session-workstation-tui-1")
@@ -449,39 +413,4 @@ fn a_new_command_cant_retarget_a_file_after_the_turn_ends() {
     ui.wait_until("turn changed", |w, _, _| is_visible(w, "composer-refusal"));
     assert_eq!(returned(&mut ui, 1).text(), "/prompt:ship now");
     assert_eq!(remote.upload_sessions(), Vec::<String>::new());
-}
-
-/// Finishing a fork releases the parent's outgoing slot. A held prompt
-/// already due must not need another event to get it moving.
-#[test]
-fn an_outstanding_fork_does_not_strand_a_held_prompt() {
-    let remote = FakeDaemon::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    remote.enable_uploads();
-    remote.steer_with_text_alone();
-    remote.hold(Answers::Forks);
-    let mut ui = workstation(&remote);
-    ui.wait_until("the job", |w, _, _| {
-        is_visible(w, "session-workstation-tui-1")
-    });
-    ui.click("session-workstation-tui-1");
-    ui.wait_for_session("running", |s| s.running_turn().is_some());
-    let dir = tempfile::tempdir().unwrap();
-    let (notes, report) = notes_and_report(dir.path());
-    attach(&mut ui, &[notes]);
-    ui.send("review the notes");
-    ui.wait_until("held", |w, _, _| is_visible(w, "unread-0"));
-    attach(&mut ui, &[report]);
-    ui.send("/side review the report");
-    ui.wait_until("fork requested", |_, _, _| {
-        remote.waiting(Answers::Forks) == 1
-    });
-    remote.finish(TUI_SESSION);
-    ui.wait_for_session("turn ended", |s| !s.state().is_busy());
-    remote.release(Answers::Forks);
-    ui.wait_until("the parent sent the notes", |w, _, _| {
-        !is_visible(w, "unread-0") && remote.prompts(TUI_SESSION) == 1
-    });
 }

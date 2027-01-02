@@ -436,11 +436,6 @@ impl FakeMachine {
         self.daemon.history_pages(pages);
     }
 
-    /// Let the fake remember started prompts, not just queued messages.
-    pub fn retain_prompt_receipts(&self) {
-        self.daemon.enable_uploads();
-    }
-
     /// Pause at one stage of a start.
     pub fn hold(&self, stage: Answers) {
         self.daemon.hold(stage);
@@ -561,11 +556,6 @@ impl FakeMachine {
         self.daemon.fall_behind(&SessionId::from(session));
     }
 
-    /// Simulate a daemon that predates reactions and replies.
-    pub fn without_prompt_about(&self) {
-        self.daemon.without_prompt_about();
-    }
-
     /// Leave a permission prompt open while the chat receives messages.
     pub fn ask_approval(&self, session: &str) {
         self.daemon.pose(session, Pose::Approval("build"));
@@ -590,14 +580,8 @@ impl FakeMachine {
             .hand_off_model_changes(&SessionId::from(session));
     }
 
-    /// Upload with the original filename, as on a current Rho.
-    pub fn enable_named_uploads(&self) {
-        self.daemon.enable_named_uploads();
-    }
-
     /// Pause file uploads before dispatch.
     pub fn hold_uploads(&self) {
-        self.daemon.enable_uploads();
         self.daemon.hold(Answers::Uploads);
     }
 

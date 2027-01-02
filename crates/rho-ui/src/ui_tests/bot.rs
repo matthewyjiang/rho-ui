@@ -1374,35 +1374,22 @@ fn bot_actions_follow_the_chosen_post() {
 }
 
 /// Hover still reaches the menu, but cannot start a private reply or
-/// reaction in a channel or with a Rho that would drop its target.
+/// reaction in a channel.
 #[test]
-fn bot_actions_need_a_private_chat_and_a_supporting_rho() {
-    let daemon = FakeDaemon::start(Script {
-        bot: BotMethods::Served,
-        ..Script::default()
-    });
-    daemon.without_prompt_about();
-    let check = |mut ui: Harness| {
-        let id = ui.session().id().clone();
-        let post = Delivered::Post("", "Ready.", Ok(()));
-        ui.fake().deliver_messages(&id, &[post], "");
-        ui.wait_until("the post", |w, _, _| is_visible(w, "post-1"));
-        ui.settle();
-        hover(&mut ui, "post-1".into());
-        assert!(shows(&mut ui, "post-1-menu"));
-        assert!(!shows(&mut ui, "React-1"));
-        assert!(!shows(&mut ui, "Reply-1"));
-    };
-    let mut old = Harness::start_on("bot-old", daemon, &["s1"]);
-    open_settings(&mut old);
-    open_settings_page(&mut old, "Bots");
-    check(open_chat_from(old).0);
-
-    let mut channel = open_bot("bot-channel-actions", &["c-agents"]);
-    channel.click("bot-channel-open-c-agents");
-    channel.settle();
-    channel.wait_for_session("the channel", |s| !s.is_replaying());
-    check(channel);
+fn bot_actions_need_a_private_chat() {
+    let mut ui = open_bot("bot-channel-actions", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel", |s| !s.is_replaying());
+    let id = ui.session().id().clone();
+    let post = Delivered::Post("", "Ready.", Ok(()));
+    ui.fake().deliver_messages(&id, &[post], "");
+    ui.wait_until("the post", |w, _, _| is_visible(w, "post-1"));
+    ui.settle();
+    hover(&mut ui, "post-1".into());
+    assert!(shows(&mut ui, "post-1-menu"));
+    assert!(!shows(&mut ui, "React-1"));
+    assert!(!shows(&mut ui, "Reply-1"));
 }
 
 /// The text on the clipboard.

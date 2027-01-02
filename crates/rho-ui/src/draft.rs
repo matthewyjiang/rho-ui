@@ -1219,7 +1219,6 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.composer.update(cx, ComposerState::reconnected);
         if dir != self.cwd.path {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));
@@ -1643,14 +1642,6 @@ impl DraftView {
             cx.notify();
             return;
         }
-        if let SessionState::Open { daemon, .. } = &self.state {
-            if !self
-                .composer
-                .update(cx, |composer, cx| composer.accepts(&prompt, daemon, cx))
-            {
-                return;
-            }
-        }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let destination = self.destination(cx);
@@ -1975,8 +1966,7 @@ impl Render for DraftView {
                 let _ = view.update(cx, DraftView::send);
             },
             |_, _| {},
-        )
-        .on_machine(&self.cwd.machine);
+        );
         let needs_setup = matches!(self.state, SessionState::Failed) && self.lacks_model(cx);
         let error = self.error.as_ref().map(|trouble| {
             let bypass = match trouble.why.cause {

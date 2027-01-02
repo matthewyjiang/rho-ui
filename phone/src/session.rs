@@ -566,10 +566,6 @@ impl Open {
         let reply = self.reply.get();
         self.attachments.keep_pictures();
         if self.attachments.has_files() {
-            if !self.attachments.supported(&client, &m) {
-                self.busy.set(false);
-                return;
-            }
             // A receipt lookup belongs to the original send, not today's editor contents.
             if !self.attachments.uncertain() {
                 let send = Arc::new(Submission {

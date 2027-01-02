@@ -224,8 +224,6 @@ fn restart_after_a_file_message_went_out_asks_what_became_of_it() {
     for took in [true, false] {
         let machine = FakeMachine::start();
         machine.save_session("atlas", "Map");
-        machine.enable_named_uploads();
-        machine.retain_prompt_receipts();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("map.bin");
         // Not text, which would go inline.
@@ -303,7 +301,6 @@ fn a_file_receipt_settles_only_its_own_message() {
 
     let machine = FakeMachine::start();
     machine.save_session("atlas", "Map");
-    machine.retain_prompt_receipts();
     let dir = tempfile::tempdir().unwrap();
     let restart = || Store::open(dir.path().join("drafts"));
     let upload = |text: &str| crate::session::Submission::new(text.into(), vec![], None);
@@ -421,7 +418,6 @@ fn restart_after_an_idle_prompt_started_but_before_its_answer() {
     use rho_mobile_core::{ClientEvent, FakeMachine};
 
     let machine = FakeMachine::start();
-    machine.retain_prompt_receipts();
     machine.save_session("atlas", "Map");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("drafts");

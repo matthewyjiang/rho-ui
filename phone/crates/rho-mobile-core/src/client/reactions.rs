@@ -2,7 +2,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rho_ui_core::{
-    chat::{Actions, Chat, Marks, PromptAbout, Reaction, SearchLocation},
+    chat::{Actions, Marks, PromptAbout, Reaction, SearchLocation},
     DaemonError, Entry, Prompted, Session, SessionId,
 };
 use tokio::sync::oneshot;
@@ -81,11 +81,8 @@ impl Sending {
 impl LinkState {
     fn actions(&self, session: &str, entry: u32) -> Option<(usize, Actions<'_>)> {
         let (transcript, session) = self.read(session)?;
-        let chat = if self.daemon.as_ref()?.info().prompt_about() {
-            transcript.chat_kind()?
-        } else {
-            Chat::Unsupported
-        };
+        self.daemon.as_ref()?;
+        let chat = transcript.chat_kind()?;
         let ix = usize::try_from(transcript.entry_index(entry)?).ok()?;
         let entries = transcript.entries(session);
         Some((ix, Actions::new(entries.get(ix)?, chat)?))
