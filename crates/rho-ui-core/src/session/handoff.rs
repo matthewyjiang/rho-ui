@@ -3,15 +3,13 @@
 //! another model or runtime, so the next one starts from a summary it can
 //! read.
 //!
-//! The daemon sends a handoff as a compaction (`SessionEvent::Compaction`,
-//! trigger `handoff`) and, under the compaction's id, what it moves between
-//! (`SessionEvent::Handoff`): live right after the compaction starts, and
-//! again with the summary right before it completes; in a replay, once,
-//! with the summary, right before a saved one's end. [`super::Session`]
-//! keeps them as one [`Handoff`] entry, the latest `handoff` event's,
-//! running until its compaction ends.
+//! The daemon sends a handoff as a compaction (`SessionEvent::Compaction`)
+//! that says what it moves between: as it starts, and again with the summary
+//! as it completes, which is all a replay has of a saved one.
+//! [`super::Session`] keeps them as one [`Handoff`] entry, running until its
+//! compaction ends.
 
-use rho_protocol::{CompactionId, SessionEvent};
+use rho_protocol::CompactionId;
 
 use super::{ending::Start, Arrival, Compaction, Entry, Session};
 use crate::{ModelRef, PermissionMode, Runtime};
@@ -124,8 +122,8 @@ impl Session {
         (latest.state == HandoffState::Running).then(|| HandoffId(latest.compaction.clone()))
     }
 
-    /// Puts the handoff a `handoff` event names in the transcript, running
-    /// until its compaction ends, and returns its index. Sent again for a
+    /// Puts `handoff`, which compaction `compaction` is, in the transcript,
+    /// running until that ends, and returns its index. Sent again for a
     /// handoff already there, as with its summary, it replaces what that
     /// one moves. One that `arrival` says is live, that stays on its model
     /// and that comes in a turn its prompt opened is `/handoff`'s, as rho
@@ -133,21 +131,18 @@ impl Session {
     /// reply only says again what the handoff did, so is left out, as a
     /// `/compact` turn's is. One that rho makes of a quiet session is in no
     /// turn, though a turn that waits for it may say first that it runs.
-    pub(super) fn track_handoff(&mut self, event: SessionEvent, arrival: Arrival) -> Option<usize> {
-        // The caller matched the variant; this keeps its arm on one line.
-        let SessionEvent::Handoff {
-            compaction,
-            handoff,
-        } = event
-        else {
-            return None;
-        };
-        let moves = HandoffMove::from_wire(&handoff);
-        if let Some(ix) = self.handoff_of(&compaction) {
+    pub(super) fn track_handoff(
+        &mut self,
+        compaction: &CompactionId,
+        handoff: &rho_protocol::ContextHandoff,
+        arrival: Arrival,
+    ) -> usize {
+        let moves = HandoffMove::from_wire(handoff);
+        if let Some(ix) = self.handoff_of(compaction) {
             if let Entry::Handoff(shown) = &mut self.entries[ix] {
                 shown.moves = moves;
             }
-            return Some(ix);
+            return ix;
         }
         let in_turn = matches!(self.start, Start::Opened { .. });
         if arrival.live().is_some() && in_turn && moves.from == moves.to {
@@ -157,9 +152,9 @@ impl Session {
         self.entries.push(Entry::Handoff(Handoff {
             moves,
             state: HandoffState::Running,
-            compaction,
+            compaction: compaction.clone(),
         }));
-        Some(self.entries.len() - 1)
+        self.entries.len() - 1
     }
 
     /// The index of the handoff that compaction `compaction` is, if any.
@@ -179,7 +174,7 @@ impl Session {
     ) -> Option<usize> {
         use rho_protocol::CompactionStatus as Status;
         let state = match status {
-            Status::Completed { counts } => HandoffState::Done(Compaction::from_wire(counts)),
+            Status::Completed { counts, .. } => HandoffState::Done(Compaction::from_wire(counts)),
             Status::Failed { error } => HandoffState::Failed(error.clone()),
             // Every status but `started` ends it; one a newer daemon sends
             // leaves the session as it was, as a cancel does.

@@ -1435,7 +1435,7 @@ fn the_agents_newest_browser_call_marks_where_it_acted() {
 
     // Get started, where the fake's page draws it.
     let rect = BrowserRect::new(308, 236, 132, 38);
-    let element = BrowserElement::new("tab-1", "ref_12", rect, BrowserViewport::new(1280, 800));
+    let element = BrowserElement::new("ref_12", rect, BrowserViewport::new(1280, 800));
     let input = serde_json::json!({"target": {"type": "ref", "ref": "ref_12"}});
     let finished = Some(("tab-1", Some(element)));
     ui.fake()
@@ -1458,7 +1458,7 @@ fn the_agents_newest_browser_call_marks_where_it_acted() {
     ui.shot("outline");
 
     let rect = BrowserRect::new(1270, 0, 8, 8);
-    let element = BrowserElement::new("tab-1", "ref_12", rect, BrowserViewport::new(1280, 800));
+    let element = BrowserElement::new("ref_12", rect, BrowserViewport::new(1280, 800));
     let finished = Some(("tab-1", Some(element)));
     ui.fake()
         .call_browser(&key.id, "click-3", "left_click", &input, finished);

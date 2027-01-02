@@ -98,7 +98,7 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "5ce571c0e504eb9c71f20996c943d2372a876502", features = ["push-seal"] }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "b136fd708a4653b9ceabbd5a603692abe7527530", features = ["push-seal"] }
 rho-ui-core = { path = "../crates/rho-ui-core", default-features = false, features = ["project-icons"] }
 bot-mascot-core = { path = "../vendor/bot-mascot-core" }
 bot-mascot-render = { path = "../vendor/bot-mascot-render" }

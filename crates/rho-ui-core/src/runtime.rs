@@ -448,7 +448,7 @@ impl Engine {
         self.unavailable.get(&capability).map(String::as_str)
     }
 
-    /// From `SessionEvent::Engine`. A runtime a newer daemon added is kept
+    /// From a session's options. A runtime a newer daemon added is kept
     /// as unknown, and its capabilities still read.
     pub(crate) fn from_wire(
         engine: AgentRuntime,

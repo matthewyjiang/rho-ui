@@ -1814,7 +1814,7 @@ impl RhoApp {
             DaemonEvent::TriggersChanged(list) => self
                 .triggers
                 .update(cx, |triggers, cx| triggers.changed(machine, list, cx)),
-            DaemonEvent::BotChanged(bot) => self.bot_changed(machine, bot, cx),
+            DaemonEvent::BotChanged(bot) => self.bot_changed(machine, *bot, cx),
             DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
             // The pump takes them, with its connection's epoch.
             DaemonEvent::Stalled { .. } | DaemonEvent::Flowing => {}

@@ -50,9 +50,9 @@ use rho_protocol::{
     SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
     SessionObserveParams, SessionOwnedParams, SessionPromptParams, SessionPromptQuery,
-    SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -875,7 +875,7 @@ pub enum DaemonEvent {
     TriggersChanged(Vec<ListedTrigger>),
     /// The machine's bot, whole, after it changed. Sent once
     /// [`Daemon::bot`] has read it.
-    BotChanged(BotState),
+    BotChanged(Box<BotState>),
     /// The daemon closes the connection next, and what it does then: the
     /// last event, after every [`Self::Detached`].
     Stopping(DaemonEnding),
@@ -1900,7 +1900,6 @@ impl Daemon {
                 branch: worktree.branch,
                 path: worktree.path,
             }),
-            agent: params.agent,
         })
     }
 
@@ -1927,7 +1926,6 @@ impl Daemon {
             id: response.session.into(),
             options: response.options,
             worktree: None,
-            agent: None,
         })
     }
 
@@ -2412,8 +2410,8 @@ impl Daemon {
 
     /// Applies `change` to what the sessions session `id` starts through
     /// session control open with, returning the session's own settings,
-    /// which stay as they are. The session hears of the new choice as an
-    /// event, which [`crate::Session::started_session_defaults`] follows.
+    /// which stay as they are. The session hears of the new choice with
+    /// its options, which [`crate::Session::started_session_defaults`] follows.
     ///
     /// # Errors
     ///
@@ -2429,17 +2427,14 @@ impl Daemon {
     }
 
     /// Removes the override of the choice for children of `id`. The
-    /// session reports the inherited choice and its source as events.
+    /// session reports the inherited choice and its source among its options.
     ///
     /// # Errors
     ///
     /// Fails without a local starter, if the daemon can't resolve its
     /// choice, doesn't support inheritance, or the connection is gone.
     pub async fn inherit_started_sessions(&self, id: &SessionId) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::SessionStartedInherit>(&SessionStartedInheritParams {
-                session: id.to_wire(),
-            })
+        self.configure(id, SessionChange::StartedSessionsInherit)
             .await?;
         Ok(())
     }
@@ -2448,8 +2443,7 @@ impl Daemon {
     /// Devin's platform, with `options`: every one the session has
     /// ([`crate::Session::runtime_options`]), the one changed among them,
     /// as an option left out goes back to the agent's default. Returns the
-    /// session's settings, which stay as they are; the session hears of its
-    /// options as an event.
+    /// session's settings, which stay as they are.
     ///
     /// # Errors
     ///

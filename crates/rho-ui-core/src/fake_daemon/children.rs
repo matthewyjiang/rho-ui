@@ -93,10 +93,10 @@ pub(super) fn result_card(run: &str, child: &str, body: &str) -> Card {
         body: body.to_owned(),
         output: None,
         details: Vec::new(),
+        info: Some(result_info(run, child, &title)),
     };
     let text = cards::text(&display);
     Card {
-        about: Some(result_info(run, child, &title)),
         display: Some(Box::new(display)),
         ..Card::new(&title, &text, CardTone::Neutral)
     }
@@ -104,7 +104,7 @@ pub(super) fn result_card(run: &str, child: &str, body: &str) -> Card {
 
 /// What the card titled `title` that delivers subagent run `run`'s result,
 /// from session `child`, is about.
-fn result_info(run: &str, child: &str, title: &str) -> Box<NotificationInfo> {
+fn result_info(run: &str, child: &str, title: &str) -> NotificationInfo {
     let subject = NotificationSubject::Subagent {
         run: run.to_owned(),
         session: Some(SessionId::new(child)),
@@ -116,12 +116,12 @@ fn result_info(run: &str, child: &str, title: &str) -> Box<NotificationInfo> {
         subject.clone(),
         title,
     );
-    Box::new(NotificationInfo::new(
+    NotificationInfo::new(
         NotificationId::new(format!("n-{run}")),
         NotificationUrgency::Notable,
         subject,
         vec![item],
-    ))
+    )
 }
 
 /// The jobs rho lists for a session: the one its last turn ran in, whose

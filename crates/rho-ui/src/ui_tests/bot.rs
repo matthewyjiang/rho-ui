@@ -1639,19 +1639,19 @@ fn bot_activity_above_the_end() {
     ui.shot("reading");
     assert!(super::live_line::is_seen(&mut ui, "jump-to-latest"));
     assert_eq!(ui.bounds_of("live-line").origin, anchor);
-    let post = ui.bounds_of("post-16");
+    let post = ui.bounds_of("post-11");
     assert!(post.bottom() <= anchor.y);
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Done, Some("Done.")));
     ui.wait_for_label("live-line", "Working");
     ui.halfway();
-    assert_eq!(ui.bounds_of("post-16"), post);
+    assert_eq!(ui.bounds_of("post-11"), post);
     assert_eq!(ui.bounds_of("live-line").origin, anchor);
     ui.fake().stream(&id, StreamPart::Done(""));
     ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
     ui.settle();
     ui.shot("idle");
-    assert_eq!(ui.bounds_of("post-16"), post);
+    assert_eq!(ui.bounds_of("post-11"), post);
 }
 
 fn reconnect_chat(ui: &mut Harness, id: &SessionId) {

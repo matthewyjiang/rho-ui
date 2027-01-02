@@ -1,8 +1,6 @@
 //! The notification cards the prompt "cards" sends between its two
-//! replies, as rho's daemon builds them: the card a terminal draws, and
-//! beside it what the card is about, typed. "older cards" sends the same
-//! cards as a rho from before typed notifications does: no time, nothing
-//! beside them.
+//! replies, as rho's daemon builds them: the card a terminal draws,
+//! which says what it is about, typed.
 
 use rho_protocol::{
     display::{
@@ -411,6 +409,7 @@ impl FakeCard {
             body: self.body.to_owned(),
             output: None,
             details: Vec::new(),
+            info: Some(self.info()),
         };
         let text = text(&card);
         SessionEvent::Card {
@@ -422,9 +421,8 @@ impl FakeCard {
         }
     }
 
-    /// What the card is about, as a rho that types notifications sends it
-    /// beside the card.
-    pub(super) fn info(&self) -> Box<NotificationInfo> {
+    /// What the card is about.
+    fn info(&self) -> NotificationInfo {
         let subject = self.subject.wire();
         let items = self
             .items
@@ -443,7 +441,7 @@ impl FakeCard {
             };
             info.answers = answers.iter().map(answer).collect();
         }
-        Box::new(info)
+        info
     }
 
     /// What the card asks of the reader: what its most urgent item does,
@@ -479,16 +477,6 @@ impl FakeCard {
     }
 }
 
-/// Which rho sends a card.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Sender {
-    /// One that types notifications: each card with when it happened and
-    /// what it is about.
-    Typed,
-    /// One from before that: the card alone, untimed.
-    Older,
-}
-
 impl FakeDaemon {
     /// Sends `card` to `session`, as work of its own that ended does.
     ///
@@ -497,20 +485,19 @@ impl FakeDaemon {
     /// If the daemon has no such session: the test has a bug.
     pub fn send_card(&self, session: &UiSessionId, card: &FakeCard) {
         let mut state = self.service.lock();
-        state.session_mut(session).notify(card, Sender::Typed);
+        state.session_mut(session).publish(card.event());
     }
 }
 
 impl FakeSession {
-    /// Says it looks, as message `id`'s first part, then sends [`CARDS`]
-    /// as `sender` does.
-    pub(super) fn say_cards(&mut self, id: &str, sender: Sender) {
+    /// Says it looks, as message `id`'s first part, then sends [`CARDS`].
+    pub(super) fn say_cards(&mut self, id: &str) {
         self.say(
             &format!("{id}-a"),
             "Six workers running. Watching their PRs.",
         );
         for card in &CARDS {
-            self.notify(card, sender);
+            self.publish(card.event());
         }
     }
 }

@@ -31,7 +31,7 @@ use rho_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{unix_now, FakeDaemon, FakeSession, Script, Stamp, State};
+use super::{unix_now, FakeDaemon, FakeSession, Script, State};
 use crate::platform::endpoint::connect_running;
 
 /// What one rho daemon said, as [`Recorder`] recorded it.
@@ -206,12 +206,7 @@ impl FakeDaemon {
                 .iter()
                 .filter(|event| event.session.as_str() == recorded.id);
             for event in events {
-                session.publish_with(
-                    event.event.clone(),
-                    Stamp::Recorded(event.at, event.notification.clone()),
-                    event.origin.clone(),
-                    event.about.clone(),
-                );
+                session.publish_at(event.event.clone(), event.at);
             }
             session.reload();
             state.sessions.insert(recorded.id.clone(), session);

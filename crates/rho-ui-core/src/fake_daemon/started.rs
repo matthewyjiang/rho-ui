@@ -5,7 +5,7 @@
 use rho_protocol::{
     methods::{ModelRef, StartedSessionDefaults},
     AgentRuntime, ErrorCode, PermissionMode, ReasoningLevel, RpcError, SessionConfigureResponse,
-    SessionEvent, SessionId, StartedSessionsSource,
+    SessionId, StartedSessionsSource,
 };
 
 use super::{FakeSession, State};
@@ -30,6 +30,7 @@ impl StartedChoice {
                 runtime: None,
                 model: None,
                 reasoning: None,
+                source: None,
             },
         }
     }
@@ -58,6 +59,7 @@ impl FakeSession {
             runtime: Some(runtime),
             model: None,
             reasoning: None,
+            source: None,
         }));
     }
 
@@ -72,7 +74,7 @@ impl FakeSession {
             StartedChange::Reasoning(level) => self.choose_started_reasoning(level)?,
         }
         Ok(SessionConfigureResponse {
-            options: self.settings.options(),
+            options: self.options(),
         })
     }
 
@@ -153,7 +155,10 @@ impl FakeSession {
     pub(super) fn source_for_child(&self, id: &str) -> StartedSessionsSource {
         match &self.started_source {
             Some(source) if !source.overridden => source.clone(),
-            _ => StartedSessionsSource::new(Some(SessionId::new(id)), false),
+            _ => StartedSessionsSource {
+                session: SessionId::new(id),
+                overridden: false,
+            },
         }
     }
 
@@ -170,17 +175,8 @@ impl FakeSession {
             return;
         }
         self.started = choice;
-        self.publish(SessionEvent::StartedSessionDefaults(
-            self.started.reported(),
-        ));
-        if source.is_some() || self.started_source.is_some() {
-            self.publish(SessionEvent::StartedSessionsSource(
-                source
-                    .clone()
-                    .unwrap_or_else(|| StartedSessionsSource::new(None, false)),
-            ));
-        }
         self.started_source = source;
+        self.publish_options();
     }
 }
 

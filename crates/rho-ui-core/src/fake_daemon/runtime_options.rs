@@ -9,10 +9,8 @@
 //! - A session on an agent's runtime opens with the options its
 //!   `rho/session/new` named, and takes the `runtime_options` change, which
 //!   replaces them all, until a turn's prompt first reaches its agent; then
-//!   its `engine` event marks the change unavailable, with rho's reason
-//!   ([`started_reason`]). Every reset replay sends its options right after
-//!   its `engine`, as each change does. A session on rho's own loop takes
-//!   none.
+//!   its options mark the change unavailable, with rho's reason
+//!   ([`started_reason`]). A session on rho's own loop takes none.
 //! - A new session opens in the mode its `rho/session/new` asks for: on Devin, a mode but
 //!   Bypass is refused.
 
@@ -20,11 +18,10 @@ use std::collections::BTreeMap;
 
 use rho_protocol::{
     methods::PermissionMode, AgentRuntime, EngineUnsupported, ErrorCode, RpcError, RuntimeOption,
-    RuntimeOptionValue, SeenRuntimeOptions, SessionCapability, SessionCapabilityStatus,
-    SessionConfigureResponse, SessionEvent,
+    RuntimeOptionValue, SeenRuntimeOptions, SessionCapability, SessionConfigureResponse,
 };
 
-use super::{FakeDaemon, FakeSession, RuntimeMethods};
+use super::{FakeDaemon, FakeSession};
 use crate::Runtime;
 
 /// What the fake daemon knows of Devin's options ([`super::Script::devin`]).
@@ -147,53 +144,15 @@ pub(super) struct Refusals {
 }
 
 impl FakeSession {
-    /// The `engine` event a replay or a turn sends, from a daemon that
-    /// serves `runtimes`: once a turn's prompt reached its agent, it can't
-    /// change its options.
-    fn engine_event(&self, runtimes: RuntimeMethods) -> SessionEvent {
-        let mut event = super::runtimes::engine_event(self.engine(), runtimes);
-        if let SessionEvent::Engine {
-            engine,
-            capabilities,
-        } = &mut event
-        {
-            if self.settings.agent_started {
-                capabilities
-                    .retain(|status| status.capability != SessionCapability::RuntimeOptions);
-                capabilities.push(SessionCapabilityStatus::new(
-                    SessionCapability::RuntimeOptions,
-                    Some(started_reason(*engine)),
-                ));
-            }
-        }
-        event
-    }
-
-    /// The `engine` event a reset replay sends from a daemon that serves
-    /// `runtimes`, then its `runtime_options`.
-    pub(super) fn runtime_events(&self, runtimes: RuntimeMethods) -> Vec<SessionEvent> {
-        std::iter::once(self.engine_event(runtimes))
-            .chain(self.runtime_options_event())
-            .collect()
-    }
-
-    /// The `runtime_options` event a replay sends, after `engine`: none on
-    /// rho's own loop.
-    fn runtime_options_event(&self) -> Option<SessionEvent> {
-        (self.engine() != AgentRuntime::Rho).then(|| SessionEvent::RuntimeOptions {
-            options: self.settings.runtime_options.clone(),
-        })
-    }
-
     /// A turn's prompt reaches the session's agent, which opens its own
-    /// session on its options: they change no more, and its `engine` says
-    /// so.
-    pub(super) fn agent_takes_prompt(&mut self, runtimes: RuntimeMethods) {
+    /// session on its options: they change no more, and its
+    /// capabilities say so.
+    pub(super) fn agent_takes_prompt(&mut self) {
         if self.engine() == AgentRuntime::Rho || self.settings.agent_started {
             return;
         }
         self.settings.agent_started = true;
-        self.publish(self.engine_event(runtimes));
+        self.publish_options();
     }
 
     /// Takes the `runtime_options` change: `options` replace the session's
@@ -220,11 +179,9 @@ impl FakeSession {
             );
         }
         self.settings.runtime_options = options;
-        if let Some(event) = self.runtime_options_event() {
-            self.publish(event);
-        }
+        self.publish_options();
         Ok(SessionConfigureResponse {
-            options: self.settings.options(),
+            options: self.options(),
         })
     }
 }

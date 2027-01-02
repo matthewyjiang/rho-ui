@@ -16,9 +16,11 @@
 {"type": "tool_call", "id": "toolu_01K6NdZJdYWTA96CXv3A1Tnz", "status": "completed", "content": [{"type": "text", "text": "stdout:\nhello-from-trace\n\n\ntime: 0.0s"}], "display": {"card": {"status": "ok", "family": "file_command", "header": {"kind": "shell", "prompt": "$", "command": "echo hello-from-trace"}, "facts": [{"kind": "timeout"}, {"kind": "exit", "code": 0, "duration_ms": 0}], "body": {"kind": "lines", "lines": ["hello-from-trace"]}}}}
 {"type": "provider_request"}
 {"type": "usage", "used_tokens": 21482, "window_tokens": 1000000, "cost_usd_micros": 2173}
-{"type": "agent_message_chunk", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "text": "The command printed `hello-"}
-{"type": "agent_message_chunk", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "text": "from-trace`."}
+{"type": "message_started", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "kind": "agent"}
+{"type": "message_chunk", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "text": "The command printed `hello-"}
+{"type": "message_chunk", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "text": "from-trace`."}
 {"type": "usage", "used_tokens": 21482, "window_tokens": 1000000, "cost_usd_micros": 2404}
 {"type": "usage", "used_tokens": 21514, "window_tokens": 1000000, "cost_usd_micros": 2404}
+{"type": "message_ended", "message": "msg-a764edb9-7228-4067-8be6-45de59bb62ba", "kind": "agent", "text": "The command printed `hello-from-trace`."}
 {"type": "turn_ended", "turn": "fb69394e-8268-4ae6-8e1b-acdfc077bc33", "outcome": {"type": "answered", "text": "The command printed `hello-from-trace`.", "stop": "end_turn"}}
 {"type": "state", "state": "completed", "turn": "fb69394e-8268-4ae6-8e1b-acdfc077bc33"}

@@ -35,26 +35,26 @@ use rho_protocol::{
     McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
     McpListParams, McpListResponse, McpLoginCompleteParams, McpLoginCompleteResponse,
     McpLoginParams, McpLoginResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams,
-    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch,
-    Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
-    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
-    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
-    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
-    RuntimeListParams, RuntimeListResponse, SecretAsks, Service, SessionAnswerParams,
-    SessionAnswerResponse, SessionAttachParams, SessionAttachResponse, SessionBackground,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundListResponse,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
-    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
-    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
-    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
-    SessionMcpReloadResponse, SessionMcpResourceParams, SessionMcpResourceResponse,
-    SessionNewParams, SessionNewResponse, SessionOwnedParams, SessionOwnedResponse,
-    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptQuery,
-    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
-    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
-    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
+    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, MessageKind,
+    ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
+    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
+    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
+    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
+    RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsks, Service,
+    SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
+    SessionBackground, SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
+    SessionBackgroundListResponse, SessionBackgroundStopParams, SessionBackgroundStopResponse,
+    SessionCancelParams, SessionCancelResponse, SessionCapability, SessionChange, SessionEvent,
+    SessionForkParams, SessionForkResponse, SessionHoldParams, SessionHoldResponse,
+    SessionHooksReloadParams, SessionHooksReloadResponse, SessionListDetailedResponse,
+    SessionMarkParams, SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams,
+    SessionMcpCompleteParams, SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams,
+    SessionMcpReloadParams, SessionMcpReloadResponse, SessionMcpResourceParams,
+    SessionMcpResourceResponse, SessionNewParams, SessionNewResponse, SessionOwnedParams,
+    SessionOwnedResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
+    SessionPromptQuery, SessionPromptResponse, SessionPullRequestLinkParams,
+    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
+    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
     SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSecretAsk,
     SessionSeenParams, SessionSeenResponse, SessionSteerQuery, SessionSteerResponse,
     SessionSurfaceActionParams, SessionSurfaceActionResponse, SessionWorktree, SettingsService,
@@ -91,8 +91,8 @@ use super::{
     runtimes::{self, Antigravity},
     shell_card, shell_output,
     started::StartedChange,
-    steers, surface, Card, FakeSession, Prompter, SavedReplay, Settings, Stamp, Started, State,
-    Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    steers, surface, Card, FakeSession, Prompter, SavedReplay, Settings, Started, State, Turn,
+    AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 /// The features every fake daemon names, whatever its script: rho-protocol
@@ -410,7 +410,6 @@ pub(super) fn start_prompt(
     let prompt = checked_text(params)?;
     let date = state.next_date();
     let turn = state.next_turn();
-    let runtimes = state.runtimes;
     let claude_lacks = state.claude_lacks();
     let turn_id = turn.id.clone();
     let engine = state.session(&params.session)?.engine();
@@ -442,7 +441,7 @@ pub(super) fn start_prompt(
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse::new(turn_id, None));
     }
-    session.agent_takes_prompt(runtimes);
+    session.agent_takes_prompt();
     if let Some((start, reply)) = starts_process(&prompt) {
         session.turn = Some(turn);
         session.state(JobState::Running);
@@ -465,16 +464,11 @@ pub(super) fn start_prompt(
         run(session, turn, echo(&turn_id, params));
         return Ok(SessionPromptResponse::new(turn_id, None));
     }
-    if prompt == "cards" || prompt == "older cards" {
+    if prompt == "cards" {
         session.turn = Some(turn);
         session.state(JobState::Running);
         session.publish(echo(&turn_id, params));
-        let sender = if prompt == "cards" {
-            super::cards::Sender::Typed
-        } else {
-            super::cards::Sender::Older
-        };
-        session.say_cards(&format!("m-{turn_id}"), sender);
+        session.say_cards(&format!("m-{turn_id}"));
         session.answer(
             &format!("m-{turn_id}"),
             "One test fails; the rest is good news.",
@@ -523,11 +517,12 @@ impl super::FakeDaemon {
         let session = state.sessions.get_mut(id.as_str()).expect("a test session");
         let turn = &session.turn.as_ref().expect("a streaming turn").id;
         match event {
-            StreamPart::Thought(text) => session.publish(SessionEvent::ThoughtChunk {
-                message: MessageId::new(format!("th-{turn}")),
-                text: text.to_owned(),
-            }),
-            StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
+            StreamPart::Thought(text) => {
+                session.write(MessageKind::Thought, &format!("th-{turn}"), text);
+            }
+            StreamPart::Reply(text) => {
+                session.write(MessageKind::Agent, &format!("m-{turn}"), text);
+            }
             StreamPart::React(emoji) => session.bot_call(
                 &format!("react-{turn}"),
                 "react",
@@ -578,7 +573,10 @@ impl super::FakeDaemon {
             StreamPart::CancelRead => {
                 session.cancelled(&super::ToolCallId::new(format!("read-{turn}")));
             }
-            StreamPart::Done(text) => session.answered(text, rho_protocol::AnswerStop::EndTurn),
+            StreamPart::Done(text) => {
+                session.finish_message(&format!("m-{turn}"), text);
+                session.answered(text, rho_protocol::AnswerStop::EndTurn);
+            }
             StreamPart::Failed => session.failed("Interrupted"),
             StreamPart::FailedWith(reason) => session.failed(reason),
             StreamPart::Refused => session.answered("", rho_protocol::AnswerStop::Refusal),
@@ -713,7 +711,11 @@ impl FakeSession {
     ) {
         let id = self.begin_own_turn(turn);
         self.left_queue();
-        self.publish_with(echo(&id, params), Stamp::Timed(None), None, Some(about));
+        let mut echo = echo(&id, params);
+        if let SessionEvent::UserMessage { about: said, .. } = &mut echo {
+            *said = Some(about);
+        }
+        self.publish(echo);
         self.answered("", rho_protocol::AnswerStop::EndTurn);
     }
 
@@ -724,16 +726,13 @@ impl FakeSession {
         content: Vec<ContentBlock>,
         about: Option<Box<rho_protocol::PromptAbout>>,
     ) {
-        self.publish_with(
-            SessionEvent::UserMessage {
-                message: MessageId::new(format!("u-{id}")),
-                content,
-                steer: Some(id.clone()),
-            },
-            Stamp::Timed(None),
-            None,
+        self.publish(SessionEvent::UserMessage {
+            message: MessageId::new(format!("u-{id}")),
+            content,
+            steer: Some(id.clone()),
+            origin: None,
             about,
-        );
+        });
     }
 
     /// The model answers steer `id`, which says `text`.
@@ -755,11 +754,7 @@ fn not_steerable() -> RpcError {
 /// The user message a prompt for turn `turn` becomes, with all its content
 /// blocks, as the daemon echoes it.
 fn echo(turn: &rho_protocol::TurnId, prompt: &SessionPromptParams) -> SessionEvent {
-    SessionEvent::UserMessage {
-        message: MessageId::new(format!("u-{turn}")),
-        content: prompt.content.clone(),
-        steer: None,
-    }
+    super::said(MessageId::new(format!("u-{turn}")), prompt.content.clone())
 }
 
 /// Runs `turn` for the prompt "subagent": it starts a subagent in a
@@ -1115,7 +1110,11 @@ impl FakeSession {
         self.state(JobState::Running);
         self.left_queue();
         let writer = self.messages.writer(&turn_id);
-        self.publish_as(echo(&turn_id, params), Stamp::Timed(None), writer);
+        let mut echo = echo(&turn_id, params);
+        if let SessionEvent::UserMessage { origin, .. } = &mut echo {
+            *origin = writer.map(Box::new);
+        }
+        self.publish(echo);
         if runs_ls {
             self.tool(
                 &tool,
@@ -1168,7 +1167,7 @@ impl FakeSession {
             SessionChange::SelectNode { node } => {
                 self.select_node(node.as_str())?;
                 return Ok(SessionConfigureResponse {
-                    options: self.settings.options(),
+                    options: self.options(),
                 });
             }
             SessionChange::RuntimeOptions { options } => return self.set_runtime_options(options),
@@ -1179,11 +1178,10 @@ impl FakeSession {
                 ))
             }
         }
-        let options = self.settings.options();
-        self.publish(SessionEvent::OptionsChanged {
-            options: Box::new(options.clone()),
-        });
-        Ok(SessionConfigureResponse { options })
+        self.publish_options();
+        Ok(SessionConfigureResponse {
+            options: self.options(),
+        })
     }
 }
 
@@ -1375,6 +1373,7 @@ fn open_session(
         &params.environment,
         state.config.hook_trust(),
     ));
+    session.settings.runtimes = state.runtimes;
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
     session.run_on(engine);
@@ -1388,7 +1387,7 @@ fn open_session(
     if let Some(model) = model.filter(|_| engine == AgentRuntime::Rho) {
         session.settings.model = model;
     }
-    let options = session.settings.options();
+    let options = session.options();
     state.sessions.insert(id.clone(), session);
     Ok(SessionNewResponse {
         session: SessionId::new(id),
@@ -1624,7 +1623,7 @@ impl Service for Fake {
         let mut fork = parent.fork(params.session.as_str());
         let trust = hook_trust::of(&params.environment, state.config.hook_trust());
         fork.hook_trust = Some(trust);
-        let options = fork.settings.options();
+        let options = fork.options();
         state.forks += 1;
         let id = format!("fork-{}", state.forks);
         state.sessions.insert(id.clone(), fork);
@@ -1857,19 +1856,26 @@ impl Service for Fake {
                     ));
                 }
             }
-            if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
+            if let SessionChange::StartedSessionModel {
+                runtime: Some(runtime),
+                model,
+            } = &params.change
+            {
                 state.check_started_runtime(*runtime, model.as_ref())?;
+            }
+            if params.change == SessionChange::StartedSessionsInherit {
+                state.inherit_started(&params.session)?;
+                return Ok(SessionConfigureResponse {
+                    options: state.session(&params.session)?.options(),
+                });
             }
             let session = state.session(&params.session)?;
             let change = match params.change {
                 SessionChange::StartedSessionPermissionMode { mode } => StartedChange::Mode(mode),
-                SessionChange::StartedSessionModel { model } => StartedChange::Model {
-                    runtime: AgentRuntime::Rho,
+                SessionChange::StartedSessionModel { runtime, model } => StartedChange::Model {
+                    runtime: runtime.unwrap_or(AgentRuntime::Rho),
                     model,
                 },
-                SessionChange::StartedSessionRuntime { runtime, model } => {
-                    StartedChange::Model { runtime, model }
-                }
                 SessionChange::StartedSessionReasoning { level } => StartedChange::Reasoning(level),
                 SessionChange::Model { model, .. }
                     if runtimes::model_runtime(&model) != session.engine() =>
@@ -1900,7 +1906,6 @@ impl Service for Fake {
         let wait = self.lock().answer_holds.of(Answers::Attaches).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        let runtimes = state.runtimes;
         let trust = hook_trust::of(&params.environment, state.config.hook_trust());
         let folderless = state.folderless.contains(params.session.as_str());
         let session = state.session(&params.session)?;
@@ -1948,7 +1953,6 @@ impl Service for Fake {
             params.after.as_ref(),
             params.after_entry.as_ref(),
             (params.window.as_ref(), params.defer_tool_output),
-            runtimes,
         );
         session.publishers.push(follower);
         Ok((response, subscription))
@@ -1963,7 +1967,6 @@ impl Service for Fake {
         params: SessionObserveParams,
     ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
         let mut state = self.lock();
-        let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
         let cut_short = session.at_restart == super::TurnAtRestart::CutShort;
         let loaded = session.turn.is_some() && !cut_short || session.jobs.is_loaded();
@@ -1975,7 +1978,6 @@ impl Service for Fake {
             after,
             params.after_entry.as_ref(),
             (params.window.as_ref(), params.defer_tool_output),
-            runtimes,
         );
         if loaded {
             session.publishers.push(follower);
@@ -2010,7 +2012,6 @@ impl Service for Fake {
             let SavedReplay {
                 conversation,
                 unmarked,
-                ..
             } = session.saved_replay();
             let conversation: Vec<StreamEvent> = conversation
                 .into_iter()
@@ -2962,16 +2963,6 @@ impl SettingsService for Fake {
         let mark = session.mark.clone();
         session.remark(mark, Some(params.place));
         Ok(rho_protocol::SessionPlaceResponse::default())
-    }
-
-    async fn inherit_started_sessions(
-        &self,
-        params: rho_protocol::SessionStartedInheritParams,
-    ) -> Result<rho_protocol::SessionStartedInheritResponse, RpcError> {
-        let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
-        hold::released(wait).await?;
-        self.lock().inherit_started(&params.session)?;
-        Ok(rho_protocol::SessionStartedInheritResponse {})
     }
 
     async fn read_usage_history(

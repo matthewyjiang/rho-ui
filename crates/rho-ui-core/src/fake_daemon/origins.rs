@@ -14,7 +14,7 @@ use rho_protocol::{
     ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
 };
 
-use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, State, Turn};
+use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, State, Turn};
 use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 
 /// What one daemon turn delivers, in order: a notification card, or a user
@@ -187,7 +187,7 @@ impl FakeSession {
         let id = self.begin_own_turn(turn);
         for (n, item) in delivered.iter().enumerate() {
             match item {
-                Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
+                Delivered::Card(card) => self.publish(card.event()),
                 Delivered::Tell(action, to, text, taken) => {
                     self.tell(&format!("t-{id}-{n}"), action, *to, text, *taken);
                     // Rho saves each step of a turn.
@@ -247,11 +247,15 @@ impl FakeSession {
                 }),
                 Delivered::Prompt(text) => {
                     let id = MessageId::new(format!("u-{id}-{n}"));
-                    self.publish_as(typed(id, text), Stamp::Timed(None), None);
+                    self.publish(typed(id, text));
                 }
                 Delivered::Message(origin, text) => {
                     let id = MessageId::new(format!("u-{id}-{n}"));
-                    self.publish_as(typed(id, text), Stamp::Timed(None), Some(wire(origin)));
+                    let mut event = typed(id, text);
+                    if let SessionEvent::UserMessage { origin: wrote, .. } = &mut event {
+                        *wrote = Some(Box::new(wire(origin)));
+                    }
+                    self.publish(event);
                 }
             }
         }
@@ -349,11 +353,10 @@ impl FakeSession {
 
 /// User message `id`, of `text`.
 fn typed(id: MessageId, text: &str) -> SessionEvent {
-    SessionEvent::UserMessage {
-        message: id,
-        content: vec![ContentBlock::Text {
+    super::said(
+        id,
+        vec![ContentBlock::Text {
             text: text.to_owned(),
         }],
-        steer: None,
-    }
+    )
 }

@@ -661,14 +661,8 @@ impl StartedSessionChange {
                     mode: mode.map(PermissionMode::to_wire),
                 }
             }
-            Self::Model {
-                runtime: Runtime::Rho,
-                model,
-            } => rho_protocol::SessionChange::StartedSessionModel {
-                model: model.map(ModelRef::into_wire),
-            },
-            Self::Model { runtime, model } => rho_protocol::SessionChange::StartedSessionRuntime {
-                runtime: runtime.to_wire(),
+            Self::Model { runtime, model } => rho_protocol::SessionChange::StartedSessionModel {
+                runtime: Some(runtime.to_wire()),
                 model: model.map(ModelRef::into_wire),
             },
             Self::Reasoning(level) => rho_protocol::SessionChange::StartedSessionReasoning {

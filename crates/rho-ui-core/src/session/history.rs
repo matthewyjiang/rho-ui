@@ -10,9 +10,7 @@ use rho_protocol::{EntryId, SessionEvent, ToolCallUpdate};
 
 use crate::SessionId;
 
-use super::{
-    unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, ToolCall, Wake,
-};
+use super::{unix_millis, Entry, Opening, Seq, Session, SessionUpdate, Sync, ToolCall, Wake};
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
@@ -119,12 +117,9 @@ impl SessionUpdate {
             seq: Seq(0),
             event: sent.event,
             at: sent.at.and_then(unix_millis),
-            notification: sent.notification,
             // A page's stamps count the pages before it: no cursor for
             // what follows the session's newest entries.
             after_entry: None,
-            about: sent.about,
-            origin: sent.origin.map(Origin::from_wire),
         }
     }
 }

@@ -28,11 +28,15 @@ impl FakeSession {
             id: compaction.clone(),
             status: CompactionStatus::Started {
                 trigger: Some(CompactionTrigger::Command),
+                handoff: None,
             },
         });
         self.publish(SessionEvent::Compaction {
             id: compaction,
-            status: CompactionStatus::Completed { counts: COMPACTED },
+            status: CompactionStatus::Completed {
+                counts: COMPACTED,
+                handoff: None,
+            },
         });
         let CompactionCounts {
             previous_messages,

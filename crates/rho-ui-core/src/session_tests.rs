@@ -20,11 +20,28 @@ fn update(value: serde_json::Value) -> SessionUpdate {
         seq: Seq(0),
         event: serde_json::from_value(value).expect("a valid session event"),
         at: None,
-        notification: None,
         after_entry: None,
-        about: None,
-        origin: None,
     }
+}
+
+/// `card`, a card's event, as about what `info` says.
+fn about(info: serde_json::Value, mut card: SessionUpdate) -> SessionUpdate {
+    let SessionEvent::Card {
+        title,
+        markdown,
+        display,
+        ..
+    } = &mut card.event
+    else {
+        panic!("a card: {:?}", card.event);
+    };
+    let shown = display.get_or_insert_with(|| {
+        let shown = json!({"title": title, "sender": "rho", "recipient": "session",
+            "delivery": "received", "tone": "neutral", "body": markdown, "details": []});
+        serde_json::from_value(shown).expect("a valid card")
+    });
+    shown.info = Some(serde_json::from_value(info).expect("a valid notification"));
+    card
 }
 
 fn options() -> WireOptions {
@@ -32,8 +49,9 @@ fn options() -> WireOptions {
         provider: "a".to_owned(),
         model: "org/x".to_owned(),
     };
-    WireOptions {
-        model: WireModelOptions {
+    let mut options = WireOptions::new(
+        "default",
+        WireModelOptions {
             current: model.clone(),
             auth: "key".to_owned(),
             available: vec![WireModelChoice {
@@ -42,14 +60,19 @@ fn options() -> WireOptions {
                 reasoning: None,
             }],
         },
-        reasoning: None,
-        fast_mode: Some(FastModeOptions { enabled: true }),
-        permission_mode: PermissionModeOptions {
+        PermissionModeOptions {
             current: WirePermissionMode::Plan,
             available: vec![WirePermissionMode::Auto, WirePermissionMode::Plan],
         },
-        commands: Vec::new(),
-        added_dirs: Vec::new(),
+    );
+    options.fast_mode = Some(FastModeOptions { enabled: true });
+    options
+}
+
+fn cursor(stream: &str) -> rho_protocol::Cursor {
+    rho_protocol::Cursor {
+        stream: StreamId::new(stream),
+        seq: Seq(1),
     }
 }
 
@@ -60,9 +83,9 @@ fn attach_response(state: JobState, replay: u64) -> Attached {
         observed: false,
         ended: rho_protocol::SessionBackgroundEndedResponse::new(Vec::new(), 0, 1000),
         answer: Box::new(SessionAttachResponse::new(
-            StreamId::new("stream"),
+            cursor("stream"),
             PathBuf::from("/w"),
-            Replay::Reset,
+            Replay::Reset { earlier: None },
             replay,
             state,
             options(),
@@ -184,7 +207,7 @@ fn a_child_shows_once_as_a_card_that_its_result_joins() {
     // A later update of a call that started a child places no second card.
     session.apply(call("c2", &started));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1",
+        json!({"type": "message_ended", "kind": "agent", "message": "m1",
         "text": "Both are on it."}),
     ));
     let about_r1 = about_r1;
@@ -275,18 +298,15 @@ fn linking_call(id: &str, link: &serde_json::Value) -> SessionUpdate {
 /// A card about subagent run `r1`, in session `sub-1`: notification `id`,
 /// of `outcome`, titled `title`, saying `text`.
 fn about_r1(id: &str, outcome: &str, title: &str, text: &str) -> SessionUpdate {
-    SessionUpdate {
-        notification: Some(
-            serde_json::from_value(json!({"id": id, "urgency": "notable",
+    about(
+        json!({"id": id, "urgency": "notable",
                 "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
                 "items": [{"outcome": outcome,
                     "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
-                    "text": title}]}))
-            .expect("a valid notification"),
-        ),
-        ..update(json!({"type": "card", "title": title,
-            "markdown": text, "plain": "", "tone": "success"}))
-    }
+                    "text": title}]}),
+        update(json!({"type": "card", "title": title,
+            "markdown": text, "plain": "", "tone": "success"})),
+    )
 }
 
 /// A turn rho begins to read its subagents' results names them, in the
@@ -300,19 +320,18 @@ fn a_wake_names_the_agents_whose_results_opened_it() {
     let mut session = session();
     let result = |id: &str, run: &str| {
         let subject = json!({"kind": "subagent", "run": run, "session": format!("sub-{run}")});
-        SessionUpdate {
-            notification: Some(
-                serde_json::from_value(json!({"id": id, "urgency": "notable",
+        about(
+            json!({"id": id, "urgency": "notable",
                     "subject": subject, "items": [{"outcome": "completed",
-                    "subject": subject, "text": "Completed"}]}))
-                .expect("a valid notification"),
-            ),
-            ..update(json!({"type": "card", "title": "Completed",
-                "markdown": "Found it.", "plain": "", "tone": "success"}))
-        }
+                    "subject": subject, "text": "Completed"}]}),
+            update(json!({"type": "card", "title": "Completed",
+                "markdown": "Found it.", "plain": "", "tone": "success"})),
+        )
     };
     let chunk = |message: &str| {
-        update(json!({"type": "agent_message_chunk", "message": message, "text": "On it."}))
+        update(
+            json!({"type": "message_ended", "kind": "agent", "message": message, "text": "On it."}),
+        )
     };
     let state =
         |state: &str, turn: &str| update(json!({"type": "state", "state": state, "turn": turn}));
@@ -428,7 +447,7 @@ fn work_goes_on_across_a_result_its_childs_card_shows() {
 fn events_before_the_attach_response_apply_after_it() {
     let mut session = Session::new(SessionId::from("s1"));
     let early = session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "hello"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "hello"}),
     ));
     session.apply(update(json!({"type": "state", "state": "running"})));
     assert_eq!(early, None, "held, so it names no row yet");
@@ -444,7 +463,7 @@ fn events_before_the_attach_response_apply_after_it() {
         "one replayed event is still to come"
     );
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1", "text": " world"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": " world"}),
     ));
     assert!(!session.is_replaying());
     assert_eq!(texts(&session)[0].1, "hello world");
@@ -454,12 +473,12 @@ fn events_before_the_attach_response_apply_after_it() {
 fn interleaved_messages_and_tools_keep_first_seen_order() {
     let mut session = session();
     let thought = session.apply(update(
-        json!({"type": "thought_chunk", "message": "t1", "text": "thinking"}),
+        json!({"type": "message_ended", "kind": "thought", "message": "t1", "text": "thinking"}),
     ));
     let tool = session.apply(update(json!({"type": "tool_call", "id": "c1",
         "title": "read a.rs", "kind": "read", "status": "in_progress"})));
     let message = session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"}),
     ));
     assert_eq!((thought, tool, message), (Some(0), Some(1), Some(2)));
     // A late update to the first tool edits it in place.
@@ -493,16 +512,16 @@ fn a_discarded_response_leaves_only_its_retry() {
     let feed = |session: &mut Session, value| session.apply(update(value));
     feed(
         &mut session,
-        json!({"type": "agent_message_chunk", "message": "m0", "text": "Looking."}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m0", "text": "Looking."}),
     );
     feed(&mut session, json!({"type": "provider_request"}));
     feed(
         &mut session,
-        json!({"type": "thought_chunk", "message": "t1", "text": "hmm"}),
+        json!({"type": "message_ended", "kind": "thought", "message": "t1", "text": "hmm"}),
     );
     feed(
         &mut session,
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "Half an ans"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "Half an ans"}),
     );
     feed(&mut session, json!({"type": "response_discarded"}));
     assert_eq!(session.take_removed(), Some(1), "from the thought on");
@@ -522,7 +541,7 @@ fn a_discarded_response_leaves_only_its_retry() {
     assert_eq!(session.delay(), None, "the next event ends the wait");
     feed(
         &mut session,
-        json!({"type": "agent_message_chunk", "message": "m2", "text": "The whole answer"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m2", "text": "The whole answer"}),
     );
     assert_eq!(
         texts(&session),
@@ -585,95 +604,38 @@ fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
     assert_eq!(session.delay(), None);
 }
 
-/// A turn's answer shows what its chunks didn't, as rho's terminal UI
-/// does: a provider may send a reply whole at its end, and the daemon
-/// streams only what the provider streamed.
+/// A message shows as it streams, and its end, which has all of it, adds
+/// only what the chunks didn't say.
 #[test]
-fn a_reply_only_the_turns_end_carries_shows() {
-    /// What a case is, the events before its turn's end, its answer and
-    /// why it stopped, and the rows it should show after the prompt.
-    type Case = (
-        &'static str,
-        Vec<serde_json::Value>,
-        (&'static str, &'static str),
-        Vec<(&'static str, &'static str)>,
-    );
-    let chunk = |message: &str, text: &str| json!({"type": "agent_message_chunk", "message": message, "text": text});
-    let tool = json!({"type": "tool_call", "id": "c1", "title": "ls", "kind": "execute",
-        "status": "completed"});
-    let compacted = json!({"type": "compaction", "id": "c1", "status": {"type": "completed",
-        "counts": {"previous_messages": 9, "current_messages": 2,
-            "previous_tokens": 900, "current_tokens": 200}}});
-    let cases: [Case; 6] = [
-        (
-            "nothing streamed: the whole answer",
-            vec![],
-            ("Done.", "end_turn"),
-            vec![("agent", "Done.")],
-        ),
-        (
-            "part streamed: the rest, in the same message",
-            vec![chunk("m1", "The whole")],
-            ("The whole answer", "end_turn"),
-            vec![("agent", "The whole answer")],
-        ),
-        (
-            "a step after the streamed text: a later step's answer",
-            vec![chunk("m1", "Looking."), tool.clone()],
-            ("Found it.", "end_turn"),
-            vec![
-                ("agent", "Looking."),
-                ("tool", "ls"),
-                ("agent", "Found it."),
-            ],
-        ),
-        (
-            "all streamed: nothing more",
-            vec![chunk("m1", "Done."), tool.clone(), chunk("m2", "Done.")],
-            ("Done.", "end_turn"),
-            vec![("agent", "Done."), ("tool", "ls"), ("agent", "Done.")],
-        ),
-        (
-            "another reply streamed, as after a restart: left as shown",
-            vec![chunk("m1", "Half an ans")],
-            ("The whole answer", "end_turn"),
-            vec![("agent", "Half an ans")],
-        ),
-        (
-            "a command's answer, which a replay of `/compact` doesn't hold: nothing",
-            vec![chunk("m1", "Looking."), tool, compacted],
-            ("context compacted", "command"),
-            vec![("agent", "Looking."), ("tool", "ls"), ("compaction", "")],
-        ),
-    ];
-    for (case, events, (answer, stop), want) in cases {
-        let mut session = session();
-        session.apply(update(json!({"type": "user_message", "message": "u1",
-            "content": [{"type": "text", "text": "go"}]})));
-        for event in events {
-            session.apply(update(event));
-        }
-        session.apply(update(json!({"type": "turn_ended", "turn": "t1",
-            "outcome": {"type": "answered", "text": answer, "stop": stop}})));
-        let mut want: Vec<_> = want
-            .into_iter()
-            .map(|(kind, text)| (kind, text.to_owned()))
-            .collect();
-        want.insert(0, ("user", "go".to_owned()));
-        assert_eq!(texts(&session), want, "{case}");
-    }
-
-    // A turn the daemon began itself opens with a wake, as when it streams.
+fn a_messages_end_adds_what_its_chunks_left_out() {
     let mut session = session();
-    session.apply(update(
-        json!({"type": "state", "state": "running", "turn": "t2"}),
-    ));
-    session.apply(update(json!({"type": "turn_ended", "turn": "t2",
-        "outcome": {"type": "answered", "text": "Done.", "stop": "end_turn"}})));
+    for event in [
+        json!({"type": "message_started", "message": "m1", "kind": "agent"}),
+        json!({"type": "message_chunk", "message": "m1", "text": "The whole"}),
+        json!({"type": "message_ended", "message": "m1", "kind": "agent",
+            "text": "The whole answer"}),
+    ] {
+        session.apply(update(event));
+    }
     assert_eq!(
         texts(&session),
-        vec![("wake", String::new()), ("agent", "Done.".to_owned())]
+        vec![("agent", "The whole answer".to_owned())]
     );
+}
+
+/// A wait long enough to look like a hang leaves a line in the conversation,
+/// as in rho's terminal.
+#[test]
+fn a_long_wait_to_retry_leaves_a_notice() {
+    let mut session = session();
+    for wait in [4_000, 12_000] {
+        session.apply(update(
+            json!({"type": "provider_retry", "reason": "rate_limit",
+            "retry_after_ms": wait, "attempt": {"number": 2, "max": 9}}),
+        ));
+    }
+    let line = "provider request failed; retry 2 of 9 in 12s";
+    assert_eq!(texts(&session), vec![("notice", line.to_owned())]);
 }
 
 /// A compaction holds the turn up from its start to its end, whatever
@@ -736,7 +698,7 @@ fn a_compaction_is_a_row_and_only_a_command_drops_its_reply() {
             "previous_tokens": 900, "current_tokens": 200}}});
     let prompt = json!({"type": "user_message", "message": "u1",
         "content": [{"type": "text", "text": "go"}]});
-    let reply = json!({"type": "agent_message_chunk", "message": "m1", "text": "done"});
+    let reply = json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"});
     let replayed = vec![prompt.clone(), completed.clone(), reply.clone()];
     let automatic = vec![
         prompt.clone(),
@@ -788,29 +750,28 @@ fn a_compaction_is_a_row_and_only_a_command_drops_its_reply() {
 
 /// A handoff is one entry from its `handoff` events and its compaction,
 /// live or replayed as rho replays a saved one: running until the
-/// compaction ends, then done, with the summary the event sent again
+/// compaction ends, then done, with the summary its end
 /// carries, or failed, and gone once cancelled. It ran between turns, so
 /// after an answered turn it opens no wake.
 #[test]
 fn a_handoff_is_one_entry_that_its_compaction_ends() {
     let status = |status| json!({"type": "compaction", "id": "h1", "status": status});
-    let started = status(json!({"type": "started", "trigger": "handoff"}));
-    let handoff = json!({"type": "handoff", "compaction": "h1", "handoff": {
+    let mut handoff = json!({
         "from": {"runtime": "rho", "model": {"provider": "a", "model": "opus"}},
         "to": {"runtime": "antigravity"},
-        "permission_mode_change": {"from": "auto", "to": "plan"}}});
-    let mut summarized = handoff.clone();
-    summarized["handoff"]["summary"] = json!("## Exact next step");
-    let completed = status(
-        json!({"type": "completed", "counts": {"previous_messages": 9,
-        "current_messages": 2, "previous_tokens": 900, "current_tokens": 200}}),
-    );
+        "permission_mode_change": {"from": "auto", "to": "plan"}});
+    let started =
+        status(json!({"type": "started", "trigger": "handoff", "handoff": handoff.clone()}));
+    handoff["summary"] = json!("## Exact next step");
+    let completed = status(json!({"type": "completed", "handoff": handoff,
+        "counts": {"previous_messages": 9, "current_messages": 2,
+            "previous_tokens": 900, "current_tokens": 200}}));
     let failed = status(json!({"type": "failed", "error": "rate limited"}));
     let cancelled = status(json!({"type": "cancelled"}));
     let turn = [
         json!({"type": "user_message", "message": "u1",
             "content": [{"type": "text", "text": "go"}]}),
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"}),
         json!({"type": "turn_ended", "turn": "t1",
             "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}}),
     ];
@@ -848,27 +809,17 @@ fn a_handoff_is_one_entry_that_its_compaction_ends() {
     };
     let rate_limited = HandoffState::Failed("rate limited".to_owned());
     for (name, replayed, events, state) in [
-        (
-            "done",
-            0,
-            vec![&started, &handoff, &summarized, &completed],
-            Some(done.clone()),
-        ),
-        ("replayed", 5, vec![&summarized, &completed], Some(done)),
-        (
-            "failed",
-            0,
-            vec![&started, &handoff, &failed],
-            Some(rate_limited),
-        ),
-        ("cancelled", 0, vec![&started, &handoff, &cancelled], None),
+        ("done", 0, vec![&started, &completed], Some(done.clone())),
+        ("replayed", 4, vec![&completed], Some(done)),
+        ("failed", 0, vec![&started, &failed], Some(rate_limited)),
+        ("cancelled", 0, vec![&started, &cancelled], None),
     ] {
         let mut session = Session::new(SessionId::from("s1"));
         session.attached(attach_response(JobState::Idle, replayed));
         for event in turn.iter().chain(events) {
             session.apply(update(event.clone()));
             let last = shown(&session).pop().and_then(|(_, handoff)| handoff);
-            if replayed == 0 && *event == handoff {
+            if *event == started {
                 assert_eq!(last, Some((moves.clone(), HandoffState::Running)), "{name}");
             }
         }
@@ -899,18 +850,17 @@ fn only_a_handoff_commands_reply_stays_out() {
         json!({"type": "user_message", "message": format!("u-{text}"),
             "content": [{"type": "text", "text": text}]})
     };
-    let reply = |text: &str| json!({"type": "agent_message_chunk", "message": format!("m-{text}"), "text": text});
+    let reply = |text: &str| json!({"type": "message_ended", "kind": "agent", "message": format!("m-{text}"), "text": text});
     let ended = |stop: &str| {
         json!({"type": "turn_ended", "turn": "t2",
             "outcome": {"type": "answered", "text": "said", "stop": stop}})
     };
     let handoff = |from: &str, to: &str| {
+        let moved = json!({"from": side(from), "to": side(to)});
         [
             json!({"type": "compaction", "id": "h1",
-                "status": {"type": "started", "trigger": "handoff"}}),
-            json!({"type": "handoff", "compaction": "h1",
-                "handoff": {"from": side(from), "to": side(to)}}),
-            json!({"type": "compaction", "id": "h1", "status": {"type": "completed",
+                "status": {"type": "started", "trigger": "handoff", "handoff": moved}}),
+            json!({"type": "compaction", "id": "h1", "status": {"type": "completed", "handoff": moved,
                 "counts": {"previous_messages": 9, "current_messages": 2,
                     "previous_tokens": 900, "current_tokens": 200}}}),
         ]
@@ -965,9 +915,8 @@ fn only_a_handoff_commands_reply_stays_out() {
 }
 
 /// The daemon sends an edit as the old and new text; viewers read a patch,
-/// which names the file from the session's workspace. A move comes as the
-/// source's deletion, the new file and the move, and reads as one patch
-/// that renames the file; a deletion no paired move names stays one.
+/// which names the file from the session's workspace. A move comes as one
+/// diff that says where the file was, and reads as a patch that renames it.
 #[test]
 fn tool_diffs_become_git_patches() {
     let mut session = Session::new(SessionId::from("s1"));
@@ -977,11 +926,8 @@ fn tool_diffs_become_git_patches() {
         "content": [
             {"type": "diff", "path": "/w/a.rs", "old_text": "one\ntwo\n", "new_text": "one\n2\n"},
             {"type": "diff", "path": "/elsewhere/new.rs", "new_text": "fresh\n"},
-            {"type": "diff", "path": "/w/old.rs", "old_text": "keep\nold\n", "new_text": "", "deleted": true},
-            {"type": "diff", "path": "/w/new.rs", "new_text": "keep\nnew\n"},
-            {"type": "moved", "from": "/w/old.rs", "path": "/w/new.rs"},
+            {"type": "diff", "path": "/w/new.rs", "moved_from": "/w/old.rs", "old_text": "keep\nold\n", "new_text": "keep\nnew\n"},
             {"type": "diff", "path": "/w/gone.rs", "old_text": "bye\n", "new_text": "", "deleted": true},
-            {"type": "moved", "from": "/w/gone.rs", "path": "/w/nowhere.rs"},
         ]}),
     ));
     let Entry::Tool(tool) = &session.entries()[0] else {
@@ -1492,7 +1438,7 @@ fn a_steer_the_provider_took_cannot_be_withdrawn() {
 fn a_new_daemon_says_anew_which_steers_were_taken() {
     let attach = |stream: &str| {
         let mut attached = attach_response(JobState::Running, 0);
-        attached.answer.stream = StreamId::new(stream);
+        attached.answer.cursor = cursor(stream);
         let steer = rho_protocol::methods::QueuedMessage::new(
             rho_protocol::TurnId::new("t2"),
             "use tabs",
@@ -1605,7 +1551,7 @@ fn a_turn_without_a_prompt_opens_with_a_wake() {
         json!({"type": "state", "state": "running", "turn": "t0"}),
     ));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m0", "text": "still going"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m0", "text": "still going"}),
     ));
     ended(&mut session, "t0");
     turn(
@@ -1616,7 +1562,7 @@ fn a_turn_without_a_prompt_opens_with_a_wake() {
     turn(
         &mut session,
         "t2",
-        json!({"type": "agent_message_chunk", "message": "m2", "text": "it exited"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m2", "text": "it exited"}),
     );
     // A notice before the prompt's echo, as a settings change sends.
     session.apply(update(
@@ -1641,7 +1587,8 @@ fn a_replay_opens_a_wake_at_a_card_after_the_reply() {
     let card =
         || json!({"type": "card", "title": "Done", "markdown": "", "plain": "", "tone": "neutral"});
     let tool = |id: &str| json!({"type": "tool_call", "id": id, "title": "read", "kind": "read"});
-    let say = |id: &str| json!({"type": "agent_message_chunk", "message": id, "text": "ok"});
+    let say =
+        |id: &str| json!({"type": "message_ended", "kind": "agent", "message": id, "text": "ok"});
     let saved = [
         json!({"type": "user_message", "message": "u1", "content": [{"type": "text", "text": "go"}]}),
         tool("t1"),
@@ -1708,7 +1655,7 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
         json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"}),
     ));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"}),
     ));
 
     session.reattach(None);
@@ -2004,24 +1951,30 @@ fn only_live_entries_know_when_they_arrived() {
 #[test]
 fn a_resume_after_an_entry_forgets_a_deleted_starter() {
     let mut session = session();
+    let mut followed = attach_response(JobState::Idle, 0);
+    followed.answer.options.started_session_defaults.source =
+        Some(rho_protocol::StartedSessionsSource {
+            session: rho_protocol::SessionId::new("lead"),
+            overridden: false,
+        });
+    session.attached(followed);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e1")),
-        ..update(json!({"type": "started_sessions_source", "session": "lead", "overridden": false}))
+        ..update(json!({"type": "notice", "text": "saved"}))
     });
     assert!(session.started_sessions_source().is_some());
     let mut resumed = attach_response(JobState::Idle, 0);
-    resumed.answer.replay = Replay::Tail;
-    resumed.answer.resumed_after = session.reattach(None).unwrap().entry;
-    assert!(resumed.answer.resumed_after.is_some());
+    resumed.answer.replay = Replay::AfterEntry {
+        entry: session.reattach(None).unwrap().entry.unwrap(),
+    };
     session.attached(resumed);
     assert!(session.started_sessions_source().is_none());
 }
 
 /// A resume after a saved entry takes the session back to the first event
 /// that marked it, which rho may mark again, and replays the rest once. A
-/// turn's end that rho marks shows its answer, which the chunks left
-/// unfinished, once: whether the resume ends that turn again, or rho, its
-/// outcome cleared by the next turn, doesn't.
+/// turn's end that rho marks stays told once, whether or not the resume
+/// tells it again.
 #[test]
 fn a_resume_after_an_entry_shows_each_entry_once() {
     let marked = |value: serde_json::Value, entry: &str| SessionUpdate {
@@ -2063,7 +2016,7 @@ fn a_resume_after_an_entry_shows_each_entry_once() {
         session.attached(attach_response(JobState::Idle, 0));
         session.apply(update(user("u1")));
         session.apply(update(
-            json!({"type": "agent_message_chunk", "message": "m1", "text": "Hello wor"}),
+            json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "Hello world"}),
         ));
         for update in live_end {
             session.apply(update);
@@ -2071,14 +2024,15 @@ fn a_resume_after_an_entry_shows_each_entry_once() {
         // rho marks the entry again after a turn that saved no row.
         session.apply(marked(user("u2"), "e1"));
         session.apply(update(
-            json!({"type": "agent_message_chunk", "message": "m2", "text": "Lost"}),
+            json!({"type": "message_ended", "kind": "agent", "message": "m2", "text": "Lost"}),
         ));
 
         let cursor = session.reattach(None).expect("events arrived");
         assert_eq!(cursor.entry, Some(EntryId::new("e1")), "{case}");
         let mut resumed = attach_response(JobState::Idle, u64::try_from(replay.len()).unwrap());
-        resumed.answer.replay = Replay::Tail;
-        resumed.answer.resumed_after = Some(EntryId::new("e1"));
+        resumed.answer.replay = Replay::AfterEntry {
+            entry: EntryId::new("e1"),
+        };
         assert!(
             matches!(
                 session.attached(resumed),
@@ -2119,8 +2073,9 @@ fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
 
     session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.answer.replay = Replay::Tail;
-    resumed.answer.resumed_after = Some(EntryId::new("e1"));
+    resumed.answer.replay = Replay::AfterEntry {
+        entry: EntryId::new("e1"),
+    };
     session.attached(resumed);
     let placed: Vec<String> = session
         .take_placed_surfaces()
@@ -2141,7 +2096,9 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     };
     let mut session = Session::new(SessionId::from("s1"));
     let mut windowed = attach_response(JobState::Running, 0);
-    windowed.answer.earlier = Some(EntryId::new("e0"));
+    windowed.answer.replay = Replay::Reset {
+        earlier: Some(EntryId::new("e0")),
+    };
     session.attached(windowed);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e0")),
@@ -2149,15 +2106,16 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     });
     session.apply(update(json!({"type": "provider_request"})));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "partial"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "partial"}),
     ));
     let through = session.earlier().cloned().expect("the window left u0 out");
     // u0 came from another session, which a page says as a replay does.
-    let mut u0 = HistoryEvent::new(serde_json::from_value(user("u0")).unwrap());
-    u0.origin = Some(MessageOrigin::session(
-        rho_protocol::SessionId::new("w1"),
-        None,
-    ));
+    let mut u0: SessionEvent = serde_json::from_value(user("u0")).unwrap();
+    if let SessionEvent::UserMessage { origin, .. } = &mut u0 {
+        let wrote = MessageOrigin::session(rho_protocol::SessionId::new("w1"), None);
+        *origin = Some(Box::new(wrote));
+    }
+    let u0 = HistoryEvent::new(u0);
     let page = SessionHistoryResponse::new(vec![u0], None);
     assert_eq!(
         session.prepend_history(HistoryPage::from_wire(through, page)),
@@ -2182,8 +2140,9 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
 
     session.reattach(None).expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.answer.replay = Replay::Tail;
-    resumed.answer.resumed_after = Some(EntryId::new("e0"));
+    resumed.answer.replay = Replay::AfterEntry {
+        entry: EntryId::new("e0"),
+    };
     session.attached(resumed);
     session.apply(update(user("u1")));
     assert_eq!(texts(&session), shown);
@@ -2217,7 +2176,8 @@ fn split_conversations() -> Vec<(&'static str, Vec<Vec<serde_json::Value>>)> {
         json!({"type": "user_message", "message": "u1",
         "content": [{"type": "text", "text": "go"}]})
     };
-    let reply = || json!({"type": "agent_message_chunk", "message": "m1", "text": "done"});
+    let reply =
+        || json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"});
     vec![
         (
             "one call",
@@ -2294,7 +2254,9 @@ fn a_call_split_by_a_page_of_older_history_shows_once() {
         let window = parts.next().expect("what the session opens with");
         let mut session = Session::new(SessionId::from("s1"));
         let mut attach = attach_response(JobState::Idle, 0);
-        attach.answer.earlier = Some(EntryId::new("e0"));
+        attach.answer.replay = Replay::Reset {
+            earlier: Some(EntryId::new("e0")),
+        };
         session.attached(attach);
         let send_window = |session: &mut Session| {
             for (n, event) in window.iter().enumerate() {
@@ -2322,8 +2284,9 @@ fn a_call_split_by_a_page_of_older_history_shows_once() {
 
         session.reattach(None).expect("events arrived");
         let mut resumed = attach_response(JobState::Idle, 0);
-        resumed.answer.replay = Replay::Tail;
-        resumed.answer.resumed_after = Some(EntryId::new("e0"));
+        resumed.answer.replay = Replay::AfterEntry {
+            entry: EntryId::new("e0"),
+        };
         session.attached(resumed);
         send_window(&mut session);
         assert_eq!(texts(&session), texts(&whole), "{case}, resumed");
@@ -2352,7 +2315,9 @@ fn told(id: &str, to: &str, input: &serde_json::Value) -> SessionUpdate {
 fn a_message_opened_in_older_history_stays_a_step() {
     let mut session = Session::new(SessionId::from("s1"));
     let mut attach = attach_response(JobState::Idle, 0);
-    attach.answer.earlier = Some(EntryId::new("e0"));
+    attach.answer.replay = Replay::Reset {
+        earlier: Some(EntryId::new("e0")),
+    };
     session.attached(attach);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e0")),
@@ -2392,27 +2357,24 @@ fn what_was_said_with_a_session_leaves_out_the_rest() {
             "outcome": {"type": "answered", "text": "", "stop": "end_turn"}}))
     };
     let says = |id: &str, text: &str| {
-        update(json!({"type": "agent_message_chunk", "message": id, "text": text}))
+        update(json!({"type": "message_ended", "kind": "agent", "message": id, "text": text}))
     };
-    let from = |id: &str| {
-        Some(Origin::Session {
-            id: SessionId::from(id),
-            on: None,
-            title: None,
-        })
+    let from = |id: &str, mut prompt: SessionUpdate| {
+        if let SessionEvent::UserMessage { origin, .. } = &mut prompt.event {
+            let wrote = MessageOrigin::session(rho_protocol::SessionId::new(id), None);
+            *origin = Some(Box::new(wrote));
+        }
+        prompt
     };
     let subject = json!({"kind": "session", "id": "mac:w1"});
-    let stopped = SessionUpdate {
-        notification: Some(
-            serde_json::from_value(json!({"id": "n1", "urgency": "notable", "subject": subject,
-                "items": [{"outcome": "cancelled", "subject": subject, "text": "Cancelled"}]}))
-            .expect("a valid notification"),
-        ),
-        ..update(
+    let stopped = about(
+        json!({"id": "n1", "urgency": "notable", "subject": subject,
+                "items": [{"outcome": "cancelled", "subject": subject, "text": "Cancelled"}]}),
+        update(
             json!({"type": "card", "title": "Cancelled", "markdown": "", "plain": "",
             "tone": "neutral"}),
-        )
-    };
+        ),
+    );
     let waits = json!({"action": "wait", "session": "mac:w1"});
     let starts = json!({"action": "new", "prompt": "Port it."});
     for event in [
@@ -2424,19 +2386,13 @@ fn what_was_said_with_a_session_leaves_out_the_rest() {
         says("m1", "for the person"),
         answered("t1"),
         turn_starts("t2"),
-        SessionUpdate {
-            origin: from("w1"),
-            ..asked("u2", "Which branch?")
-        },
+        from("w1", asked("u2", "Which branch?")),
         says("m2", "Let me look."),
         asked("u3", "and be quick"),
         says("m3", "On main."),
         answered("t2"),
         turn_starts("t3"),
-        SessionUpdate {
-            origin: from("w2"),
-            ..asked("u4", "someone else")
-        },
+        from("w2", asked("u4", "someone else")),
         says("m4", "for someone else"),
         answered("t3"),
         stopped,
@@ -2458,13 +2414,13 @@ fn what_was_said_with_a_session_leaves_out_the_rest() {
 fn card_about(id: &str, subject: &serde_json::Value, body: &str) -> SessionUpdate {
     let info = json!({"id": id, "urgency": "notable", "subject": subject,
         "items": [{"outcome": "completed", "subject": subject, "text": "Done"}]});
-    SessionUpdate {
-        notification: Some(serde_json::from_value(info).expect("a valid notification")),
-        ..update(
+    about(
+        info,
+        update(
             json!({"type": "card", "title": "Done", "markdown": body, "plain": body,
             "tone": "neutral"}),
-        )
-    }
+        ),
+    )
 }
 
 /// Cards about the same job are one story, but not those that only say the
@@ -2481,8 +2437,11 @@ fn a_story_joins_only_what_is_about_one_thing() {
         ("n4", &answer, "Tomorrow"),
     ] {
         let mut card = card_about(id, subject, body);
-        if let Some(info) = card.notification.as_mut().filter(|_| subject == &answer) {
-            info.answers = vec![NotificationAnswer::new(None, body)];
+        if let SessionEvent::Card { display, .. } = &mut card.event {
+            let info = display.as_mut().and_then(|shown| shown.info.as_mut());
+            if let Some(info) = info.filter(|_| subject == &answer) {
+                info.answers = vec![NotificationAnswer::new(None, body)];
+            }
         }
         session.apply(card);
     }
@@ -2507,7 +2466,7 @@ fn a_bots_story_has_what_it_sent() {
             json!({"type": "tool_call", "id": "c1", "title": "message_channel", "kind": "other",
             "status": "completed", "raw_input": {"text": "The build is green."}}),
         ),
-        update(json!({"type": "agent_message_chunk", "message": "m1", "text": "Done."})),
+        update(json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "Done."})),
     ] {
         session.apply(event);
     }
@@ -2597,15 +2556,15 @@ fn only_the_persons_answers_are_theirs() {
         }
         let text = format!("{}\n{{}}", subtitle.unwrap_or("answer → session"));
         let mut session = session();
-        session.apply(SessionUpdate {
-            notification: Some(serde_json::from_value(info).expect("a valid notification")),
-            ..update(
+        session.apply(about(
+            info,
+            update(
                 json!({"type": "card", "title": "Which color?", "markdown": text,
                 "plain": text, "tone": "neutral", "display": {"title": "Which color?",
                     "sender": "answer", "recipient": "session", "delivery": "received",
                     "tone": "neutral", "subtitle": subtitle, "body": "{}", "details": []}}),
-            )
-        });
+            ),
+        ));
         let Some(Entry::Notice(card)) = session.entries().last() else {
             panic!("a card");
         };
@@ -2618,19 +2577,20 @@ fn only_the_persons_answers_are_theirs() {
 fn reminder() -> SessionUpdate {
     let info = json!({"id": "n1", "urgency": "routine",
         "subject": {"kind": "reminder"}, "items": []});
-    SessionUpdate {
-        notification: Some(serde_json::from_value(info).expect("a valid notification")),
-        ..update(json!({"type": "card", "title": "Reminded", "markdown": "",
-            "plain": "", "tone": "neutral"}))
-    }
+    about(
+        info,
+        update(json!({"type": "card", "title": "Reminded", "markdown": "",
+            "plain": "", "tone": "neutral"})),
+    )
 }
 
 /// Rho reminds a bot once it has answered, unlike any other card within the
 /// turn: what the bot does next is no turn of its own.
 #[test]
 fn a_reminder_begins_no_turn() {
-    let reply =
-        |id: &str| update(json!({"type": "agent_message_chunk", "message": id, "text": id}));
+    let reply = |id: &str| {
+        update(json!({"type": "message_ended", "kind": "agent", "message": id, "text": id}))
+    };
     let mut session = session();
     let prompt = update(json!({"type": "user_message", "message": "u0",
         "content": [{"type": "text", "text": "go"}]}));
@@ -2651,7 +2611,8 @@ fn older_history_wakes_the_turn_the_window_starts_in() {
             "tone": "neutral"})
     };
     let live = |events: Vec<serde_json::Value>| events.into_iter().map(update).collect::<Vec<_>>();
-    let reply = |id: &str| json!({"type": "agent_message_chunk", "message": id, "text": id});
+    let reply =
+        |id: &str| json!({"type": "message_ended", "kind": "agent", "message": id, "text": id});
     let prompt = json!({"type": "user_message", "message": "u0",
         "content": [{"type": "text", "text": "go"}]});
     let cases = [
@@ -2677,7 +2638,9 @@ fn older_history_wakes_the_turn_the_window_starts_in() {
     for (case, paged, windowed, kinds) in cases {
         let mut session = Session::new(SessionId::from("s1"));
         let mut attach = attach_response(JobState::Idle, 0);
-        attach.answer.earlier = Some(EntryId::new("e0"));
+        attach.answer.replay = Replay::Reset {
+            earlier: Some(EntryId::new("e0")),
+        };
         session.attached(attach);
         for (n, event) in windowed.into_iter().enumerate() {
             session.apply(SessionUpdate {
@@ -2737,16 +2700,15 @@ fn a_replay_with_times_gives_them_to_what_had_none() {
 fn a_card_sent_again_stays_one_row() {
     let card = |at: i64| SessionUpdate {
         at: DateTime::from_timestamp_millis(at),
-        notification: Some(
-            serde_json::from_value(json!({"id": "n-1", "urgency": "needs_you",
+        ..about(
+            json!({"id": "n-1", "urgency": "needs_you",
                 "subject": {"kind": "process", "id": "p-1"},
                 "items": [{"outcome": "failed", "subject": {"kind": "process", "id": "p-1"},
-                    "text": "Failed · build"}]}))
-            .expect("a valid notification"),
-        ),
-        ..update(
-            json!({"type": "card", "title": "Failed · build", "markdown": "",
+                    "text": "Failed · build"}]}),
+            update(
+                json!({"type": "card", "title": "Failed · build", "markdown": "",
             "plain": "", "tone": "error"}),
+            ),
         )
     };
     let mut session = session();
@@ -2782,17 +2744,14 @@ fn a_cards_item_is_as_urgent_as_rho_says_or_as_its_card() {
         item
     });
     let mut session = session();
-    session.apply(SessionUpdate {
-        notification: Some(
-            serde_json::from_value(json!({"id": "n-1", "urgency": "needs_you",
-                "subject": subject, "items": items}))
-            .expect("a valid notification"),
-        ),
-        ..update(
+    session.apply(about(
+        json!({"id": "n-1", "urgency": "needs_you",
+                "subject": subject, "items": items}),
+        update(
             json!({"type": "card", "title": "New commits, checks failed",
             "markdown": "", "plain": "", "tone": "error"}),
-        )
-    });
+        ),
+    ));
     let [Entry::Notice(notice)] = session.entries() else {
         panic!("one card: {:?}", session.entries());
     };
@@ -2842,10 +2801,7 @@ fn browsing(session: &mut Session) {
             browser: Box::new(browser),
         },
         at: None,
-        notification: None,
         after_entry: None,
-        about: None,
-        origin: None,
     });
 }
 
@@ -2991,7 +2947,9 @@ fn a_fetched_item_fills_its_call_again_after_a_replay_and_in_a_page() {
     // A windowed reset leaves the call out, for a page to bring back.
     session.reattach(None);
     let mut windowed = attach_response(JobState::Idle, 1);
-    windowed.answer.earlier = Some(EntryId::new("e0"));
+    windowed.answer.replay = Replay::Reset {
+        earlier: Some(EntryId::new("e0")),
+    };
     session.attached(windowed);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e0")),
@@ -3022,27 +2980,17 @@ fn a_moved_files_fetched_diffs_pair_up_as_one_move() {
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "apply_patch",
         "kind": "edit", "status": "completed",
-        "content": [
-            {"type": "deferred", "kind": "diff", "bytes": 20_000, "item": "t1.old"},
-            {"type": "deferred", "kind": "diff", "bytes": 20_000, "item": "t1.new"},
-            {"type": "moved", "from": "/w/old.rs", "path": "/w/new.rs"}]}),
+        "content": [{"type": "deferred", "kind": "diff", "bytes": 20_000, "item": "t1.move"}]}),
     ));
-    let old = rho_protocol::ToolContent::Diff {
-        path: PathBuf::from("/w/old.rs"),
-        old_text: Some("fn walk() {}\n".to_owned()),
-        new_text: String::new(),
-        deleted: true,
-    };
-    let new = rho_protocol::ToolContent::Diff {
+    let moved = rho_protocol::ToolContent::Diff {
         path: PathBuf::from("/w/new.rs"),
-        old_text: None,
+        old_text: Some("fn walk() {}\n".to_owned()),
         new_text: "fn walk() {}\n".to_owned(),
         deleted: false,
+        moved_from: Some(PathBuf::from("/w/old.rs")),
     };
-    for (item, diff) in [("t1.old", old), ("t1.new", new)] {
-        let item = OutputRef(rho_protocol::ToolOutputRef::new(item));
-        session.fill_output(&item, FetchedOutput(diff));
-    }
+    let item = OutputRef(rho_protocol::ToolOutputRef::new("t1.move"));
+    session.fill_output(&item, FetchedOutput(moved));
     let [Entry::Tool(tool)] = session.entries() else {
         panic!("one call");
     };
@@ -3055,6 +3003,13 @@ fn a_moved_files_fetched_diffs_pair_up_as_one_move() {
     }
 }
 
+/// The session's options once Claude Code runs it.
+fn on_claude() -> serde_json::Value {
+    let mut options = options();
+    options.engine = rho_protocol::AgentRuntime::ClaudeCli;
+    json!({"type": "options_changed", "options": options})
+}
+
 /// A switch asks first only when it hands the conversation off: another
 /// model, on rho's loop, with a prompt or reply since the last handoff
 /// that finished, or a turn under way, whose handoff waits for its end.
@@ -3064,25 +3019,24 @@ fn a_switch_asks_only_when_it_hands_off() {
     let other = ModelRef::new("a", "org/y");
     let status = |status| json!({"type": "compaction", "id": "h1", "status": status});
     // `/handoff`'s: it starts over on the same model.
-    let handoff = [
-        status(json!({"type": "started", "trigger": "handoff"})),
-        json!({"type": "handoff", "compaction": "h1", "handoff": {
-            "from": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}},
-            "to": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}}}}),
-    ];
-    let done = status(
-        json!({"type": "completed", "counts": {"previous_messages": 2,
-        "current_messages": 1, "previous_tokens": 20, "current_tokens": 10}}),
-    );
+    let moved = json!({
+        "from": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}},
+        "to": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}}});
+    let handoff = [status(
+        json!({"type": "started", "trigger": "handoff", "handoff": moved}),
+    )];
+    let done = status(json!({"type": "completed", "handoff": moved,
+        "counts": {"previous_messages": 2, "current_messages": 1,
+            "previous_tokens": 20, "current_tokens": 10}}));
     let failed = status(json!({"type": "failed", "error": "rate limited"}));
     let turn = [
         json!({"type": "user_message", "message": "u1",
             "content": [{"type": "text", "text": "go"}]}),
-        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"}),
         json!({"type": "turn_ended", "turn": "t1",
             "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}}),
     ];
-    let claude = json!({"type": "engine", "engine": "claude-cli", "capabilities": []});
+    let claude = on_claude();
     let ask = |after_turn| {
         Some(HandoffAsk {
             from: current.clone(),
@@ -3146,18 +3100,18 @@ fn a_switch_asks_only_when_it_hands_off() {
 /// made some since the handoff that brought it there; rho's own stay.
 #[test]
 fn a_switch_back_to_rho_says_when_tool_calls_leave_the_chat() {
-    let said = json!({"type": "agent_message_chunk", "message": "m1", "text": "done"});
+    let said = json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "done"});
     let call = |id: &str| {
         json!({"type": "tool_call", "id": id, "name": "bash", "title": "ls",
             "kind": "execute", "status": "completed"})
     };
+    let moved = json!({
+        "from": {"runtime": "rho", "model": {"provider": "b", "model": "x"}},
+        "to": {"runtime": "claude-cli", "model": {"provider": "a", "model": "org/x"}}});
     let handoff = [
         json!({"type": "compaction", "id": "h1",
-            "status": {"type": "started", "trigger": "handoff"}}),
-        json!({"type": "handoff", "compaction": "h1", "handoff": {
-            "from": {"runtime": "rho", "model": {"provider": "b", "model": "x"}},
-            "to": {"runtime": "claude-cli", "model": {"provider": "a", "model": "org/x"}}}}),
-        json!({"type": "compaction", "id": "h1", "status": {"type": "completed",
+            "status": {"type": "started", "trigger": "handoff", "handoff": moved}}),
+        json!({"type": "compaction", "id": "h1", "status": {"type": "completed", "handoff": moved,
             "counts": {"previous_messages": 2, "current_messages": 1,
                 "previous_tokens": 20, "current_tokens": 10}}}),
     ];
@@ -3172,7 +3126,7 @@ fn a_switch_back_to_rho_says_when_tool_calls_leave_the_chat() {
     ] {
         let mut session = Session::new(SessionId::from("s1"));
         session.attached(attach_response(JobState::Idle, 0));
-        let claude = json!({"type": "engine", "engine": "claude-cli", "capabilities": []});
+        let claude = on_claude();
         for event in [&before[..], &handoff[..], &[claude], &after[..]].concat() {
             session.apply(update(event));
         }
@@ -3274,7 +3228,7 @@ fn a_failure_finds_its_turn_or_no_turn() {
     session.apply(turn_starts("t2"));
     session.apply(asked("u2", "two"));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m2", "text": "done"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m2", "text": "done"}),
     ));
     session.apply(update(json!({"type": "turn_ended", "turn": "t2",
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
@@ -3311,7 +3265,7 @@ fn a_turn_end_marks_no_turn_but_its_own() {
     session.apply(turn_starts("t3"));
     session.apply(asked("u3", "three"));
     session.apply(update(
-        json!({"type": "agent_message_chunk", "message": "m3", "text": "First,"}),
+        json!({"type": "message_ended", "kind": "agent", "message": "m3", "text": "First,"}),
     ));
     session.apply(update(
         json!({"type": "card", "title": "Done", "markdown": "",
@@ -3342,7 +3296,7 @@ fn prompt_at(second: u32, id: &str) -> SessionUpdate {
 fn reply_at(second: u32, id: &str) -> SessionUpdate {
     at_second(
         second,
-        json!({"type": "agent_message_chunk", "message": id, "text": "So,"}),
+        json!({"type": "message_ended", "kind": "agent", "message": id, "text": "So,"}),
     )
 }
 
@@ -3687,8 +3641,9 @@ fn a_resume_tells_the_ends_it_missed() {
     ];
     let events = u64::try_from(replay.len()).expect("a few events");
     let mut resumed = attach_response(JobState::Running, events);
-    resumed.answer.replay = Replay::Tail;
-    resumed.answer.resumed_after = Some(EntryId::new("e1"));
+    resumed.answer.replay = Replay::AfterEntry {
+        entry: EntryId::new("e1"),
+    };
     session.attached(resumed);
     for sent in replay {
         session.apply(sent);
@@ -3720,7 +3675,7 @@ fn a_replayed_turn_end_claims_only_what_it_can_tell() {
     let asked = || timed(asked("u1", "one"), "2026-09-22T07:30:00Z");
     let output = |event: serde_json::Value| timed(update(event), "2026-09-22T07:30:04Z");
     let tool = json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"});
-    let reply = json!({"type": "agent_message_chunk", "message": "m1", "text": "Done."});
+    let reply = json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "Done."});
     let cases = [
         ("answered", Some(reply), None, Some(4)),
         ("at work", Some(tool), Some(failed()), Some(4)),
@@ -3752,8 +3707,9 @@ fn a_replayed_turn_end_claims_only_what_it_can_tell() {
 #[test]
 fn a_turn_joined_midway_says_it_was_stopped() {
     let mut session = Session::new(SessionId::from("s1"));
-    let reply =
-        |id: &str| update(json!({"type": "agent_message_chunk", "message": id, "text": "So,"}));
+    let reply = |id: &str| {
+        update(json!({"type": "message_ended", "kind": "agent", "message": id, "text": "So,"}))
+    };
     session.attached(attach_response(JobState::Running, 5));
     session.apply(asked("u1", "one"));
     session.apply(reply("m1"));
@@ -3831,12 +3787,10 @@ fn a_failed_turn_offers_its_prompt_again_only_if_it_ran_no_tools() {
             .extend(extra.as_object().expect("an object").clone());
         update(event)
     };
-    let by_rho = SessionUpdate {
-        origin: Some(Origin::Rho(RhoNotice::Restart)),
-        ..prompt(json!({}))
-    };
+    let by_rho = prompt(json!({"origin": {"kind": "rho", "notice": "restart"}}));
     let tool = json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"});
-    let reply = json!({"type": "agent_message_chunk", "message": "m1", "text": "First,"});
+    let reply =
+        json!({"type": "message_ended", "kind": "agent", "message": "m1", "text": "First,"});
     let whole = Prompt::from_wire(
         &serde_json::from_value::<Vec<_>>(json!([{"type": "text", "text": "go"}, image]))
             .expect("content blocks"),
@@ -3944,7 +3898,9 @@ fn chat_marks_follow_the_last_words_and_the_last_choice() {
     let pending = Marks::new(session.entries(), session.queue(), choice.about());
     assert!(!pending.get(post).unwrap().taken);
     let mut sent = prompt_at(3, "mine");
-    sent.about = choice.about().cloned().map(Box::new);
+    if let SessionEvent::UserMessage { about, .. } = &mut sent.event {
+        *about = choice.about().cloned().map(Box::new);
+    }
     session.apply(sent);
     session.apply(update(json!({"type":"tool_call","id":"r","title":"react","kind":"other","status":"completed","raw_input":{"emoji":"🎉"}})));
     let marks = Marks::new(session.entries(), session.queue(), []);

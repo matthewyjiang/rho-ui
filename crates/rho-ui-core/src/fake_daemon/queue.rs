@@ -329,7 +329,7 @@ impl Fake {
         let command = text
             .strip_prefix('/')
             .and_then(|rest| rest.split(' ').next());
-        let listed = session.settings.options().commands;
+        let listed = session.options().commands;
         if command.is_some_and(|name| listed.iter().any(|listed| listed.name == name)) {
             return Err(busy);
         }
