@@ -90,7 +90,9 @@ impl FakeDaemon {
                 Delivered::Tell("prompt", counts, "Skip the blank lines.", Ok(())),
                 Delivered::Tell("prompt", ("tally", "Count the words"), "Wait.", Ok(())),
             ],
-            "Both know.",
+            // A clip that isn't there: its viewer then stands still, whatever
+            // the browser plays.
+            "Both know.\n\n```video\ncounts.mp4\n```",
         );
         // Saved, so not Done: its row stays under Working.
         let mut state = fake.service.lock();
