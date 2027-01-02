@@ -25,9 +25,6 @@ impl RhoApp {
             let Some(mut feed) = follow(&this, &daemon, &machine, cx).await else {
                 return;
             };
-            // Kept while a session waits: jobs that change more often than it
-            // runs would otherwise put it off for good.
-            let mut awaited = None;
             loop {
                 let read = feed.refresh().await;
                 let shown = match read {
@@ -49,32 +46,26 @@ impl RhoApp {
                 if shown.is_err() {
                     return;
                 }
+                let now = cx.background_executor().now();
                 let timer = |wait| cx.background_executor().timer(wait);
-                let woke = match feed.next_wait(&read) {
+                let changed = match feed.next_wait(&read, now) {
                     FeedWait::Timer(wait) => {
                         timer(wait).await;
                         None
                     }
-                    FeedWait::Changed(None) => {
-                        awaited = None;
-                        Some(feed.changed().await)
-                    }
+                    FeedWait::Changed(None) => Some(feed.changed().await),
                     FeedWait::Changed(Some(wait)) => {
-                        let due = awaited.get_or_insert_with(|| timer(wait));
-                        match future::select(pin!(feed.changed()), due).await {
+                        match future::select(pin!(feed.changed()), timer(wait)).await {
                             Either::Left((changed, _)) => Some(changed),
                             Either::Right(_) => None,
                         }
                     }
                 };
-                match woke {
+                match changed {
                     // The event pump reports the connection's end.
                     Some(Err(_)) => return,
                     Some(Ok(())) => {}
-                    None => {
-                        awaited = None;
-                        feed.elapsed();
-                    }
+                    None => feed.elapsed(),
                 }
             }
         })

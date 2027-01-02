@@ -111,3 +111,27 @@ pub fn set_prs(set: &SessionPullRequests) -> impl Iterator<Item = SetPr<'_>> {
     });
     branch.into_iter().chain(linked).chain(repos)
 }
+
+/// The branches the daemon looks up for `set`: the session's own, and those
+/// of the repositories its folder holds.
+pub fn branches(set: &SessionPullRequests) -> impl Iterator<Item = &BranchPullRequest> {
+    let repos = set.repos.iter().map(|repo| &repo.branch);
+    set.branch.iter().chain(repos)
+}
+
+/// Whether the daemon is still looking up `branch`, with no trouble to say
+/// why it can't.
+pub fn is_looking(branch: &BranchPullRequest) -> bool {
+    matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
+}
+
+/// Whether the daemon is still looking up something of `set`, with no
+/// trouble to say why it can't: it will have an answer in seconds.
+pub fn still_looking(set: &SessionPullRequests) -> bool {
+    let branch = branches(set).any(is_looking);
+    let linked = set
+        .linked
+        .iter()
+        .any(|linked| linked.summary.is_none() && linked.trouble.is_none());
+    branch || linked
+}

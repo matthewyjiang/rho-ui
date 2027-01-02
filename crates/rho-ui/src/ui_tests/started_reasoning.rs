@@ -86,7 +86,7 @@ fn scrolls_to_the_mode_on_a_short_page(ui: &mut Harness) {
 fn retitle_lead(ui: &mut Harness, source: &'static str, title: &str) {
     ui.fake().retitle("release", title);
     ui.fake().say_sessions_changed();
-    advance_until(ui, crate::app::REREAD, "the new title", |ui| {
+    advance_until(ui, rho_ui_core::REREAD, "the new title", |ui| {
         ui.label(source).as_deref() == Some(title)
     });
 }

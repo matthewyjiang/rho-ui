@@ -4,11 +4,11 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    found_pr, same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest,
+    found_pr, is_looking, same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest,
     PullRequestId, PullRequestSummary, PullRequestTrouble,
 };
 
-use super::{is_looking, not_connected, on, unserved, PullRequests, Serving, Shown, Which};
+use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
 use crate::{
     forge,
     machines::{MachineId, SessionKey},

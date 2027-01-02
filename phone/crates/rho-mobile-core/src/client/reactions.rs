@@ -243,7 +243,7 @@ impl MachineLink {
                     .any(|p| p.reaction.follows(&reaction, receipt));
                 if let Prompted::Began(turn) = receipt {
                     open.session.turn_began(turn, after.as_ref());
-                    self.relist.notify_one();
+                    self.relist.now.notify_one();
                 }
             }
             let finished = queue.is_empty();

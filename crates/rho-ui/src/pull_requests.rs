@@ -18,9 +18,9 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    found_pr, marking_prs, same_pr,
+    branches, found_pr, marking_prs, pull_requests_every, same_pr,
     session_list::{Check, PrTree, TreePr},
-    set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
+    set_prs, still_looking, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
     ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestArtifact,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
     PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequests,
@@ -53,16 +53,6 @@ mod reading;
 /// time (rho's `crates/rho/src/app/pull_requests/interest.rs`).
 const SHOW_EVERY: Duration = Duration::from_secs(30);
 
-/// How often a machine's listed sessions are listed again while the window
-/// has the focus. A `list` reads no GitHub: it answers from the daemon's
-/// last read and runs `git` twice a session, 3 to 4 ms each, so about
-/// 0.2 s of `git` a minute for 30 rows; [`ENDED_EVERY`] spares it most of
-/// a lead's tree. Nothing pushes a change to a session rho-ui lists but
-/// doesn't follow, so this is how far a row trails the daemon's read; it
-/// renews the daemon's 10-minute lease ten times over. Unfocused, only a
-/// change in the work lists ([`PullRequests::work_changed`]).
-const LIST_EVERY: Duration = Duration::from_secs(60);
-
 /// How often a session that rests is listed ([`MachinePrs::rests`]). In a
 /// lead's tree of 224 sessions 161 do, which spares rho 3.31 half its work
 /// for the list: 165 ms of CPU a minute instead of 353. It is within the
@@ -71,18 +61,11 @@ const LIST_EVERY: Duration = Duration::from_secs(60);
 /// from elsewhere within about 6.
 const ENDED_EVERY: Duration = Duration::from_mins(5);
 
-/// How long a session is listed every [`LIST_EVERY`] after its last work,
+/// How long a session is listed every [`rho_ui_core::PULL_REQUESTS_EVERY`] after its last work,
 /// before it may rest: the daemon looks its branch up only every 5 minutes
 /// (rho's `LISTED_POLL`), so a pull request the work opened may take that
 /// long to be found, and a list more to show.
 const RESTS_AFTER: Duration = Duration::from_mins(7);
-
-/// How often a machine is listed again instead of [`LIST_EVERY`] while
-/// its last answer holds a listed session still looking, with no trouble:
-/// a daemon's first read of 100 summaries took 3.0 s, and the marks of a
-/// just-started app shouldn't wait a minute. It ends by itself: a read
-/// that fails sets a trouble.
-const LOOKING_EVERY: Duration = Duration::from_secs(5);
 
 /// The hosts whose PRs open here before a machine lists its forges, as every
 /// rho serves them; the others wait for the list.
@@ -343,30 +326,6 @@ pub(crate) fn not_connected(machine: &MachineId) -> SharedString {
     format!("Not connected to {on}.").into()
 }
 
-/// The branches the daemon looks up for `set`: the session's own, and those
-/// of the repositories its folder holds.
-fn branches(set: &SessionPullRequests) -> impl Iterator<Item = &BranchPullRequest> {
-    let repos = set.repos.iter().map(|repo| &repo.branch);
-    set.branch.iter().chain(repos)
-}
-
-/// Whether the daemon is still looking up `branch`, with no trouble to say
-/// why it can't.
-fn is_looking(branch: &BranchPullRequest) -> bool {
-    matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
-}
-
-/// Whether the daemon is still looking up something of `set`, with no
-/// trouble to say why it can't: it will have an answer in seconds.
-fn still_looking(set: &SessionPullRequests) -> bool {
-    let branch = branches(set).any(is_looking);
-    let linked = set
-        .linked
-        .iter()
-        .any(|linked| linked.summary.is_none() && linked.trouble.is_none());
-    branch || linked
-}
-
 /// Whether nothing of `set` is left to change but by a new link or one
 /// reopened: every pull request in it merged or closed, and none is
 /// watched, looked up or in trouble.
@@ -517,10 +476,10 @@ impl MachinePrs {
         self.is_gone(session) != was
     }
 
-    /// Whether the daemon is still looking up something of `session`.
-    fn is_looking(&self, session: &SessionId) -> bool {
-        !self.left_out.contains_key(session)
-            && self.sessions.get(session).is_some_and(still_looking)
+    /// `session`'s set, unless the last list left it out.
+    fn answered_set(&self, session: &SessionId) -> Option<&SessionPullRequests> {
+        let is_left_out = self.left_out.contains_key(session);
+        self.sessions.get(session).filter(|_| !is_left_out)
     }
 
     /// A request sent now.
@@ -615,7 +574,7 @@ impl MachinePrs {
 /// Each session's pull requests, as each machine's daemon serves them.
 /// Two request loops keep the daemons reading what is on screen: `list`
 /// per machine for the sidebar and child cards, every
-/// [`LIST_EVERY`], and `show` for the Pull request surface, every
+/// [`rho_ui_core::PULL_REQUESTS_EVERY`], and `show` for the Pull request surface, every
 /// [`SHOW_EVERY`]. Each runs one request at a time: a request asked for
 /// while one is in flight is folded into one more after it. Neither runs
 /// while the window is unfocused, for a machine that isn't connected, or
@@ -858,7 +817,7 @@ impl PullRequests {
     /// `session` is followed from this attach or observe on, so changes to
     /// its set arrive as events. rho sends none for a change made before,
     /// so one since the last list would wait for the next, up to
-    /// [`LIST_EVERY`]: its machine is listed now. While the window is
+    /// [`rho_ui_core::PULL_REQUESTS_EVERY`]: its machine is listed now. While the window is
     /// unfocused nothing is listed, and the next list waits for its period.
     pub(crate) fn followed(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
         if self.reads_unlinked(&session.machine) {
@@ -1490,21 +1449,11 @@ impl PullRequests {
             .is_some_and(|entry| entry.list.is_running())
     }
 
-    /// How often `machine` is listed: [`LOOKING_EVERY`] while its last
-    /// answer holds a listed session still looking, else [`LIST_EVERY`].
+    /// How often `machine` is listed, by what its last answer holds.
     fn list_period(&self, machine: &MachineId) -> Duration {
-        let Some(entry) = self.machines.get(machine) else {
-            return LIST_EVERY;
-        };
-        let mut listed = self
-            .listed
-            .iter()
-            .filter(|session| session.machine == *machine);
-        if listed.any(|session| entry.is_looking(&session.id)) {
-            LOOKING_EVERY
-        } else {
-            LIST_EVERY
-        }
+        let entry = self.machines.get(machine);
+        let listed = self.listed.iter().filter(|it| it.machine == *machine);
+        pull_requests_every(listed.filter_map(|session| entry?.answered_set(&session.id)))
     }
 
     /// Lists `machine`'s listed sessions now if they are due, else once
@@ -1666,7 +1615,7 @@ impl PullRequests {
 #[cfg(test)]
 mod tests {
     use rho_ui_core::{
-        PullRequestLinkOrigin, PullRequestRollup, PullRequestTrouble, RepoPullRequest,
+        BranchLookup, PullRequestLinkOrigin, PullRequestRollup, PullRequestTrouble, RepoPullRequest,
     };
 
     use super::*;

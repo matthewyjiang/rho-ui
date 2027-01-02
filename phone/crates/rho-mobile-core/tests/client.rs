@@ -4550,7 +4550,7 @@ fn agents_list_a_leads_tree_and_an_orchestrators_workers() {
 }
 
 /// The daemon says its saved sessions changed in a way no job does, as those
-/// of a machine linked with it do: the phone lists them again.
+/// of a machine linked with it do: the phone lists them again, once the daemon has rested.
 #[test]
 fn sessions_changed_with_no_job_are_listed_again() {
     let machine = Machine1::start(Script::default());
@@ -4567,8 +4567,15 @@ fn sessions_changed_with_no_job_are_listed_again() {
         machine
             .fake
             .save_session("theirs", Path::new("/w/b"), "Theirs");
-        machine.fake.say_sessions_changed();
+        // A busy daemon says it many times a second.
+        let lists = machine.fake.detailed_lists();
+        for _ in 0..5 {
+            machine.fake.say_sessions_changed();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(machine.fake.detailed_lists(), lists, "it rests first");
         listed(&client, "the other machine's session", has("theirs")).await;
+        assert_eq!(machine.fake.detailed_lists(), lists + 1, "one for all");
     });
 }
 

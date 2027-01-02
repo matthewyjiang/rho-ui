@@ -3,7 +3,7 @@
 //! rho-ui-core's `JobFeed` says, refreshed when it pushes a change or its
 //! timer runs out ([`JobFeed::next_wait`]), and its saved sessions again
 //! whenever the sessions at work change, as a turn that started or ended
-//! may have saved one, or when asked, as after a mark changed.
+//! may have saved one, or as [`Relist`] says.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -12,8 +12,8 @@ use std::{
 };
 
 use rho_ui_core::{
-    BranchLookup, Daemon, DaemonError, FeedWait, JobFeed, Jobs, PullRequestError, SessionId,
-    SessionListing, SessionPullRequests,
+    pull_requests_every, rest_after, Daemon, DaemonError, FeedWait, JobFeed, Jobs,
+    PullRequestError, SessionId, SessionListing, SessionPullRequests, PULL_REQUESTS_EVERY,
 };
 use tokio::sync::{watch, Notify};
 
@@ -37,12 +37,11 @@ pub(crate) struct PullRequestList {
 }
 
 /// Follows the job list on `daemon`, with the saved sessions, and gives
-/// `report` each read, or why it failed, until the connection ends. Each
-/// note on `relist` lists the saved sessions again at once, as after a
-/// mark changed, however many came meanwhile.
+/// `report` each read, or why it failed, until the connection ends. `relist`
+/// has the saved sessions listed again.
 pub(crate) async fn follow(
     daemon: &Daemon,
-    relist: &Notify,
+    relist: &Relist,
     pull_request_events: &Mutex<HashMap<SessionId, u64>>,
     report: impl Fn(Result<Read, String>),
     enrich: impl Fn(PullRequestList),
@@ -51,7 +50,7 @@ pub(crate) async fn follow(
     // back either the first list or subsequent changes to it.
     let (sessions, mut latest) = watch::channel(Vec::new());
     let enrichments = async {
-        let mut reads = PullRequestReads::default();
+        let mut reads = PullRequestReads::new();
         loop {
             tokio::select! {
                 changed = latest.changed() => if changed.is_err() { return; },
@@ -73,7 +72,7 @@ pub(crate) async fn follow(
 
 async fn follow_lists(
     daemon: &Daemon,
-    relist: &Notify,
+    relist: &Relist,
     sessions: watch::Sender<Vec<SessionId>>,
     report: impl Fn(Result<Read, String>),
 ) {
@@ -92,8 +91,9 @@ async fn follow_lists(
     // before the first listing.
     let mut working = None;
     let mut saved_sessions = BTreeSet::new();
-    let mut awaited = AwaitedRead::default();
+    let mut rests = Rests::default();
     loop {
+        let began = tokio::time::Instant::now();
         let read = read(
             daemon,
             &mut feed,
@@ -102,11 +102,14 @@ async fn follow_lists(
             &sessions,
         )
         .await;
+        if let Ok((Read { saved: Some(_), .. }, _)) = &read {
+            rests.listed(began.elapsed());
+        }
         let waiting: Result<(), &DaemonError> = match &read {
             Ok((_, None)) => Ok(()),
             Ok((_, Some(error))) | Err(error) => Err(error),
         };
-        let wait = feed.next_wait(&waiting);
+        let wait = feed.next_wait(&waiting, tokio::time::Instant::now().into_std());
         match read {
             Ok((mut read, failed)) => {
                 read.failed = failed.map(|error| error.to_string());
@@ -118,25 +121,29 @@ async fn follow_lists(
         let woke = match wait {
             FeedWait::Timer(wait) => tokio::select! {
                 () = tokio::time::sleep(wait) => Woke::Timer,
-                () = relist.notified() => Woke::Relist,
+                () = relist.now.notified() => Woke::Relist,
+                () = rests.over(&relist.changed) => Woke::Rested,
             },
             FeedWait::Changed(timer) => tokio::select! {
                 changed = feed.changed() => if changed.is_ok() { Woke::Changed } else { Woke::Closed },
-                () = sleep(awaited.due_in(timer)) => Woke::Timer,
-                () = relist.notified() => Woke::Relist,
+                () = sleep(timer) => Woke::Timer,
+                () = relist.now.notified() => Woke::Relist,
+                () = rests.over(&relist.changed) => Woke::Rested,
             },
         };
         match woke {
             Woke::Closed => return,
             Woke::Changed => {}
             Woke::Timer => {
-                awaited = AwaitedRead::default();
                 feed.elapsed();
+            }
+            Woke::Rested => {
+                rests.told = false;
+                working = None;
             }
             // A relist restarts the wait, so what its timer would have
             // made due is due now too.
             Woke::Relist => {
-                awaited = AwaitedRead::default();
                 feed.elapsed();
                 working = None;
             }
@@ -144,21 +151,41 @@ async fn follow_lists(
     }
 }
 
-/// When the background work a session waits on is read again. The jobs'
-/// changes don't put it off: on a busy machine they come more often than it
-/// is due.
+/// Has the saved sessions listed again.
 #[derive(Debug, Default)]
-struct AwaitedRead {
-    due: Option<tokio::time::Instant>,
+pub(crate) struct Relist {
+    /// At once, as after a change made here.
+    pub(crate) now: Notify,
+    /// Once the daemon has rested since the last list, as it says itself
+    /// that they changed, which a busy one may many times a second.
+    pub(crate) changed: Notify,
 }
 
-impl AwaitedRead {
-    /// How long until it is due, `wait` after it was first asked for; never
-    /// while the feed sets no `wait`.
-    fn due_in(&mut self, wait: Option<Duration>) -> Option<Duration> {
-        let now = tokio::time::Instant::now();
-        self.due = wait.map(|wait| self.due.unwrap_or(now + wait));
-        self.due.map(|due| due.saturating_duration_since(now))
+/// The rest between two lists that only the daemon's word asks for.
+#[derive(Debug, Default)]
+struct Rests {
+    until: Option<tokio::time::Instant>,
+    /// Whether the daemon said that they changed since the last list.
+    told: bool,
+}
+
+impl Rests {
+    /// A list that `took` so long ended, with what was said until it began.
+    fn listed(&mut self, took: Duration) {
+        self.until = Some(tokio::time::Instant::now() + rest_after(took));
+        self.told = false;
+    }
+
+    /// Waits until the daemon says they `changed`, and has rested. Dropped
+    /// early, it still knows what was said.
+    async fn over(&mut self, changed: &Notify) {
+        if !self.told {
+            changed.notified().await;
+            self.told = true;
+        }
+        if let Some(until) = self.until {
+            tokio::time::sleep_until(until).await;
+        }
     }
 }
 
@@ -172,6 +199,8 @@ enum Woke {
     Timer,
     /// The saved sessions are to be listed again.
     Relist,
+    /// The daemon said that they changed, and has rested since the last list.
+    Rested,
 }
 
 /// Reads what is due of `feed`, and the saved sessions when the sessions
@@ -241,44 +270,41 @@ async fn read(
     ))
 }
 
-/// How often the listed sessions' pull requests are listed again: rho-ui's
-/// desktop's minute, five times inside the daemon's five-minute lease.
-const PULL_REQUESTS_EVERY: Duration = Duration::from_secs(60);
-
-/// How often they are listed instead while one is still being looked up:
-/// rho-ui's desktop's five seconds.
-const LOOKING_EVERY: Duration = Duration::from_secs(5);
-
 /// When the listed sessions' pull requests were last read on this
 /// connection, and whether the daemon serves them.
 // rho-ui-core: rho-ui's desktop owns this re-reading (`pull_requests.rs`,
-// `MachinePrs`): which sessions to list, when a lookup is due again, and
-// how a list answer older than an event is left out.
-#[derive(Debug, Default)]
+// `MachinePrs`): which sessions to list, and how a list answer older than
+// an event is left out.
+#[derive(Debug)]
 struct PullRequestReads {
     last: Option<Instant>,
     /// The sessions the last list named: a row new to the list is read at
     /// once, not when the last list's minute runs out.
     listed: BTreeSet<SessionId>,
     unserved: bool,
-    looking: bool,
+    /// How often they are listed, by what was last answered.
+    every: Duration,
 }
 
 impl PullRequestReads {
+    fn new() -> Self {
+        Self {
+            last: None,
+            listed: BTreeSet::new(),
+            unserved: false,
+            every: PULL_REQUESTS_EVERY,
+        }
+    }
+
     /// When the next list is due; never from a daemon that doesn't serve
     /// it. The follow loop wakes for it even while the jobs push nothing.
     fn due_in(&self) -> Option<Duration> {
         if self.unserved || self.listed.is_empty() {
             return None;
         }
-        let period = if self.looking {
-            LOOKING_EVERY
-        } else {
-            PULL_REQUESTS_EVERY
-        };
         Some(match self.last {
             None => Duration::ZERO,
-            Some(last) => period.saturating_sub(last.elapsed()),
+            Some(last) => self.every.saturating_sub(last.elapsed()),
         })
     }
 
@@ -301,12 +327,7 @@ impl PullRequestReads {
         if self.unserved || self.listed.is_empty() {
             return None;
         }
-        let period = if self.looking {
-            LOOKING_EVERY
-        } else {
-            PULL_REQUESTS_EVERY
-        };
-        if self.last.is_some_and(|last| last.elapsed() < period) {
+        if self.last.is_some_and(|last| last.elapsed() < self.every) {
             return None;
         }
         let asked = lock(events).clone();
@@ -314,7 +335,7 @@ impl PullRequestReads {
         self.last = Some(Instant::now());
         match answer {
             Ok(sets) => {
-                self.looking = sets.iter().any(|(_, set)| still_looking(set));
+                self.every = pull_requests_every(sets.iter().map(|(_, set)| set));
                 Some(PullRequestList { asked, sets })
             }
             Err(PullRequestError::Unserved) => {
@@ -326,47 +347,10 @@ impl PullRequestReads {
     }
 }
 
-/// Whether the daemon is still looking up something of `set`, with no
-/// trouble to say why it can't: it will have an answer in seconds.
-fn still_looking(set: &SessionPullRequests) -> bool {
-    let branch = set.branch.as_ref().is_some_and(|branch| {
-        matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
-    });
-    let linked = set
-        .linked
-        .iter()
-        .any(|linked| linked.summary.is_none() && linked.trouble.is_none());
-    branch || linked
-}
-
 /// Sleeps for `wait`, or forever.
 async fn sleep(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Changes that come more often than background work is read again don't
-    /// put that read off, and the next session to wait has its whole time.
-    #[tokio::test(start_paused = true)]
-    async fn changes_do_not_put_the_awaited_read_off() {
-        let secs = |secs| Some(Duration::from_secs(secs));
-        let mut awaited = AwaitedRead::default();
-        for (wait, left) in [
-            (secs(10), secs(10)),
-            (secs(10), secs(6)),
-            (secs(10), secs(2)),
-            (secs(10), secs(0)),
-            (None, None),
-            (secs(10), secs(10)),
-        ] {
-            assert_eq!(awaited.due_in(wait), left);
-            tokio::time::advance(Duration::from_secs(4)).await;
-        }
     }
 }

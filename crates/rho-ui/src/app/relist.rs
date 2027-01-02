@@ -27,16 +27,6 @@ const RELIST_PER_SESSION: Duration = Duration::from_millis(60);
 /// time.
 const RELIST_PER_READ: u32 = 100;
 
-/// The least time between two reads that no person asks for: a busy daemon
-/// may say many times a second that its sessions changed.
-pub(crate) const REREAD: Duration = Duration::from_secs(5);
-
-/// How long a daemon rests after a read that `took` so long, before what it
-/// says itself has the list read again.
-pub(super) fn rest_after(took: Duration) -> Duration {
-    REREAD.max(took)
-}
-
 /// How long after a read that listed `sessions` and `took` so long the next
 /// one comes, while the window can be seen.
 pub(super) fn relist_after(sessions: usize, took: Duration) -> Duration {
