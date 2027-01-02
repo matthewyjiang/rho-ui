@@ -564,8 +564,6 @@ pub(crate) struct SidebarView {
     moving: Option<moving::Moving>,
     /// Neighbours sliding aside.
     slides: HashMap<SessionKey, moving::Slide>,
-    /// A dropped row stays over its neighbours while they make room.
-    settling: Option<(SessionKey, moving::Slide)>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -737,7 +735,6 @@ impl SidebarView {
             pressed: None,
             moving: None,
             slides: HashMap::new(),
-            settling: None,
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
@@ -1402,7 +1399,8 @@ impl SidebarView {
         self.faces.follow(&self.list, cx);
         if self.list.lifted().is_none() {
             // What the user moved is gone.
-            self.moving = None;
+            self.moving
+                .take_if(|it| matches!(it, moving::Moving::Held(_)));
         }
         cx.notify();
     }
@@ -1765,7 +1763,7 @@ impl SidebarView {
     fn hover(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         // The pointer's own card follows.
         self.key_card = KeyCard::None;
-        if self.moving.is_some() {
+        if self.held().is_some() {
             return;
         }
         if self.hover.as_ref().is_none_or(|hover| hover.id != *id) {
@@ -2443,7 +2441,7 @@ impl SidebarView {
     fn hold_view(&mut self, sizes: &[gpui_kit::Size<Pixels>]) {
         let last = std::mem::take(&mut self.in_view);
         // The rows make room for one the user moves, and nothing else does.
-        if self.moving.is_some() {
+        if self.held().is_some() {
             return;
         }
         let mut offset = self.scroll.offset();

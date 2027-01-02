@@ -191,7 +191,7 @@ impl SidebarView {
         inner: impl IntoElement + 'static,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        if self.moving.is_some() || self.settling.is_some() || self.layout.squeeze().is_page() {
+        if self.moving.is_some() || self.layout.squeeze().is_page() {
             return inner.into_any_element();
         }
         let shown = match &self.key_card {

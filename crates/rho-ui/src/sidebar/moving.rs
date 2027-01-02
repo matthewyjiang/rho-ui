@@ -51,9 +51,16 @@ const SCROLL_REMS: f32 = 30.;
 /// The most time one step of the scrolling makes up for, after a slow frame.
 const LONGEST_STEP: Duration = Duration::from_millis(50);
 
+/// A row the user moves.
+pub(super) enum Moving {
+    Held(Held),
+    /// Let go, it stays over its neighbours while they make room.
+    Settling(SessionKey, Slide),
+}
+
 /// The row the user moves, which [`crate::session_list::SessionList::lifted`]
 /// knows.
-pub(super) struct Moving {
+pub(super) struct Held {
     pointer: Point<Pixels>,
     /// Where the pointer took it.
     taken: Point<Pixels>,
@@ -170,7 +177,7 @@ impl SidebarView {
     pub(super) fn movable<E: InteractiveElement>(list: E, cx: &Context<'_, Self>) -> E {
         let drop = |this: &mut Self, at, window: &mut Window, cx: &mut Context<'_, Self>| {
             this.drag_to(at, window, cx);
-            if this.moving.is_some() {
+            if this.held().is_some() {
                 this.let_go(window, cx);
             } else {
                 // It never lifted.
@@ -188,7 +195,7 @@ impl SidebarView {
         .on_mouse_up_out(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                if this.moving.is_some() {
+                if this.held().is_some() {
                     drop(this, event.position, window, cx);
                 }
             }),
@@ -216,8 +223,8 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(moving) = &self.moving {
-            if moving.by != Hold::Finger {
+        if let Some(held) = self.held() {
+            if held.by != Hold::Finger {
                 return;
             }
             match event.phase {
@@ -256,7 +263,7 @@ impl SidebarView {
 
     /// The mouse that pressed a row drags it to `at`.
     fn drag_to(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.moving.is_none() {
+        if self.held().is_none() {
             let Some(pressed) = self.pressed.take_if(|pressed| !pressed.is_still(at)) else {
                 return;
             };
@@ -305,12 +312,15 @@ impl SidebarView {
             .slides
             .remove(id)
             .map_or(top, |slide| top + slide.offset(cx));
-        let top = self
-            .settling
-            .take()
-            .filter(|(key, _)| key == id)
-            .map_or(top, |(_, slide)| top + slide.offset(cx));
-        self.moving = Some(Moving {
+        let top = match self.moving.take() {
+            Some(Moving::Settling(key, slide)) if key == *id => top + slide.offset(cx),
+            Some(Moving::Settling(key, slide)) => {
+                self.slides.insert(key, slide);
+                top
+            }
+            _ => top,
+        };
+        self.moving = Some(Moving::Held(Held {
             pointer: at,
             taken: at,
             // The list may have moved since the press.
@@ -320,7 +330,7 @@ impl SidebarView {
             blocked: self.cant_move(&id.machine, cx),
             scrolled: None,
             _escape: escape,
-        });
+        }));
         self.hover = None;
         cx.notify();
         true
@@ -342,6 +352,14 @@ impl SidebarView {
         }
     }
 
+    /// What holds the row the user moves, until they let it go.
+    pub(super) fn held(&self) -> Option<&Held> {
+        match &self.moving {
+            Some(Moving::Held(held)) => Some(held),
+            _ => None,
+        }
+    }
+
     /// The lifted row's item, but for one that would leave its section.
     fn lifted_ix(&self) -> Option<usize> {
         let (id, _) = self.list.lifted()?;
@@ -357,8 +375,8 @@ impl SidebarView {
 
     /// Follows the pointer to `at` with the lifted row.
     fn carry(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<'_, Self>) {
-        if let Some(moving) = &mut self.moving {
-            moving.pointer = at;
+        if let Some(Moving::Held(held)) = &mut self.moving {
+            held.pointer = at;
             self.make_room(window, cx);
             cx.notify();
         }
@@ -369,7 +387,7 @@ impl SidebarView {
     /// quarter of its height past the last pinned one, so that it neither
     /// flips as it is taken nor needs to go far.
     fn make_room(&mut self, window: &Window, cx: &App) {
-        let Some(moving) = self.moving.as_ref().filter(|it| it.blocked.is_none()) else {
+        let Some(held) = self.held().filter(|held| held.blocked.is_none()) else {
             return;
         };
         let Some((start, own)) = self.list.lifted_among() else {
@@ -381,8 +399,8 @@ impl SidebarView {
             .filter(|(ix, _)| Some(*ix) != lifted)
             .map(|(_, height)| height)
             .collect();
-        let pointer = moving.pointer.y - self.bounds.top() - self.scroll.offset().y;
-        let top = pointer - moving.grip;
+        let pointer = held.pointer.y - self.bounds.top() - self.scroll.offset().y;
+        let top = pointer - held.grip;
         let mut end: Pixels = others[..start].iter().copied().sum();
         let mut above = 0;
         for height in &others[start..start + own] {
@@ -390,7 +408,7 @@ impl SidebarView {
             end += *height;
         }
         let quarter = self.lifted_height(window, cx) / 4.;
-        let line = match moving.from {
+        let line = match held.from {
             Spot::Own(_) => end + quarter,
             Spot::Automatic => end - quarter,
         };
@@ -445,34 +463,29 @@ impl SidebarView {
     pub(super) fn keep_moving(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         self.slides
             .retain(|_, slide| slide.offset(cx) != Pixels::ZERO);
-        if self
-            .settling
-            .as_ref()
-            .is_some_and(|(_, slide)| slide.remaining(cx) <= 0.)
-        {
-            self.settling = None;
-        }
-        if !self.slides.is_empty() || self.settling.is_some() {
+        self.moving
+            .take_if(|it| matches!(it, Moving::Settling(_, slide) if slide.remaining(cx) <= 0.));
+        if !self.slides.is_empty() || matches!(self.moving, Some(Moving::Settling(..))) {
             window.request_animation_frame();
         }
-        let Some(moving) = &mut self.moving else {
+        let Some(Moving::Held(held)) = &mut self.moving else {
             return;
         };
-        if moving.by == Hold::Mouse && !cx.has_active_drag() {
+        if held.by == Hold::Mouse && !cx.has_active_drag() {
             cx.defer_in(window, |this, _, cx| this.put_back(cx));
             return;
         }
         let rem = window.rem_size();
         let edge = EDGE.to_pixels(rem);
-        let past_top = self.bounds.top() + edge - moving.pointer.y;
-        let past_bottom = moving.pointer.y - (self.bounds.bottom() - edge);
+        let past_top = self.bounds.top() + edge - held.pointer.y;
+        let past_bottom = held.pointer.y - (self.bounds.bottom() - edge);
         // A row taken near an end and carried away from it scrolls nothing.
-        let push = match moving.pointer.y - moving.taken.y {
+        let push = match held.pointer.y - held.taken.y {
             up if up < Pixels::ZERO => past_top.max(Pixels::ZERO) / edge,
             _ => -(past_bottom.max(Pixels::ZERO) / edge),
         };
         let now = cx.background_executor().now();
-        let since = moving.scrolled.replace(now).unwrap_or(now);
+        let since = held.scrolled.replace(now).unwrap_or(now);
         let step = now.saturating_duration_since(since).min(LONGEST_STEP);
         let rows: Pixels = self.heights(window, cx).into_iter().sum();
         let last = (self.bounds.size.height - rows).min(Pixels::ZERO);
@@ -483,8 +496,8 @@ impl SidebarView {
             push < 0. && offset.y > last
         };
         if !room {
-            if let Some(moving) = &mut self.moving {
-                moving.scrolled = None;
+            if let Some(Moving::Held(held)) = &mut self.moving {
+                held.scrolled = None;
             }
             return;
         }
@@ -497,7 +510,8 @@ impl SidebarView {
 
     /// Puts the lifted row down where the list shows it.
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(moving) = self.moving.take() else {
+        let Some(Moving::Held(held)) = self.moving.take_if(|it| matches!(it, Moving::Held(_)))
+        else {
             return;
         };
         let Some(id) = self.list.lifted().map(|(id, _)| id.clone()) else {
@@ -505,14 +519,9 @@ impl SidebarView {
         };
         if let Some(ix) = self.lifted_ix().filter(|_| !cx.reduce_motion()) {
             let above: Pixels = self.heights(window, cx)[..ix].iter().copied().sum();
-            let from = self.lifted_top(&moving, window, cx) - self.scroll.offset().y - above;
-            self.settling = Some((
-                id.clone(),
-                Slide {
-                    from,
-                    start: cx.background_executor().now(),
-                },
-            ));
+            let from = self.lifted_top(&held, window, cx) - self.scroll.offset().y - above;
+            let start = cx.background_executor().now();
+            self.moving = Some(Moving::Settling(id.clone(), Slide { from, start }));
         }
         if let Some(landing) = self.list.let_go(now()) {
             self.land(&id, landing, window, cx);
@@ -523,11 +532,14 @@ impl SidebarView {
     /// The sidebar's layout changed: no row is under the pointer once the
     /// rows are gone, nor held by it, as nothing hears it let go.
     pub(super) fn leave_rows(&mut self, cx: &mut Context<'_, Self>) {
-        self.settling = None;
         self.slides.clear();
         self.hover = None;
         self.draft_hover = None;
-        if self.moving.is_some() {
+        if self
+            .moving
+            .take()
+            .is_some_and(|it| matches!(it, Moving::Held(_)))
+        {
             self.put_back(cx);
         }
         cx.notify();
@@ -578,7 +590,7 @@ impl SidebarView {
         let Some(RowId::Session(id)) = self.cursor.at().cloned() else {
             return;
         };
-        if self.moving.is_some()
+        if self.held().is_some()
             || !self
                 .list
                 .row(&id)
@@ -618,7 +630,7 @@ impl SidebarView {
     /// The place `row` would land, if it is the lifted one, which hangs from
     /// the pointer instead.
     pub(super) fn landing(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if self.settling.as_ref().is_some_and(|(id, _)| *id == row.id) {
+        if matches!(&self.moving, Some(Moving::Settling(id, _)) if *id == row.id) {
             return Some(
                 div()
                     .h(self.inbox_layout(row, cx).height())
@@ -646,10 +658,10 @@ impl SidebarView {
         Some(slot.child(place).into_any_element())
     }
 
-    fn lifted_top(&self, moving: &Moving, window: &Window, cx: &App) -> Pixels {
+    fn lifted_top(&self, held: &Held, window: &Window, cx: &App) -> Pixels {
         let height = self.lifted_height(window, cx);
         let last = (self.bounds.size.height - height).max(Pixels::ZERO);
-        (moving.pointer.y - self.bounds.top() - moving.grip).clamp(Pixels::ZERO, last)
+        (held.pointer.y - self.bounds.top() - held.grip).clamp(Pixels::ZERO, last)
     }
 
     /// The lifted row, over the list where the pointer has it, with what the
@@ -660,13 +672,13 @@ impl SidebarView {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let (id, top) = if let Some((id, slide)) = &self.settling {
+        let (id, top) = if let Some(Moving::Settling(id, slide)) = &self.moving {
             let index = self.row_index(id)?;
             let above: Pixels = sizes[..index].iter().map(|size| size.height).sum();
             (id, above + self.scroll.offset().y + slide.offset(cx))
         } else {
             let (id, _) = self.list.lifted()?;
-            (id, self.lifted_top(self.moving.as_ref()?, window, cx))
+            (id, self.lifted_top(self.held()?, window, cx))
         };
         let row = self.list.row(id)?;
         let theme = cx.theme();
@@ -675,9 +687,8 @@ impl SidebarView {
             Elsewhere::Settled => "Moves to Settled".into(),
         });
         let note = self
-            .moving
-            .as_ref()
-            .and_then(|moving| moving.blocked.clone())
+            .held()
+            .and_then(|held| held.blocked.clone())
             .or(elsewhere);
         let card = div()
             .absolute()
@@ -691,7 +702,7 @@ impl SidebarView {
             .bg(theme.popover)
             .shadow_md();
         let lifted = v_flex()
-            .id(if self.moving.is_some() {
+            .id(if self.held().is_some() {
                 "lifted"
             } else {
                 "settling"
@@ -720,7 +731,8 @@ impl SidebarView {
             div()
                 .absolute()
                 .inset_0()
-                .overflow_hidden()
+                // A held one stays within the list, and its note may not.
+                .when(self.held().is_none(), Styled::overflow_hidden)
                 .child(lifted)
                 .into_any_element(),
         )
