@@ -364,8 +364,7 @@
 //!   as `fake_daemon/mesh.rs` says, and vouch for devices
 //!   (`rho/device/vouch`).
 //! - `rho/worktree/*` serve the folders a test puts in the worktree
-//!   directory (`fake_daemon/worktrees.rs`): only `prune` does if
-//!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
+//!   directory (`fake_daemon/worktrees.rs`).
 //! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
 //!   ([`FakeDaemon::put_trigger`]), as the list shows them.
 //! - `rho/bot/*` keep a bot that signs in nowhere (`fake_daemon/bot.rs`),
@@ -518,10 +517,7 @@ pub use hold::Answers;
 use hold::Holds;
 pub use hooks_files::TakesHooks;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{
-    GuestInstalls, HostMethods, NEWEST_PACK, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES,
-    RHO_WITHOUT_SHELL, RHO_WITHOUT_WRITE,
-};
+pub use host::{GuestInstalls, HostMethods, NEWEST_PACK, OLDER_RHO, REFUSED_PACK};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -558,7 +554,6 @@ use started::StartedChoice;
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use triggers::TriggerMethods;
 pub use update::{FakeCheck, FakeUpdate};
-pub use worktrees::WorktreeMethods;
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -781,8 +776,6 @@ fn endpoint_of(rho_home: &Path) -> PathBuf {
 /// What the fake daemon holds when it starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Script {
-    /// Conversation downloads.
-    pub exports: export::Exports,
     /// Advertise guest management. `None` models an earlier daemon. `Err`
     /// is why sharing can't start until its rho home has a guest pack.
     pub guest: Option<Result<(), &'static str>>,
@@ -860,8 +853,7 @@ pub struct Script {
     /// list ([`SessionLists::Plain`]), nor while its jobs say that every
     /// session at rest is settled ([`JobLists::Pushed`]).
     pub failed_job_reads: usize,
-    /// Whether the daemon serves host calls and terminals, or is from
-    /// before rho 3.12 or 3.11.
+    /// Whether the daemon updates its rho.
     pub host: HostMethods,
     /// Whether push is set up for the daemon's paired devices.
     pub devices: DeviceMethods,
@@ -877,9 +869,6 @@ pub struct Script {
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
-    /// Whether the daemon lists and deletes the folders of its worktree
-    /// directory, or only prunes them.
-    pub worktrees: WorktreeMethods,
     /// Whether the daemon keeps triggers, or is from before them.
     pub triggers: TriggerMethods,
     /// Whether the daemon keeps a bot.
@@ -4660,7 +4649,6 @@ pub(crate) enum Holders {
 #[derive(Debug)]
 struct State {
     guest: Option<rho_protocol::GuestStatusResponse>,
-    exports: export::Exports,
     pending_export: Option<(rho_protocol::SessionExportBeginParams, export::Reply)>,
     delete_gate: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -4826,7 +4814,7 @@ struct State {
     restart_at_prompt: bool,
     /// The version its hello reports: a recording's
     /// ([`FakeDaemon::replaying`]), else 9.9.9, or [`OLDER_RHO`] for one
-    /// without host calls.
+    /// that can't update its rho.
     version: String,
 }
 
@@ -4959,7 +4947,6 @@ impl State {
         let bot = bot::FakeBot::new(&script);
         let mut state = Self {
             guest: script.guest.map(host::guest_status),
-            exports: script.exports,
             pending_export: None,
             delete_gate: None,
             sessions: seeded_sessions(&script),
@@ -4989,7 +4976,7 @@ impl State {
             forks: 0,
             told_to_refuse: runtime_options::Refusals::default(),
             worktrees: 0,
-            worktree_dir: worktrees::Directory::new(script.worktrees),
+            worktree_dir: worktrees::Directory::default(),
             triggers: triggers::FakeTriggers::new(script.triggers),
             bot,
             repos: Vec::new(),

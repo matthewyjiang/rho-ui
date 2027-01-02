@@ -1101,17 +1101,25 @@ mod tests {
         app.press("id:terminals")?;
         app.wait_for("id:new-terminal")?;
         app.press("id:new-terminal")?;
-        app.wait_for("text:Terminal 2")?;
+        app.wait_until(
+            "Terminals available again",
+            Duration::from_secs(5),
+            |screen| {
+                screen.matches("id:done") == Ok(false) && screen.enabled("id:terminals") == Ok(true)
+            },
+        )?;
         app.press("id:terminal-grid")?;
         app.wait_for("id:terminal-keys")?;
-        // Ctrl-U must erase the comment marker or the shell ignores `exit`.
         app.press_char("#")?;
         app.press("label:Ctrl")?;
         app.press_char("u")?;
-        for c in ["e", "x", "i", "t"] {
-            app.press_char(c)?;
-        }
+        app.press_char("u")?;
         app.press_key("Enter")?;
+        let fake = desk.shells();
+        wait_for_machine(&mut app, "the keys in the second shell", || {
+            fake.shell_input("shell-2") == b"#\x15u\r"
+        });
+        fake.exit_shell("shell-2");
         app.wait_for("id:shell-ended")?;
         app.press("id:terminals")?;
         app.wait_for("id:terminal-1")?;

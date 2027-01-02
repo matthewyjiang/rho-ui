@@ -92,10 +92,9 @@ use super::{
     runtimes::{self, Antigravity},
     shell_card, shell_output,
     started::StartedChange,
-    steers, surface,
-    worktrees::WorktreeMethods,
-    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Stamp,
-    Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
+    Settings, Stamp, Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH,
+    TOOL_IMAGE,
 };
 
 /// The features every fake daemon names, whatever its script. rho-protocol
@@ -1565,9 +1564,6 @@ impl Service for Fake {
         let state = self.lock();
         let mut features = BTreeSet::new();
         features.extend(state.guest_features());
-        if matches!(state.exports, super::export::Exports::Held) {
-            features.insert(DaemonFeature::SessionExport);
-        }
         if state.job_pushes != JobLists::Polled {
             features.insert(DaemonFeature::JobChanges);
         }
@@ -1577,9 +1573,6 @@ impl Service for Fake {
         features.extend(ALWAYS_NAMED);
         if state.keeps_order() {
             features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
-        }
-        if state.worktree_dir.methods == WorktreeMethods::Served {
-            features.insert(DaemonFeature::WorktreeDelete);
         }
         if state.triggers.served() {
             features.extend([
@@ -1597,11 +1590,6 @@ impl Service for Fake {
             features.insert(DaemonFeature::EndedBackground);
         }
         state.host.methods.add_features(&mut features);
-        if state.host.shells.kept.is_some()
-            && features.contains(&DaemonFeature::HostShellForeground)
-        {
-            features.insert(DaemonFeature::HostKeptShells);
-        }
         if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
             features.insert(DaemonFeature::DaemonUpdateCheck);
         }

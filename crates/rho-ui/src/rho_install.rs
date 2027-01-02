@@ -832,7 +832,6 @@ mod tests {
         let ready = MachineStatus::Ready {
             version: "3.1.0".into(),
             fit: crate::machines::Fit::Fits,
-            serves: crate::machines::Serves::Host,
             updates_rho: true,
             keeps_order: rho_ui_core::KeepsOrder::Always,
         };

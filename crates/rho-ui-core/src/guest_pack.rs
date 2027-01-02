@@ -176,7 +176,7 @@ impl Daemon {
     /// What a person runs on the daemon's machine to install the pack, if
     /// its system is known to have a script.
     async fn by_hand(&self) -> Option<&'static str> {
-        let info = self.host()?.info().await.ok()?;
+        let info = self.host().info().await.ok()?;
         match info.os.as_str() {
             "linux" | "macos" => Some(RUN_SH),
             "windows" => Some(RUN_PS1),
@@ -192,7 +192,7 @@ impl Daemon {
             None if self.is_direct() => Via::Here,
             None => return None,
         };
-        let host = self.host()?;
+        let host = self.host();
         Some(Place { host, via })
     }
 }

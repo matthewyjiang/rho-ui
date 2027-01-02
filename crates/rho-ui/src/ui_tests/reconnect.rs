@@ -800,9 +800,7 @@ fn the_apps_own_join_outlasts_a_stall() {
 
 #[test]
 fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
-    use rho_ui_core::fake_daemon::export::Exports;
     let remote = FakeDaemon::start(Script {
-        exports: Exports::Held,
         replay_turns: 20,
         ..Script::default()
     });

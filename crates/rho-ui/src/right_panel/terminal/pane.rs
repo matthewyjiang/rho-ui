@@ -166,8 +166,7 @@ impl TerminalPane {
         let grid = (80, 24);
         let shell = match self.workspaces.read(cx).shells(&place.machine) {
             Ok(shells) => Ok(shells.open(&place.path, TERM, grid, program::variables())),
-            Err(NoHost::Unconnected) => Err("The session's machine isn't connected.".into()),
-            Err(older @ NoHost::Older { .. }) => Err(older.to_string().into()),
+            Err(NoHost) => Err("The session's machine isn't connected.".into()),
         };
         let terminal = shell.and_then(|shell| {
             TerminalView::new(

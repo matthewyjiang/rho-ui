@@ -28,10 +28,7 @@ use rho_protocol::{
     SESSION_PULL_REQUEST_UNLINK,
 };
 
-use super::{
-    host::{failed, HostMethods},
-    FakeDaemon, State, UiSessionId,
-};
+use super::{host::failed, FakeDaemon, State, UiSessionId};
 use crate::{found_pr, set_prs};
 
 /// Whether the fake daemon serves pull requests.
@@ -322,16 +319,7 @@ impl State {
             .push((session.to_owned(), id.clone()));
         let detail = id
             .and_then(|id| self.pull_requests.details.get(&id).cloned())
-            .map(|mut detail| {
-                // An older rho says nothing of what can be done to it.
-                if !matches!(
-                    self.host.methods,
-                    HostMethods::Served | HostMethods::NoWrite
-                ) {
-                    detail.actions.clear();
-                }
-                Box::new(detail)
-            });
+            .map(Box::new);
         Ok(SessionPullRequestShowResponse::new(set, detail))
     }
 

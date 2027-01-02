@@ -286,9 +286,9 @@ impl Back {
     /// machine no longer has. When the machine can't say, all stay.
     async fn without_gone(daemon: &Daemon, prompt: Prompt) -> Self {
         let paths: Vec<String> = prompt.attachments().iter().filter_map(sent_path).collect();
-        let there = match daemon.host() {
-            Some(host) if !paths.is_empty() => host.is_file(&paths).await.unwrap_or_default(),
-            _ => Vec::new(),
+        let there = match paths.as_slice() {
+            [] => Vec::new(),
+            paths => daemon.host().is_file(paths).await.unwrap_or_default(),
         };
         let mut there = there.into_iter();
         let mut gone = Vec::new();

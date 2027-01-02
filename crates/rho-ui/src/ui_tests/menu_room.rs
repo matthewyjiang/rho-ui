@@ -2,7 +2,7 @@
 //! keyboard.
 
 use gpui_kit::{point, InputEvent as _, MouseMoveEvent, ScrollDelta};
-use rho_ui_core::fake_daemon::{export::Exports, Pose};
+use rho_ui_core::fake_daemon::Pose;
 
 use super::*;
 use crate::right_panel::Surface;
@@ -18,12 +18,7 @@ const LOW: (f32, f32) = (700., 124.);
 
 /// Opens the session `old`.
 fn start(name: &'static str) -> Harness {
-    let script = Script {
-        // For a menu longer than the strip.
-        exports: Exports::Held,
-        ..Script::default()
-    };
-    let mut ui = Harness::start(name, script);
+    let mut ui = Harness::start(name, Script::default());
     scale_window(&mut ui, 100, SHORT);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "toggle-sidebar")

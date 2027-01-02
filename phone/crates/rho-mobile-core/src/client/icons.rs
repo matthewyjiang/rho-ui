@@ -189,7 +189,7 @@ impl ProjectBadge {
             let badge = changes.borrow_and_update().clone();
             if let Some(icon) = &badge.observed {
                 let daemon = link.state().daemon.clone();
-                if let Some(host) = daemon.as_ref().and_then(Daemon::host) {
+                if let Some(host) = daemon.as_ref().map(Daemon::host) {
                     let load = icon.pixels.get_or_init(|| {
                         let task = inner.handle.spawn(load_icon(
                             Arc::clone(&link),

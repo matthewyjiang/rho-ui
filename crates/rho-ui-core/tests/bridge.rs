@@ -11,7 +11,7 @@ use std::{
 use rho_ui_core::{
     end_key, end_replaced_key,
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, HostMethods, Script},
+    fake_daemon::{FakeDaemon, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
     CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DeviceClientId,
     DevicePushRegisterParams, DevicePushRegisterResponse, KeyThere, PairError, PairingCode,
@@ -246,10 +246,7 @@ fn keychain_with(token: &str) -> Keychain {
 /// networks.)
 #[test]
 fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
-    let fake = FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     block_on(async {
         let (daemon, _events) = within(
@@ -272,10 +269,6 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
         .compression
         .is_empty();
         assert_eq!(bridge.binary_frames() > 0, offered, "zstd when offered");
-        assert!(
-            !daemon.info().serves_host(),
-            "a daemon without host calls has its sessions alone"
-        );
 
         let refused = |target: BridgeTarget| async move {
             match Daemon::connect(DaemonTarget::Bridge(target)).await {
@@ -661,10 +654,10 @@ fn a_code_redeems_once_for_a_token_of_the_devices_own() {
     assert_eq!(redeemed(bridge.address(), &fresh), Err(PairError::TooOld));
 }
 
-/// A daemon that serves host calls says its machine in the hello's answer
-/// (rho 3.12): the connection knows its home, and its host calls know the
-/// machine, with no `rho/host/info` round trip after the hello. One before
-/// 3.12 is asked: by the connect, then by the host calls' first use.
+/// A daemon says its machine in the hello's answer (rho 3.12): the connection
+/// knows its home, and its host calls know the machine, with no
+/// `rho/host/info` round trip after the hello. One before 3.12 is asked: by
+/// the connect, then by the host calls' first use.
 #[test]
 fn the_machine_comes_with_the_hello() {
     for (before_3_12, asked) in [(false, 0), (true, 2)] {
@@ -684,7 +677,7 @@ fn the_machine_comes_with_the_hello() {
             .await
             .expect("the fake daemon answers through the bridge");
             assert_eq!(daemon.info().home(), Some(home.path()));
-            let host = daemon.host().expect("a daemon that serves host calls");
+            let host = daemon.host();
             let info = within(WAIT, "the machine", host.info())
                 .await
                 .expect("its machine");
