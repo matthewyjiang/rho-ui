@@ -2821,6 +2821,22 @@ impl Settings {
         }
     }
 
+    /// Takes `path` out again, as rho does: refuses one the session was
+    /// not given.
+    fn remove_directory(&mut self, path: &Path) -> Result<(), RpcError> {
+        let ix = (self.added_dirs.iter().position(|dir| dir == path)).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "{} is not one of the session's added directories",
+                    path.display()
+                ),
+            )
+        })?;
+        self.added_dirs.remove(ix);
+        Ok(())
+    }
+
     /// The settings of a session `rho/session/new` opens with `dirs`, as
     /// rho takes them: sorted, a repeat folded in, and one that is not a
     /// directory refused.

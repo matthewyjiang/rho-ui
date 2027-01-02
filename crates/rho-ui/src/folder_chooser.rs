@@ -15,8 +15,9 @@
 //! it reads the folder shown again, keeping what was typed and the
 //! selected folder if it is still there.
 //!
-//! Add project… in the project picker opens it ([`open`]); what choosing a
-//! folder does is the caller's.
+//! Add project… in the project picker opens it ([`open`]), and so does
+//! Browse… in a session's extra folders; what choosing a folder does is the
+//! caller's.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     breadcrumb::{Breadcrumb, BreadcrumbItem},
     button::{Button, ButtonVariants as _},
-    dialog::{DialogEntrance, DialogFooter, DialogTitle},
+    dialog::{DialogFooter, DialogTitle},
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
@@ -45,13 +46,18 @@ use gpui_kit::{
 };
 
 mod list;
+mod open;
+
+pub(crate) use open::{open, Browse};
+
+use open::dialog_width;
 
 use list::{message, Contents, FolderList, Mark};
 use rho_ui_core::{folders::PathStyle, FsSubfolder};
 
 use crate::{
     design::{self, pill, space, Pill as _},
-    failure, folders,
+    folders,
     machines::{
         self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place, Unreached,
     },
@@ -191,80 +197,10 @@ pub(crate) fn init(cx: &mut App) {
 /// being updated, so it mustn't read the chooser.
 type OnChosen = Box<dyn Fn(Place, &mut Window, &mut App)>;
 
-/// Opens the chooser on `machine`, at `start`, else in the folder its most recently used
-/// project is in, else its home folder, to hand the folder chosen to
-/// `on_chosen`. `projects` are its projects' folders there, the most
-/// recently used first: the places list the folders they are in and the
-/// first few, and the folders they are show as added. Does nothing while
-/// another dialog is open.
-pub(crate) fn open(
-    (machine, start): (MachineId, Option<PathBuf>),
-    projects: Vec<PathBuf>,
-    workspaces: &Entity<Workspaces>,
-    machines: &Entity<Machines>,
-    on_chosen: impl Fn(Place, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if window.has_active_dialog(cx) {
-        return;
-    }
-    let spaces = workspaces.read(cx);
-    let start = start
-        .or_else(|| {
-            projects
-                .first()
-                .and_then(|project| spaces.path_style(&machine).parent(project))
-        })
-        .or_else(|| spaces.home(&machine))
-        .or_else(|| projects.first().cloned());
-    let Some(start) = start else {
-        let why = machines::unreachable_note(machines.read(cx), &machine)
-            .unwrap_or_else(|| "The machine didn't report its home folder.".to_owned());
-        failure::tell("Couldn't browse folders", why, window, cx);
-        return;
-    };
-    let view = cx.new(|cx| {
-        FolderChooser::new(
-            Place::new(machine, start),
-            projects,
-            workspaces,
-            machines,
-            Box::new(on_chosen),
-            window,
-            cx,
-        )
-    });
-    let first = std::cell::Cell::new(true);
-    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
-        if first.replace(false) {
-            let path = view.read(cx).path.clone();
-            path.update(cx, |path, cx| path.focus(window, cx));
-        }
-        let view = view.clone();
-        // The chooser draws its own close button, on its title's center
-        // line: Kit's sits at a fixed offset from the corner.
-        dialog
-            .entrance(DialogEntrance::Fade)
-            .w(dialog_width(window, cx))
-            .close_button(false)
-            .child(view)
-    });
-}
-
-/// The dialog's width, as Kit's dialog lays it out: no wider than the
-/// window's frame less the dialog's margin on each side.
-fn dialog_width(window: &Window, cx: &App) -> Pixels {
-    let frame = gpui_kit::component::window_paddings(window);
-    let room = window.viewport_size().width
-        - frame.left
-        - frame.right
-        - cx.theme().spacing_tokens().lg * 2.;
-    (window.rem_size() * WIDTH_REMS).min(room.max(Pixels::ZERO))
-}
-
 /// The chooser: one machine's folders, one at a time.
 pub(crate) struct FolderChooser {
+    /// The title before the machine's name.
+    title: &'static str,
     machine: MachineId,
     style: PathStyle,
     home: Option<PathBuf>,
@@ -310,7 +246,7 @@ impl Places {
 
 impl FolderChooser {
     fn new(
-        start: Place,
+        (title, start): (&'static str, Place),
         projects: Vec<PathBuf>,
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
@@ -360,6 +296,7 @@ impl FolderChooser {
             }),
         ];
         let mut chooser = Self {
+            title,
             machine,
             style,
             home,
@@ -614,14 +551,14 @@ impl FolderChooser {
     }
 
     /// The title row, as tall as its close button so the two share a
-    /// center line: "Add a project on", then the machine's tag.
+    /// center line: what it is for, then the machine's tag.
     fn render_title(&self, cx: &App) -> impl IntoElement {
         let machines = self.machines.read(cx);
         let color = Connection::of(machines.status(&self.machine)).color(cx);
         h_flex()
             .h(rems(1.5))
             .gap(space::SIBLING)
-            .child(DialogTitle::new().child("Add a project on"))
+            .child(DialogTitle::new().child(self.title))
             .child(
                 // The machine's icon, its dot saying how its connection is
                 // doing, beside its label.

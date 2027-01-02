@@ -15,6 +15,6 @@ Adding a project from **New → Project** or **Add a project…** in the command
 - **New session lists every machine's projects.** Picking one this machine lacks starts the session on a machine that has it. With the sidebar filtered to one project, a new session starts there without asking.
 - **The repository link leaves out credentials** that a remote's URL holds.
 - **A session can be in several projects.** Check more than one in the project window to start a new session in all of them: it works in the first checked and reaches the others as added directories, so they must all be on one machine. Moving its draft to another machine keeps only those it has checkouts of there. A session names its own project, then those of its added directories that are among your projects. A lead names the projects you picked for it. The project filter shows such a session when any of its projects is chosen, and **Filter sessions** finds it by any of their names. A subagent's session shows the projects of the session it runs under.
-- **Added directories are saved with the session**, and reach the model from its next turn on.
+- **Extra folders…** in a session's **⋯** menu adds projects or any other folder, and takes them out again. They are saved with the session, and a change made during a turn applies once it ends.
 
 For a session that belongs to no project, see [No project](./no-project).

@@ -32,7 +32,7 @@ impl SessionView {
     /// Whether the view can go with nothing lost that the user made or
     /// waits for: the app let the session go, or nothing is left to follow
     /// in it, and here is no message, sent or not, no question open, no
-    /// form filled in, no key or directory typed, no change or move on its
+    /// form filled in, no key typed, no change or move on its
     /// way, no error to read and no Undo to take. A side chat goes with its
     /// tab alone.
     pub(crate) fn can_drop(&self, cx: &App) -> bool {
@@ -47,7 +47,7 @@ impl SessionView {
             && self.session.inputs().is_empty()
             && !self.surfaces.is_filled_in(cx)
             && !(self.sign_in.as_ref()).is_some_and(|slot| slot.has_key(cx))
-            && self.added_dirs.read(cx).is_untouched(cx)
+            && self.added_dirs.read(cx).is_untouched()
             && !self.settings.read(cx).changing()
             && self.history.is_settled()
             // On its way to where it was left, which it can't say yet.

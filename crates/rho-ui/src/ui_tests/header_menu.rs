@@ -1,5 +1,5 @@
 //! The title bar's ⋯ menu opens the surfaces the right panel doesn't
-//! list, and the session's projects or added directories; the panel lists
+//! list, and the session's extra folders or a lead's projects; the panel lists
 //! the work surfaces, under a lead's own.
 
 use gpui_kit::Focusable as _;
@@ -63,8 +63,7 @@ fn row_tops(window: &Window, ids: &[&'static str]) -> Vec<Pixels> {
 
 /// A plain session's panel lists the work surfaces alone. Idle and without
 /// agents, its ⋯ menu lists History, which opens in
-/// the panel, and its directories, which open
-/// under the button.
+/// the panel, and its extra folders, which open under the button.
 #[test]
 fn the_header_menu_opens_what_the_panel_does_not_list() {
     let mut ui = open_both("header-menu");
@@ -89,7 +88,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
             menu_labels(window),
             [
                 "History",
-                "Add directories",
+                "Extra folders…",
                 "Export conversation…",
                 "Share session…"
             ]
@@ -112,35 +111,35 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
         is_visible(window, "panel-tab-history") && app.panel_tabs(cx) == [Surface::History]
     });
 
-    open_from_menu(&mut ui, "Add directories");
-    ui.wait_until("the directories' list", |window, _, _| {
-        is_visible(window, "added-dirs-input")
+    open_from_menu(&mut ui, "Extra folders…");
+    ui.wait_until("the extra folders", |window, _, _| {
+        is_visible(window, "added-dirs-list")
     });
     let (menu, input) = (
         ui.bounds_of("session-menu"),
-        ui.bounds_of("added-dirs-input"),
+        ui.bounds_of("added-dirs-list"),
     );
     assert!(input.top() > menu.bottom(), "it opens under ⋯");
     ui.shot("dirs");
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the list to close", |window, _, _| {
-        !is_visible(window, "added-dirs-input")
+        !is_visible(window, "added-dirs-list")
     });
 
     // Left open as a new session's draft takes the pane, it comes back
     // closed.
-    open_from_menu(&mut ui, "Add directories");
-    ui.wait_until("the directories' list", |window, _, _| {
-        is_visible(window, "added-dirs-input")
+    open_from_menu(&mut ui, "Extra folders…");
+    ui.wait_until("the extra folders", |window, _, _| {
+        is_visible(window, "added-dirs-list")
     });
     ui.act(|window, cx| window.press("secondary-n", cx));
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     show(&mut ui, "plain");
-    ui.act(|window, _| assert!(!is_visible(window, "added-dirs-input")));
+    ui.act(|window, _| assert!(!is_visible(window, "added-dirs-list")));
 }
 
 /// A lead's panel lists its own Agents and Brief above the work surfaces,
-/// and its ⋯ menu leaves Agents out and names its projects.
+/// and its ⋯ menu leaves Agents out and calls its folders projects.
 #[test]
 fn a_leads_panel_lists_its_own_surfaces_first() {
     let mut ui = open_both("header-menu-lead");
@@ -171,7 +170,7 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
             menu_labels(window),
             [
                 "History",
-                "2 projects",
+                "Projects…",
                 "Export conversation…",
                 "Share session…"
             ]
@@ -198,7 +197,7 @@ fn the_header_menu_offers_background_work_while_it_runs() {
             [
                 "Background work · 1 running",
                 "History",
-                "Add directories",
+                "Extra folders…",
                 "Export conversation…",
                 "Share session…"
             ]

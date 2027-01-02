@@ -1163,6 +1163,10 @@ impl FakeSession {
                 self.settings.add_directory(path)?;
                 self.saved = true;
             }
+            SessionChange::RemoveDirectory { path } => {
+                self.settings.remove_directory(&path)?;
+                self.saved = true;
+            }
             // Moving the conversation changes no option, so clients get
             // none: the detach says it moved.
             SessionChange::SelectNode { node } => {

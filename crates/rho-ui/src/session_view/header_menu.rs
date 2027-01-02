@@ -1,6 +1,6 @@
 //! The title bar's ⋯ menu: the surfaces the right panel doesn't list
 //! for the session ([`Surface::in_menu`]), Agents and Background work only
-//! while it has some, and below them its projects or added directories,
+//! while it has some, and below them its extra folders, or a lead's projects,
 //! whose list ([`AddedDirs`]) opens under the button.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -166,7 +166,7 @@ fn menu_items(
     mut menu: PopupMenu,
     view: &WeakEntity<SessionView>,
     surfaces: &[(Surface, SharedString)],
-    dirs: Option<(String, WeakEntity<AddedDirs>)>,
+    dirs: Option<(&'static str, WeakEntity<AddedDirs>)>,
 ) -> PopupMenu {
     for (surface, label) in surfaces {
         let (surface, view) = (*surface, view.clone());

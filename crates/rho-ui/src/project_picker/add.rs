@@ -21,7 +21,9 @@ use super::{join, ProjectPicker};
 use crate::{
     app::RhoApp,
     cloning::{self, Source},
-    failure, folder_chooser, folders,
+    failure,
+    folder_chooser::{self, Browse},
+    folders,
     machines::{MachineId, Machines, Place},
     projects::Projects,
     workspaces::Workspaces,
@@ -569,23 +571,15 @@ impl AddProject {
         let Some(projects) = self.projects.upgrade() else {
             return;
         };
-        let spaces = self.workspaces.read(cx);
-        let mut order: Vec<_> = projects
-            .read(cx)
-            .roots()
-            .filter(|p| p.machine == self.machine)
-            .filter_map(|p| spaces.find(&[p]))
-            .collect();
-        spaces.sort_by_use(&mut order);
-        let paths = order
-            .into_iter()
-            .map(|ix| spaces.get(ix).place().path.clone())
-            .collect();
         let view = cx.entity();
         self.close(window, cx);
         folder_chooser::open(
-            (self.machine.clone(), start),
-            paths,
+            Browse {
+                machine: self.machine.clone(),
+                start,
+                title: "Add a project on",
+            },
+            &projects,
             &self.workspaces,
             &self.machines,
             move |place, window, cx| {
