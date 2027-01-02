@@ -27,80 +27,33 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
-
 use gpui_kit::SharedString;
 use rho_ui_core::{Child, PullRequestId, PullRequestState, Runtime};
 
 use crate::{
     machines::SessionKey,
     pull_requests::PullRequests,
-    session_list::{Rollup, Row, SessionList, Status},
+    session_list::{AgentsPart, Rollup, Row, SessionList, Stage, Stages, Status},
     sidebar,
 };
 
 pub(super) use view::AgentsSurface;
 
-/// Which part of the surface an agent's row is in, in the order they show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    /// It waits for the user, or can't go on without them.
-    NeedsYou,
-    InProgress,
-    /// A subagent's run is over, or a session does nothing more and its PR
-    /// merged or closed, or it is at rest with none; and so has all under it.
-    Finished,
-}
-
-impl Stage {
-    const ALL: [Stage; 3] = [Stage::NeedsYou, Stage::InProgress, Stage::Finished];
-}
-
-/// A part of the surface, in the order they show: a [`Stage`]'s agents,
-/// a lead's workstreams, the leads it started, or a bot's channels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
-    NeedsYou,
-    Workstreams,
-    InProgress,
-    Leads,
-    Channels,
-    Finished,
-}
-
-impl Part {
-    /// Its header's element ID.
-    fn id(self) -> &'static str {
-        match self {
-            Part::NeedsYou => "agents-needs-you",
-            Part::Workstreams => "agents-workstreams",
-            Part::InProgress => "agents-in-progress",
-            Part::Leads => "agents-leads",
-            Part::Channels => "agents-channels",
-            Part::Finished => "agents-finished",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Part::NeedsYou => "Needs you",
-            Part::Workstreams => "Workstreams",
-            Part::InProgress => "In progress",
-            Part::Leads => "Leads",
-            Part::Channels => "Channels",
-            Part::Finished => "Finished",
-        }
+/// The element ID of `part`'s header.
+fn part_id(part: AgentsPart) -> &'static str {
+    match part {
+        AgentsPart::NeedsYou => "agents-needs-you",
+        AgentsPart::Workstreams => "agents-workstreams",
+        AgentsPart::InProgress => "agents-in-progress",
+        AgentsPart::Leads => "agents-leads",
+        AgentsPart::Channels => "agents-channels",
+        AgentsPart::Finished => "agents-finished",
     }
 }
 
-impl From<Stage> for Part {
-    fn from(stage: Stage) -> Self {
-        match stage {
-            Stage::NeedsYou => Part::NeedsYou,
-            Stage::InProgress => Part::InProgress,
-            Stage::Finished => Part::Finished,
-        }
-    }
+/// How far each session has come, as `prs` marks them.
+fn stages<'a>(list: &'a SessionList, prs: &PullRequests) -> Stages<'a> {
+    list.stages(|id| prs.mark(id).map(|mark| mark.state))
 }
 
 /// A child of the session, from the sidebar's list, with its session's PR.
@@ -116,10 +69,7 @@ struct Agent {
     runtime: Option<Runtime>,
     /// A subagent's PR is its parent's, so a subagent has none.
     pr: Option<AgentPr>,
-    /// Whether it is marked Done, which finishes it whatever its PR says.
-    marked_done: bool,
-    /// Whether something under it isn't finished ([`OpenWork`]).
-    open_under: bool,
+    stage: Stage,
 }
 
 /// A started session's pull request, and its state.
@@ -132,7 +82,7 @@ struct AgentPr {
 impl Agent {
     /// `row`'s agent, if `row`, one of `list`'s, is a child, with its PR
     /// from `prs`.
-    fn of(list: &SessionList, row: &Row, prs: &PullRequests, open: &OpenWork) -> Option<Self> {
+    fn of(list: &SessionList, row: &Row, prs: &PullRequests, stages: &Stages<'_>) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
         let own = !child.is_delegated();
         let pr = prs.mark(&row.id).filter(|_| own).map(|mark| AgentPr {
@@ -147,83 +97,7 @@ impl Agent {
             child,
             runtime: row.runtime,
             pr,
-            marked_done: row.finished(),
-            open_under: open.is_under(&row.id),
+            stage: stages.of(&row.id),
         })
     }
-
-    /// Its own stage, but in progress while something under it isn't
-    /// finished.
-    fn stage(&self) -> Stage {
-        let pr = self.pr.as_ref().map(|pr| pr.state);
-        let own = if self.marked_done {
-            Stage::Finished
-        } else {
-            own_stage(self.status, pr)
-        };
-        match own {
-            Stage::Finished if self.open_under => Stage::InProgress,
-            own => own,
-        }
-    }
-}
-
-/// Which sessions have work under them, however deep, that isn't finished:
-/// the tab folds none of them away, and its board has them in progress.
-#[derive(Debug, Default)]
-struct OpenWork(HashSet<SessionKey>);
-
-impl OpenWork {
-    fn of(list: &SessionList, prs: &PullRequests) -> Self {
-        let rows: HashMap<_, _> = list.rows().map(|row| (&row.id, row)).collect();
-        let mut above = HashSet::new();
-        for row in list.rows().filter(|row| row.folds_under().is_some()) {
-            let pr = prs.mark(&row.id).filter(|_| !row.is_delegated());
-            let pr = pr.map(|mark| mark.state);
-            if row.finished() || own_stage(row.status_for_starter(), pr) == Stage::Finished {
-                continue;
-            }
-            let mut next = row.folds_under();
-            // Those above one that has some already do too.
-            while let Some(id) = next.filter(|id| above.insert((*id).clone())) {
-                next = rows.get(id).and_then(|row| row.folds_under());
-            }
-        }
-        Self(above)
-    }
-
-    fn is_under(&self, id: &SessionKey) -> bool {
-        self.0.contains(id)
-    }
-}
-
-/// What a session's `status` and its `pr` come to, by itself. Whether it
-/// needs the user is as the sidebar says, and one that works, waits,
-/// watches, asks or is queued is in progress, whatever its PR says. The PR
-/// decides only for one that does nothing more by itself: it is finished
-/// unless the PR is still open, or its last turn failed with none merged or
-/// closed, as its work isn't done.
-fn own_stage(status: Option<Status>, pr: Option<PullRequestState>) -> Stage {
-    let pr_ended = pr.map(ended);
-    match status {
-        Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
-        Some(Status::Ended(_)) => Stage::Finished,
-        Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
-        Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
-        Some(
-            Status::Working(_)
-            | Status::Asking
-            | Status::Background
-            | Status::Watching
-            | Status::Queued(_)
-            | Status::Failed
-            | Status::Done,
-        )
-        | None => Stage::InProgress,
-    }
-}
-
-/// Whether a PR in `state` is done with.
-fn ended(state: PullRequestState) -> bool {
-    matches!(state, PullRequestState::Merged | PullRequestState::Closed)
 }

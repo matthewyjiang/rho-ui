@@ -8,7 +8,7 @@ use crate::{
 };
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
-use rho_mobile_core::{AgentItem, AgentPart, AgentsListing, InboxActivity, ListRow};
+use rho_mobile_core::{AgentItem, AgentPart, AgentsListing, InboxActivity, ListRow, MarkKind};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Browser {
@@ -177,8 +177,15 @@ fn header_activity(agents: &AgentsListing) -> (usize, usize) {
                 AgentItem::Ask { row, .. }
                 | AgentItem::Stream { row, .. }
                 | AgentItem::Agent { row, .. } => row,
-                AgentItem::Worker { .. } => continue,
+                AgentItem::Worker { .. } | AgentItem::Lead { .. } => continue,
             };
+            // These parts list what rests too.
+            if matches!(part.part, AgentPart::Leads | AgentPart::Channels)
+                && !(agents.rows[row as usize].status.as_ref())
+                    .is_some_and(|status| status.kind == MarkKind::Working)
+            {
+                continue;
+            }
             if seen.insert(row) && part.part == AgentPart::NeedsYou {
                 waiting += 1;
             }
@@ -223,7 +230,7 @@ pub fn header(open: Open) -> impl IntoElement {
                 .client
                 .get()
                 .agents(&machine, &id)
-                .filter(|l| l.count > 0)
+                .filter(|l| !l.parts.is_empty())
             {
                 let (working, waiting) = header_activity(&agents);
                 let mut label = String::from("Agents");
@@ -304,6 +311,9 @@ pub fn sheet_for(parent: Option<Open>) -> impl IntoElement {
 /// The column of a line's icon, and the room after it.
 const ICON: Points = px(20.);
 
+/// How far what is under a lead is set in from it.
+const NEST: Points = px(20.);
+
 /// Where the names of a workstream's own agents start, from the margin.
 const INDENT: Points = px(56.);
 
@@ -349,7 +359,12 @@ fn lines(
             );
         }
         for line in part.lines {
-            items = items.child(agent(browser, &listing.rows, line.item, now));
+            items = items.child(view().when(line.nested, |line| line.pl(NEST)).child(agent(
+                browser,
+                &listing.rows,
+                line.item,
+                now,
+            )));
         }
     }
     items
@@ -363,9 +378,9 @@ fn agent(
 ) -> impl IntoElement {
     let (at, mark, question) = match &item {
         AgentItem::Ask { row, question, .. } => (*row, None, Some(question.clone())),
-        AgentItem::Worker { row, mark } | AgentItem::Stream { row, mark, .. } => {
-            (*row, Some(mark), None)
-        }
+        AgentItem::Worker { row, mark }
+        | AgentItem::Stream { row, mark, .. }
+        | AgentItem::Lead { row, mark } => (*row, Some(mark), None),
         AgentItem::Agent { row, .. } => (*row, None, None),
     };
     let row = rows[at as usize].clone();
@@ -431,7 +446,9 @@ fn agent(
         };
         match item {
             AgentItem::Worker { .. } => entry.pl(INDENT),
-            AgentItem::Stream { .. } => entry.child(column(asset!("rows/agents.svg"), 19., quiet)),
+            AgentItem::Stream { .. } | AgentItem::Lead { .. } => {
+                entry.child(column(asset!("rows/agents.svg"), 19., quiet))
+            }
             _ => entry,
         }
         .child(words)

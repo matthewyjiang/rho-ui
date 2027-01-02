@@ -56,10 +56,11 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus, DaemonTarget, Detached,
-    Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState, Session, SessionId,
-    SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
+    folders, server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
+    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
+    DaemonTarget, Detached, Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState,
+    Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
+    RESTART_DEADLINE,
 };
 
 mod attention;
@@ -106,7 +107,6 @@ use crate::{
     attention::Notifier,
     auths::Auths,
     bot::{BotKey, Bots},
-    cloning,
     composer::ComposerState,
     configured::Configured,
     copy_image,
@@ -1101,19 +1101,19 @@ impl RhoApp {
 
     /// Reads `machine`'s clone folder for the projects in it (see
     /// [`Projects`]). A machine that isn't connected, or a folder that
-    /// can't be read, keeps what was last found there, until the next
-    /// draft or connection reads it again.
+    /// can't be read, keeps what was last found there until the next read.
     fn find_projects(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let Some(connection) = self.connection(machine) else {
+        let Some(epoch) = self.connection(machine).map(|connection| connection.epoch) else {
             return;
         };
-        let epoch = connection.epoch;
-        let host = self.workspaces.read(cx).host(machine);
+        let Ok(host) = self.workspaces.read(cx).host(machine) else {
+            return;
+        };
         let folder = self.machines.read(cx).clone_folder(machine).to_string();
         let style = self.workspaces.read(cx).path_style(machine);
         let machine = machine.clone();
         cx.spawn(async move |this, cx| {
-            let Some(found) = cloning::find_projects(host, folder, style).await else {
+            let Some(found) = folders::find_projects(&host, &folder, style).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

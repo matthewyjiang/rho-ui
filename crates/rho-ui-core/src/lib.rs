@@ -21,6 +21,7 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
+pub mod folders;
 mod forge_draft;
 mod guest_pack;
 mod heartbeat;
@@ -170,7 +171,7 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
-pub use pr_set::{found_pr, same_pr, set_prs, PrFrom, PrKey, SetPr};
+pub use pr_set::{found_pr, marking_prs, same_pr, set_prs, PrFrom, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,

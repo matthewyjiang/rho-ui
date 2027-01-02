@@ -5,11 +5,10 @@
 //! [`REREAD`] to pick up branch switches; they show their folder's name
 //! until then, and with a rho too old to read them. A machine whose
 //! repositories can't be read says why at the foot of the sidebar until a
-//! read succeeds. The saved sessions say how
-//! recently each was used, which dates the projects in the new-session
-//! picker. Each read also finds the project's own icon
-//! ([`rho_ui_core::project_icon`]), whose bytes are read again only when it
-//! changed.
+//! read succeeds. The saved sessions say how recently each was used, which
+//! dates the projects in the new-session picker. Each read also finds the
+//! project's own icon ([`rho_ui_core::project_icon`]), whose bytes are read
+//! again only when it changed.
 //!
 //! The repositories that a folder in none holds are here too, for the title
 //! bar's card, which names them as it does projects, with the same reads.
@@ -27,6 +26,7 @@ use std::{
 
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
 use rho_ui_core::{
+    folders::PathStyle,
     platform,
     project_icon::{self, ProjectIcon, Spotted},
     Daemon, GitFolderRepo, Host, Shells,
@@ -34,7 +34,7 @@ use rho_ui_core::{
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, PathStyle, FORGES_RHO, HOST_RHO, SHELL_RHO, WRITE_RHO},
+    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO, WRITE_RHO},
     machines::{MachineId, Place},
     repo::{self, Head, Repo},
     sidebar::Extent,

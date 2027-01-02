@@ -3,9 +3,11 @@ use crate::{
     confirm::{Chosen, Review},
     design::{space, text_width},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::{
-    assets::IconName as Lucide, div, rems, App, Div, ParentElement as _, Styled as _, Window,
+    assets::IconName as Lucide, div, rems, App, Div, InteractiveElement as _, ParentElement as _,
+    Styled as _, Window,
 };
 
 /// Preserve ordinary paths, but distinguish a name containing a separator or
@@ -49,6 +51,19 @@ impl Permission {
                 .filter(|old| *old != now)
                 .map(|old| format!("was {}", permissions(old))),
         }
+    }
+
+    /// Only where the extension checks commands, or did before an update.
+    fn checks(now: &ExtensionDefinition, before: Option<&ExtensionDefinition>) -> Option<Self> {
+        let (now, before) = (now.guard, before.map(|old| old.guard));
+        let value = |checks| if checks { CHECKS_VALUE } else { "No" };
+        (now || before == Some(true)).then(|| Self {
+            label: CHECKS,
+            value: value(now).into(),
+            before: before
+                .filter(|old| *old != now)
+                .map(|old| format!("was {}", value(old).to_lowercase())),
+        })
     }
 
     fn row(&self, width: gpui_kit::Pixels, cx: &App) -> Div {
@@ -119,11 +134,13 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         entry.id.clone(),
         revision.clone(),
     );
-    let rows = [
+    let mut rows = vec![
         Permission::new("Runs", &d.runs, runs),
         Permission::new("Writes to", &d.writes, writes),
     ];
-    let warning = (!d.runs.is_empty()).then_some(WARNING);
+    rows.extend(Permission::checks(d, None));
+    let widest = if d.guard { CHECKS } else { "Writes to" };
+    let warnings = warnings(d);
     Review {
         stakes: crate::confirm::Stakes::Change,
         icon: Lucide::FileCode,
@@ -135,7 +152,7 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         window,
         cx,
         move |window, cx| {
-            let width = text_width("Writes to", rems(0.875), window);
+            let width = text_width(widest, rems(0.875), window);
             v_flex()
                 .gap(space::GROUP)
                 .text_sm()
@@ -146,7 +163,11 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
                         .gap(space::SIBLING)
                         .children(rows.iter().map(|row| row.row(width, cx))),
                 )
-                .children(warning.map(|text| div().text_color(cx.theme().warning).child(text)))
+                .children(
+                    warnings
+                        .iter()
+                        .map(|text| div().text_color(cx.theme().warning).child(*text)),
+                )
         },
         move |_, cx| {
             target.send(ExtensionWrite::Approval(request), cx);
@@ -156,13 +177,23 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
 
 use crate::confirm::Stakes;
 use rho_ui_core::{
-    ExtensionAction as Action, ExtensionOrigin, ExtensionReview, ExtensionsApplyParams,
-    ExtensionsPrepareParams as Request,
+    ExtensionAction as Action, ExtensionDefinition, ExtensionOrigin, ExtensionReview,
+    ExtensionsApplyParams, ExtensionsPrepareParams as Request,
 };
 
 const WARNING: &str =
     "These programs run with your permissions before command approval. They are not sandboxed.";
+pub(super) const CHECKS: &str = "Checks commands";
+pub(super) const CHECKS_VALUE: &str = "Can stop them or ask you";
+const CHECKS_WARNING: &str = "Reads each shell command Rho is about to run, not other tools. If it breaks or its file changes, those commands are blocked until you review it or turn it off.";
 const OFF: &str = "Stays off until you turn it on.";
+
+/// What turning on `definition` risks.
+fn warnings(definition: &ExtensionDefinition) -> Vec<&'static str> {
+    let runs = (!definition.runs.is_empty()).then_some(WARNING);
+    let checks = definition.guard.then_some(CHECKS_WARNING);
+    runs.into_iter().chain(checks).collect()
+}
 
 pub(super) fn change(
     target: Target,
@@ -186,6 +217,8 @@ pub(super) fn change(
     let id = preview.id.clone();
     let change = ExtensionsApplyParams::new(request, preview.revision.clone());
     let removing = stakes == Stakes::Loss;
+    let previous = preview.update.as_ref().map(|u| &u.previous);
+    let checks = Permission::checks(&preview.definition, previous).filter(|_| !removing);
     Review {
         icon,
         stakes,
@@ -197,7 +230,8 @@ pub(super) fn change(
         window,
         cx,
         move |window, cx| {
-            let width = text_width("Applies to", rems(0.875), window);
+            let widest = checks.as_ref().map_or("Applies to", |row| row.label);
+            let width = text_width(widest, rems(0.875), window);
             let mut body = v_flex()
                 .text_sm()
                 .gap(space::GROUP)
@@ -221,7 +255,7 @@ pub(super) fn change(
                 );
             } else {
                 body = body
-                    .child(declaration(&preview, width, cx))
+                    .child(declaration(&preview, checks.as_ref(), width, cx))
                     .child(metadata(&preview, width, cx));
             }
             let scope = match origin {
@@ -235,12 +269,18 @@ pub(super) fn change(
     );
 }
 
-fn declaration(preview: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> Div {
+fn declaration(
+    preview: &ExtensionReview,
+    checks: Option<&Permission>,
+    width: gpui_kit::Pixels,
+    cx: &App,
+) -> Div {
     let d = &preview.definition;
     let before = preview.update.as_ref().map(|u| &u.previous);
     let mut body = v_flex().gap(space::PART);
     if let Some(update) = &preview.update {
-        let changed = update.previous.runs != d.runs || update.previous.writes != d.writes;
+        let old = &update.previous;
+        let changed = old.runs != d.runs || old.writes != d.writes || old.guard != d.guard;
         let permissions = if changed {
             "Permissions changed."
         } else {
@@ -268,16 +308,23 @@ fn declaration(preview: &ExtensionReview, width: gpui_kit::Pixels, cx: &App) -> 
         .child(
             Permission::new("Writes to", &d.writes, before.map(|d| d.writes.as_slice()))
                 .row(width, cx),
-        );
+        )
+        .children(checks.map(|row| row.row(width, cx).id("extension-checks").test_support()));
     let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
-    if enabled && !d.runs.is_empty() {
-        body = body.child(div().text_color(cx.theme().warning).child(WARNING));
-    }
-    body.child(div().text_color(cx.theme().foreground).child(if enabled {
-        "Stays on with these permissions."
-    } else {
-        OFF
-    }))
+    let warnings = if enabled { warnings(d) } else { Vec::new() };
+    v_flex()
+        .gap(space::GROUP)
+        .child(body)
+        .children(
+            warnings
+                .into_iter()
+                .map(|text| div().text_color(cx.theme().warning).child(text)),
+        )
+        .child(div().text_color(cx.theme().foreground).child(if enabled {
+            "Stays on with these permissions."
+        } else {
+            OFF
+        }))
 }
 
 fn transition(previous: Option<&str>, now: &str) -> String {

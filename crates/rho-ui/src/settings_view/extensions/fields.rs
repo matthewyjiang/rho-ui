@@ -4,8 +4,9 @@ use super::super::{
     CONTROL_REMS,
 };
 use super::{
-    message, path_row, problem, review::permissions, ExtensionEntry, ExtensionWrite, Section,
-    Status, Target,
+    message, path_row, problem,
+    review::{permissions, CHECKS, CHECKS_VALUE},
+    ExtensionEntry, ExtensionWrite, Section, Status, Target,
 };
 use crate::{
     design::{space, FIELD, TOOL},
@@ -62,6 +63,9 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
             fact("Runs", permissions(&d.runs)),
             fact("Writes to", permissions(&d.writes)),
         ]);
+        if d.guard {
+            facts = facts.item(fact(CHECKS, CHECKS_VALUE.into()));
+        }
     }
     groups.push(facts);
     let mut facts = Section::named("About");

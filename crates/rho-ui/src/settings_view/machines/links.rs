@@ -16,10 +16,11 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Entity, Subscription, Task, Window};
 use rho_ui_core::{
-    Daemon, DaemonId, Grant, GrantChange, LinkState, MachineLink, PermissionMode, SessionKey,
+    Daemon, DaemonId, Grant, GrantChange, LinkPath, LinkState, MachineLink, PermissionMode,
+    SessionKey,
 };
 
-use super::graph::Item;
+use super::graph::{item_label, Item};
 use super::SettingsView;
 use crate::{
     machines::{KnownDaemons, MachineId, Machines, Presence, RemoteMachine},
@@ -149,6 +150,43 @@ impl Linked {
     /// Whether the link joins `a` and `b`, in either order.
     pub(super) fn joins(&self, a: &Item, b: &Item) -> bool {
         (self.ends[0] == *a && self.ends[1] == *b) || (self.ends[0] == *b && self.ends[1] == *a)
+    }
+}
+
+/// What a link's chip says: how it crosses the network and how far apart
+/// its ends are while it is up, else why it is down.
+pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
+    // The end the state is about: the one Rho UI doesn't reach, as the
+    // other reports it.
+    let reached = link.reached_index().unwrap_or(0);
+    let far = || item_label(&link.ends[1 - reached], mesh, cx);
+    match link.state() {
+        LinkState::Online { rtt_ms, .. } => {
+            let path = match link.reached().and_then(|half| half.link.path) {
+                Some(LinkPath::Direct) => Some("Direct"),
+                Some(LinkPath::Relayed) => Some("Relayed"),
+                _ => None,
+            };
+            let rtt = rtt_ms.map(|ms| format!("{ms} ms"));
+            match (path, rtt) {
+                (Some(path), Some(rtt)) => format!("{path} · {rtt}"),
+                (Some(path), None) => path.to_owned(),
+                (None, Some(rtt)) => rtt,
+                (None, None) => "Online".to_owned(),
+            }
+        }
+        LinkState::Connecting => "Connecting".to_owned(),
+        LinkState::NeedsUpdate { .. } => {
+            let update_here = link.reached().is_some_and(|half| half.link.update_here);
+            let older = if update_here { reached } else { 1 - reached };
+            format!("Update {}", item_label(&link.ends[older], mesh, cx))
+        }
+        LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
+        _ if link.asleep() => format!("Waits for {}", far()),
+        _ if matches!(link.presence(), Some(Presence::UnreachableSince(_))) => {
+            "Unreachable".to_owned()
+        }
+        _ => "Unknown".to_owned(),
     }
 }
 

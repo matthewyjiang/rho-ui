@@ -15,9 +15,10 @@
 use std::path::{Path, PathBuf};
 
 use rho_ui_core::{
+    folders::{self, Folder, FolderMaker, PathStyle, Root},
     session_list::{NEW_LEAD, NEW_SESSION},
-    Checkout, Daemon, FsListing, FsLookResponse, FsSubfolder, HostError, Kind, ModelRef, OpenWith,
-    OptionChange, PermissionMode, ReasoningLevel, Runtime, Session, SessionSetup,
+    Checkout, Daemon, Host, HostError, Kind, ModelRef, OpenWith, OptionChange, PermissionMode,
+    ReasoningLevel, Runtime, Session, SessionSetup,
 };
 
 use crate::{client::Client, event::ClientError};
@@ -214,33 +215,36 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// If the machine isn't connected, its rho is from before 3.11, which
-    /// reads no folders for the app, or the folder can't be read.
+    /// If the machine isn't connected, or the folder can't be read.
     pub async fn folders(
         &self,
         machine: &str,
         folder: Option<String>,
     ) -> Result<Folders, ClientError> {
         let (daemon, icons) = self.project_host(machine)?;
-        let host = daemon.host().ok_or_else(too_old)?;
+        let (host, style) = host_of(&daemon)?;
         let folder = match folder {
             Some(folder) => PathBuf::from(folder),
             None => PathBuf::from(host.info().await.map_err(host_error)?.home.as_str()),
         };
-        let look = host.look(None, Some(&folder)).await.map_err(host_error)?;
-        let (real, listed) = subfolders(look, &folder)?;
-        let mut subfolders: Vec<Subfolder> = listed
-            .into_iter()
+        let listing = folders::listing(host, &folder)
+            .await
+            .map_err(host_error)?
+            .map_err(|why| ClientError::Daemon {
+                message: format!("Can't read {}: {why}", folder.display()),
+            })?;
+        let real = listing.real.as_deref().unwrap_or(&folder);
+        let subfolders = listing
+            .visible()
             .map(|subfolder| Subfolder {
-                path: path_text(&real.join(&subfolder.name)),
+                path: path_text(&style.join(real, subfolder.name.as_ref())),
                 git: subfolder.git.is_some(),
-                name: subfolder.name,
+                name: subfolder.name.clone(),
             })
             .collect();
-        subfolders.sort_by_cached_key(|subfolder| subfolder.name.to_lowercase());
         Ok(Folders {
-            path: path_text(&real),
-            project: choices::project_of(host, &icons, &real).await,
+            path: path_text(real),
+            project: choices::project_of(host, style, &icons, real).await,
             subfolders,
         })
     }
@@ -283,8 +287,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// If the machine isn't connected, its rho is from before 3.11, which
-    /// makes no folder for the app, or has no lead agent, or a project
+    /// If the machine isn't connected, its rho has no lead agent, or a project
     /// isn't a folder there. The folder made for it goes again.
     pub async fn open_lead(
         &self,
@@ -294,14 +297,10 @@ impl Client {
         settings: StartSettings,
     ) -> Result<Opened, ClientError> {
         let (daemon, _write) = self.daemon_for_write(machine)?;
-        let host = daemon.host().ok_or_else(too_old)?;
-        let info = host.info().await.map_err(host_error)?;
-        let leads = Path::new(info.rho_home.as_str()).join("leads");
-        let name = slug(first_prompt, "lead");
-        let dir = host
-            .make_folder(&leads, Some(&name))
-            .await
-            .map_err(host_error)?;
+        let (host, style) = host_of(&daemon)?;
+        let maker = FolderMaker::new(Root::Leads, host.clone(), style);
+        let folder = Folder::named_from(Root::Leads, first_prompt);
+        let dir = maker.make(&folder).await.map_err(host_error)?;
         let projects: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
         let opened = match daemon
             .new_lead(&dir, &projects, settings.open_with(Runtime::Rho))
@@ -316,8 +315,7 @@ impl Client {
                 folder: Some(path_text(&dir)),
             }),
             Err(error) => {
-                // So a try again takes its name; best effort, as rho-ui's.
-                let _ = host.remove_empty_folder(&dir).await;
+                maker.unmake(&dir).await;
                 Err(error)
             }
         }
@@ -340,32 +338,12 @@ impl Client {
     }
 }
 
-/// What `look` lists of `asked`: the folder, its symlinks resolved, and
-/// its subfolders but hidden ones, or why it can't be listed.
-// rho-ui-core: rho-ui reads a listing so (`folders.rs`, `listing`,
-// `Unlisted`, `is_hidden`); restated here.
-fn subfolders(
-    look: FsLookResponse,
-    asked: &Path,
-) -> Result<(PathBuf, Vec<FsSubfolder>), ClientError> {
-    let shown = asked.display();
-    let refused = |message: String| ClientError::Daemon { message };
-    match look.listing {
-        Some(FsListing::Listed { real, subfolders }) => {
-            let real =
-                real.map_or_else(|| asked.to_path_buf(), |real| PathBuf::from(real.as_str()));
-            let shown = subfolders
-                .into_iter()
-                .filter(|subfolder| !subfolder.name.starts_with('.'))
-                .collect();
-            Ok((real, shown))
-        }
-        Some(FsListing::Gone) => Err(refused(format!("{shown} isn't there"))),
-        Some(FsListing::NotFolder) => Err(refused(format!("{shown} isn't a folder"))),
-        Some(FsListing::Denied) => Err(refused(format!("rho may not read {shown}"))),
-        Some(FsListing::Failed { message }) => Err(refused(message)),
-        Some(_) | None => Err(host_error(HostError::Unknown)),
-    }
+/// The host calls of `daemon`'s machine, and the rules its paths follow.
+fn host_of(daemon: &Daemon) -> Result<(&Host, PathStyle), ClientError> {
+    let host = daemon.host().ok_or_else(|| ClientError::Daemon {
+        message: "rho there is too old for this; update it".to_owned(),
+    })?;
+    Ok((host, PathStyle::remote(daemon.info().paths())))
 }
 
 /// Why a host call failed, as the app tells it.
@@ -381,90 +359,14 @@ fn host_error(error: HostError) -> ClientError {
     }
 }
 
-/// A daemon that makes and reads no folders for the app: one from before
-/// rho 3.11.
-fn too_old() -> ClientError {
-    ClientError::Daemon {
-        message: "rho there is too old for this; update it".to_owned(),
-    }
-}
-
 /// `path` as the app shows it and sends it back. A host path is UTF-8:
 /// no host call names one that isn't.
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The longest a folder name runs, in characters, before [`slug`] cuts it
-/// at a word: about six words.
-// rho-ui-core: rho-ui's `no_project.rs` names a lead's folder from its
-// first message (`SLUG_CHARS`, `slug`, `Folder::named_from`), and makes it
-// (`FolderMaker`); restated here.
-const SLUG_CHARS: usize = 40;
-
-/// A folder name from a session's first message, `text`: its runs of
-/// ASCII letters and digits, lowercased, joined by `-`, as many whole as
-/// fit in [`SLUG_CHARS`]. A first run longer than that is cut; with none,
-/// it is `none`.
-fn slug(text: &str, none: &str) -> String {
-    let mut slug = String::new();
-    let words = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty());
-    for word in words {
-        if slug.is_empty() && word.len() > SLUG_CHARS {
-            // ASCII, so a byte is a character.
-            slug = word[..SLUG_CHARS].to_ascii_lowercase();
-            break;
-        }
-        let joined = if slug.is_empty() { 0 } else { slug.len() + 1 };
-        if joined + word.len() > SLUG_CHARS {
-            break;
-        }
-        if !slug.is_empty() {
-            slug.push('-');
-        }
-        slug.push_str(&word.to_ascii_lowercase());
-    }
-    if slug.is_empty() {
-        none.to_owned()
-    } else {
-        slug
-    }
-}
-
 impl ModelPick {
     fn into_ref(self) -> ModelRef {
         ModelRef::new(self.provider, self.model)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// As rho-ui's `a_first_message_names_its_folder`, for a lead's.
-    #[test]
-    fn a_first_message_names_its_folder() {
-        let table = [
-            ("Fix the parser!", "fix-the-parser"),
-            ("  --Ship v2.0 -- now?? ", "ship-v2-0-now"),
-            ("Café crème", "caf-cr-me"),
-            // Cut at the last word that fits in 40.
-            (
-                "Add SSH remote daemon support for many machines",
-                "add-ssh-remote-daemon-support-for-many",
-            ),
-            // A first word longer than 40 is cut in it.
-            (
-                "Pneumonoultramicroscopicsilicovolcanoconiosis research",
-                "pneumonoultramicroscopicsilicovolcanocon",
-            ),
-            ("日本語のテキスト", "lead"),
-            ("", "lead"),
-        ];
-        for (text, expected) in table {
-            assert_eq!(slug(text, "lead"), expected, "{text:?}");
-        }
     }
 }

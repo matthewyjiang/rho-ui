@@ -34,11 +34,10 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{Daemon, Kind, Session, SessionId};
+use rho_ui_core::{folders::Typed, Daemon, Kind, Session, SessionId};
 
 use crate::{
     design::{space, FIELD},
-    folders::Typed,
     hang_point::HangPoint,
     machines::{MachineId, Place},
     menus,

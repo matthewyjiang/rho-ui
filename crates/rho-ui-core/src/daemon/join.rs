@@ -70,10 +70,10 @@ pub enum LinkAllOutcome {
 }
 
 impl LinkedWith {
-    fn from_wire(joined: JoinedMachine) -> Self {
+    fn from_wire(joined: JoinedMachine, version: &str) -> Self {
         let outcome = match joined.outcome {
             JoinOutcome::Linked { link } => {
-                LinkAllOutcome::Linked(Box::new(MachineLink::from_wire(*link)))
+                LinkAllOutcome::Linked(Box::new(MachineLink::from_wire(*link, version)))
             }
             JoinOutcome::Refused { refusal, message } => {
                 LinkAllOutcome::Refused { refusal, message }
@@ -212,7 +212,7 @@ impl Daemon {
         Ok(joined
             .machines
             .into_iter()
-            .map(LinkedWith::from_wire)
+            .map(|joined| LinkedWith::from_wire(joined, self.info.version()))
             .collect())
     }
 

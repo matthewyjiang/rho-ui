@@ -37,14 +37,14 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Point, Rems, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
+use rho_ui_core::{DaemonId, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
     Canvas, ConnectRole, Detail, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
     Node, Satellite, Selection, Side, Spotlight, Tone, Verdict,
 };
 
 use super::devices::{self, DeviceFields};
-use super::links::{machine_ids, Linked, Mesh};
+use super::links::{chip_words, machine_ids, Mesh};
 use super::list::{self, State};
 use super::mcp::{
     self, ClientSatellite, Labels, McpFields, McpShown, CLIENT_LABEL_GAP, CLIENT_LABEL_WIDTH,
@@ -224,41 +224,6 @@ pub(super) fn item_label(item: &Item, mesh: &Mesh, cx: &App) -> SharedString {
             || daemon.to_string().into(),
             |(_, name)| name.clone().into(),
         ),
-    }
-}
-
-/// What a link's chip says: how it crosses the network and how far apart
-/// its ends are while it is up, else why it is down.
-pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
-    // The end the state is about: the one Rho UI doesn't reach, as the
-    // other reports it.
-    let far = || {
-        let reached = link.reached_index().unwrap_or(0);
-        item_label(&link.ends[1 - reached], mesh, cx)
-    };
-    match link.state() {
-        LinkState::Online { rtt_ms, .. } => {
-            let path = match link.reached().and_then(|half| half.link.path) {
-                Some(LinkPath::Direct) => Some("Direct"),
-                Some(LinkPath::Relayed) => Some("Relayed"),
-                _ => None,
-            };
-            let rtt = rtt_ms.map(|ms| format!("{ms} ms"));
-            match (path, rtt) {
-                (Some(path), Some(rtt)) => format!("{path} · {rtt}"),
-                (Some(path), None) => path.to_owned(),
-                (None, Some(rtt)) => rtt,
-                (None, None) => "Online".to_owned(),
-            }
-        }
-        LinkState::Connecting => "Connecting".to_owned(),
-        LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
-        LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
-        _ if link.asleep() => format!("Waits for {}", far()),
-        _ if matches!(link.presence(), Some(Presence::UnreachableSince(_))) => {
-            "Unreachable".to_owned()
-        }
-        _ => "Unknown".to_owned(),
     }
 }
 
@@ -799,6 +764,10 @@ fn framed(graph: Graph<Item>, room: Size<Rems>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The widest a chip's words are, so one that names a machine stays between
+/// two cards side by side.
+const CHIP_WORDS_WIDTH: Rems = rems(6.);
+
 /// A link's chip: which ways it lets sessions be driven, and
 /// [`chip_words`] unless zoomed out; in the ring colour while selected or on a selected
 /// client's way, the danger colour while it needs attention.
@@ -842,7 +811,9 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
                 .child(Icon::new(icon).xsmall())
                 // Zoomed out, the icon alone: its colour says the link is in
                 // trouble, and the words are in its label.
-                .when(state.detail() == Detail::Full, |chip| chip.child(words)),
+                .when(state.detail() == Detail::Full, |chip| {
+                    chip.child(div().max_w(CHIP_WORDS_WIDTH).truncate().child(words))
+                }),
         )
         .into_any_element()
 }

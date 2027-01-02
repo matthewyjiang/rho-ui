@@ -35,8 +35,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{Folders, Grant, GrantChange, LinkState, PermissionMode};
 
-use super::graph::{chip_words, clock, item_label, Item};
-use super::links::{Kept, Linked, Mesh, MODES};
+use super::graph::{clock, item_label, Item};
+use super::links::{chip_words, Kept, Linked, Mesh, MODES};
 use super::list;
 use super::rows::{section, Row};
 use super::{SettingsView, HIDE_ROOM};

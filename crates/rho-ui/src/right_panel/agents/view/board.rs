@@ -8,10 +8,9 @@ use gpui_kit::{list, ListAlignment, ListOffset, ListState, Pixels};
 use super::super::parts::question_text;
 use super::*;
 use crate::design::space;
-use crate::session_list::{LeadTree, Status};
 
 struct Lane {
-    part: Part,
+    part: AgentsPart,
     cards: Vec<Agent>,
 }
 
@@ -112,7 +111,7 @@ impl AgentsSurface {
     fn lanes(&self, cx: &App) -> Vec<Lane> {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
-        let open = OpenWork::of(list, prs);
+        let stages = stages(list, prs);
         let mut lanes = Stage::ALL.map(|stage| Lane {
             part: stage.into(),
             cards: Vec::new(),
@@ -121,7 +120,7 @@ impl AgentsSurface {
             if row.is_channels() {
                 return;
             }
-            let Some(agent) = Agent::of(list, row, prs, &open) else {
+            let Some(agent) = Agent::of(list, row, prs, &stages) else {
                 return;
             };
             if self.filters.matches(row, &agent, prs)
@@ -133,7 +132,7 @@ impl AgentsSurface {
                         .is_some_and(|parent| self.contains(&parent.display_title())))
             {
                 let [waiting, working, finished] = &mut lanes;
-                let lane = match agent.stage() {
+                let lane = match agent.stage {
                     Stage::NeedsYou => waiting,
                     Stage::InProgress => working,
                     Stage::Finished => finished,
@@ -317,16 +316,16 @@ impl AgentsSurface {
 
 /// The header of `part`'s lane, over `count` cards: "Needs you · 5", which
 /// stands out, as its cards don't each say that they wait.
-fn lane_header(part: Part, count: usize, cx: &App) -> impl IntoElement {
+fn lane_header(part: AgentsPart, count: usize, cx: &App) -> impl IntoElement {
     let label = SharedString::from(format!("{} · {count}", part.label()));
     let header = h_flex()
-        .id(part.id())
+        .id(part_id(part))
         .test_support()
         .aria_label(label.clone())
         .gap(space::PART);
     header_type(header, cx)
         .pb_1()
-        .when(part == Part::NeedsYou, |header| {
+        .when(part == AgentsPart::NeedsYou, |header| {
             let (icon, color) = sidebar::status_icon(Status::NeedsYou(None), cx.theme());
             header.text_color(color).child(Icon::new(icon).xsmall())
         })

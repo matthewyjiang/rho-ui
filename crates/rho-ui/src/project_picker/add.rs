@@ -103,7 +103,7 @@ pub(crate) struct AddProject {
     input: Entity<InputState>,
     state: State,
     dialog: Rc<Cell<Option<DialogId>>>,
-    folder: Option<cloning::CloneRoot>,
+    folder: Option<rho_ui_core::folders::CloneRoot>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -271,7 +271,9 @@ impl AddProject {
         let style = spaces.path_style(&machine);
         let folder = self.machines.read(cx).clone_folder(&machine);
         cx.spawn(async move |view, cx| {
-            let root = cloning::clone_root(&host, &folder, style).await.ok();
+            let root = rho_ui_core::folders::clone_root(&host, &folder, style)
+                .await
+                .ok();
             let _ = view.update(cx, |view, cx| {
                 if view.machine == machine {
                     view.folder = root;

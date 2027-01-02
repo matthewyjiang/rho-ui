@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 
 use rho_ui_core::{
+    marking_prs,
     session_list::{
-        shelf, AskLine, BotSeat, Check, Counts, Fold, Item, Named, Note, Origin, Part, PrState,
-        Progress, Rollup, Row, Says, Section, SectionLine, SessionList, Status, Stream, StreamKind,
+        shelf, BotSeat, Check, Counts, Fold, Item, Named, Note, Origin, Part, PrState, Progress,
+        Rollup, Row, Says, Section, SectionLine, SessionList, Status, Stream, StreamKind,
         SHELF_PAGE,
     },
     Kind, PullRequestState, PullRequestSummary, RunEnd, SessionKey, SessionPullRequests,
@@ -709,31 +710,6 @@ pub(super) fn line_key(row: &Row) -> String {
     format!("{}/{}", row.id.machine, row.id.id.as_str())
 }
 
-/// The request an ask line points at, as its line shows it.
-pub(super) struct Asked {
-    /// The line's ID: `ask-<machine>/<session>-<input>`.
-    pub(super) id: String,
-    /// The request, as the daemon numbered it.
-    pub(super) input: u64,
-    /// What it asks, as the agent wrote it.
-    pub(super) question: String,
-}
-
-/// The request ask `line` points at; `None` for one its row no longer
-/// has.
-pub(super) fn asked(list: &SessionList, line: AskLine) -> Option<Asked> {
-    let asker = list.row_at(line.row);
-    let request = asker.asks.get(line.ask);
-    debug_assert!(request.is_some(), "an ask the row has");
-    let request = request?;
-    let input = request.id().as_u64();
-    Some(Asked {
-        id: format!("ask-{}-{input}", line_key(asker)),
-        input,
-        question: request.title().to_owned(),
-    })
-}
-
 /// Workstream `stream`'s line ID: `stream-<machine>/<session>`.
 pub(super) fn stream_id(list: &SessionList, stream: &Stream) -> String {
     format!("stream-{}", line_key(list.row_at(stream.row)))
@@ -797,22 +773,12 @@ fn under_mark(counts: Counts) -> Option<UnderMark> {
     })
 }
 
-/// The summary of session `key`'s pull request in `pull_requests`:
-/// its branch's, else the last linked one read, as rho-ui's sidebar marks
-/// it.
-// rho-ui-core: which pull request marks a session is rho-ui's
-// (`pull_requests.rs`, `PullRequests::mark`), restated here.
+/// The pull request of `pull_requests` that marks session `key`.
 pub(super) fn pr_summary<'a>(
     pull_requests: &'a HashMap<SessionKey, SessionPullRequests>,
     key: &SessionKey,
 ) -> Option<&'a PullRequestSummary> {
-    let set = pull_requests.get(key)?;
-    set.branch_pull_request().or_else(|| {
-        set.linked
-            .iter()
-            .rev()
-            .find_map(|linked| linked.summary.as_ref())
-    })
+    marking_prs(pull_requests.get(key)?).next()
 }
 
 /// What a rollup reads of session `key`'s pull request in `pull_requests`.

@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Context, Entity, WeakEntity, Window};
 use rho_ui_core::{
+    folders::{Folder, FolderMaker, PathStyle, Root},
     Attached, Checkout, Daemon, DaemonError, HookTrust, OpenWith, Prompt, Session, SessionId,
     SessionUpdate,
 };
@@ -19,8 +20,8 @@ use rho_ui_core::{
 use super::{Connection, RhoApp};
 use crate::{
     draft::{DraftSettings, DraftView, Kept, OpenFailed},
+    folders::{NoHost, ReadError},
     machines::{MachineId, MachineStatus, Place, SessionKey},
-    no_project::{Folder, FolderMaker, Root},
     workspaces::Workspaces,
 };
 
@@ -38,7 +39,7 @@ enum Opening {
     /// continues, opened `with` as [`Self::Plain`] is, whose tools
     /// reach `added_dirs` too: the projects its draft picked.
     Lead {
-        maker: FolderMaker,
+        maker: Result<FolderMaker, NoHost>,
         folder: Folder,
         with: OpenWith,
         added_dirs: Vec<PathBuf>,
@@ -46,7 +47,7 @@ enum Opening {
     /// A plain session in no project, in the checkout of the folder `maker`
     /// makes in the scratch root, opened `with` as [`Self::Plain`] is.
     Scratch {
-        maker: FolderMaker,
+        maker: Result<FolderMaker, NoHost>,
         folder: Folder,
         with: OpenWith,
     },
@@ -83,7 +84,7 @@ impl Opening {
                 with,
                 added_dirs,
             } => {
-                let dir = maker.make(folder).await?;
+                let dir = make(maker, folder).await?;
                 let opened = daemon.new_lead(&dir, added_dirs, with.clone()).await;
                 (dir, opened)
             }
@@ -92,7 +93,7 @@ impl Opening {
                 folder,
                 with,
             } => {
-                let dir = maker.make(folder).await?;
+                let dir = make(maker, folder).await?;
                 let opened = daemon
                     .new_session(&dir, &[], Checkout::Local, with.clone())
                     .await;
@@ -115,12 +116,12 @@ impl Opening {
     async fn unmake(&self, dir: &Path) {
         match self {
             Opening::Lead {
-                maker,
+                maker: Ok(maker),
                 folder: Folder::Named(_),
                 ..
             }
             | Opening::Scratch {
-                maker,
+                maker: Ok(maker),
                 folder: Folder::Named(_),
                 ..
             } => maker.unmake(dir).await,
@@ -147,7 +148,7 @@ impl Opening {
 
     /// The scratch root, resolved, when [`Self::open`] opened a scratch
     /// session in `dir`: `dir` itself for a draft's, else its parent.
-    fn scratch_root(&self, dir: &Path, style: crate::folders::PathStyle) -> Option<PathBuf> {
+    fn scratch_root(&self, dir: &Path, style: PathStyle) -> Option<PathBuf> {
         match self {
             Opening::Scratch {
                 folder: Folder::Root,
@@ -157,6 +158,12 @@ impl Opening {
             Opening::Plain { .. } | Opening::Lead { .. } => None,
         }
     }
+}
+
+/// Makes `folder` with `maker`, or says why its machine can't.
+async fn make(maker: &Result<FolderMaker, NoHost>, folder: &Folder) -> Result<PathBuf, ReadError> {
+    let maker = maker.as_ref().map_err(Clone::clone)?;
+    Ok(maker.make(folder).await?)
 }
 
 impl RhoApp {
@@ -209,7 +216,9 @@ impl RhoApp {
         let Some(epoch) = self.workspaces.read(cx).epoch(machine) else {
             return;
         };
-        let maker = self.folder_maker(Root::Scratch, machine, cx);
+        let Ok(maker) = self.folder_maker(Root::Scratch, machine, cx) else {
+            return;
+        };
         let (workspaces, machine) = (self.workspaces.clone(), machine.clone());
         cx.spawn(async move |_, cx| {
             let Ok(Some(root)) = maker.find_root().await else {
@@ -224,10 +233,16 @@ impl RhoApp {
         .detach();
     }
 
-    /// `machine`'s `root`, to make folders in.
-    fn folder_maker(&self, root: Root, machine: &MachineId, cx: &App) -> FolderMaker {
-        let host = self.workspaces.read(cx).host(machine);
-        FolderMaker::new(root, host, self.workspaces.read(cx).path_style(machine))
+    /// `machine`'s `root`, to make folders in, or why it can't be reached.
+    fn folder_maker(
+        &self,
+        root: Root,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Result<FolderMaker, NoHost> {
+        let workspaces = self.workspaces.read(cx);
+        let style = workspaces.path_style(machine);
+        Ok(FolderMaker::new(root, workspaces.host(machine)?, style))
     }
 }
 
