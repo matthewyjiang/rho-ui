@@ -21,6 +21,8 @@ pub enum TriggerMethods {
     /// It names `triggers`, and serves them.
     #[default]
     Served,
+    /// It names them, but can't read them.
+    Refused,
     /// As a daemon from before them.
     Missing,
 }
@@ -41,7 +43,7 @@ impl FakeTriggers {
     }
 
     pub(super) fn served(&self) -> bool {
-        self.methods == TriggerMethods::Served
+        self.methods != TriggerMethods::Missing
     }
 
     /// Publishes the list as `change` leaves it.
@@ -88,6 +90,10 @@ impl TriggerService for Fake {
                 ErrorCode::MethodNotFound,
                 "this daemon keeps no triggers",
             ));
+        }
+        if state.triggers.methods == TriggerMethods::Refused {
+            let message = "The triggers' file can't be read.";
+            return Err(RpcError::new(ErrorCode::InternalError, message));
         }
         Ok(TriggerWatch::new(state.triggers.list.subscribe()))
     }
@@ -176,6 +182,11 @@ impl TriggerService for Fake {
 }
 
 impl FakeDaemon {
+    /// Can read its triggers from now on, if it couldn't.
+    pub fn serve_triggers(&self) {
+        self.service.lock().triggers.methods = TriggerMethods::Served;
+    }
+
     /// Puts `listed` among the machine's triggers, in place of one of its
     /// name.
     pub fn put_trigger(&self, listed: ListedTrigger) {

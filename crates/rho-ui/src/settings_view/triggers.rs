@@ -27,8 +27,10 @@ use gpui_kit::{
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::more_button, navigation::add_button, nothing, outdated_item, unreachable_section,
-    value, AppState, Destination, Section, SettingsView, Tone,
+    controls::more_button,
+    navigation::{add_button, refresh_button},
+    nothing, outdated_item, unreachable_section, value, AppState, Destination, Section,
+    SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -125,7 +127,17 @@ impl SettingsView {
         };
         match state.listing(&machine) {
             Some(Listing::Reading) | None => page.group(said("Loading…".to_owned()).reading()),
-            Some(Listing::Failed(why)) => page.group(said(format!("Couldn't read: {why}"))),
+            Some(Listing::Failed(why)) => {
+                let (triggers, shown) = (fields.triggers.clone(), machine.clone());
+                page.group(said(format!("Couldn't read: {why}")))
+                    .tools(move |_, _| {
+                        let (triggers, machine) = (triggers.clone(), shown.clone());
+                        let refresh = refresh_button("triggers-refresh");
+                        h_flex().child(refresh.on_click(move |_, _, cx| {
+                            triggers.update(cx, |triggers, cx| triggers.read_again(&machine, cx));
+                        }))
+                    })
+            }
             Some(Listing::TooOld) => {
                 let on = pull_requests::on(&machine);
                 let text = format!("Update Rho on {on} to see its triggers here.");

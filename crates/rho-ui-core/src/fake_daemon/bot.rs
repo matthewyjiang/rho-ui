@@ -889,6 +889,11 @@ impl FakeDaemon {
             .edit_entry(id, |entry| entry.removal_waits = why.map(str::to_owned));
     }
 
+    /// Can read its bot from now on, if it couldn't.
+    pub fn serve_bot(&self) {
+        self.service.lock().bot.methods = BotMethods::Served;
+    }
+
     /// The machine's bot, as it is now.
     pub fn bot(&self) -> Option<Bot> {
         self.service.lock().bot.now()

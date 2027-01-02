@@ -178,6 +178,27 @@ fn an_older_rho_shows_no_triggers() {
     open_page(&mut ui, "triggers-too-old");
 }
 
+/// Triggers that couldn't be read are read again on Refresh: nothing else
+/// asks while the machine stays connected, and until then none are pushed.
+#[test]
+fn triggers_that_failed_to_read_are_read_again() {
+    let script = Script {
+        triggers: TriggerMethods::Refused,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("triggers-refused", script);
+    open_page(&mut ui, "triggers-refresh");
+    ui.fake()
+        .put_trigger(hourly("nightly", "s1", JobState::Completed));
+    ui.shot("failed");
+    ui.fake().serve_triggers();
+    ui.click("triggers-refresh");
+    ui.wait_until("the trigger", |window, _, _| {
+        is_visible(window, "trigger-row-nightly")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "triggers-refresh")));
+}
+
 /// What rho refuses stays in the form, with rho's reason, and is saved once
 /// it is right, in the project of the session on screen. A name that is
 /// taken is told before rho would replace that trigger. The form fits a

@@ -134,14 +134,31 @@ impl Triggers {
             asked: Vec::new(),
         });
         if keeps {
-            let machine = machine.clone();
-            cx.spawn(async move |this, cx| {
-                let read = daemon.triggers().await;
-                let _ = this.update(cx, |this, cx| this.read(&machine, &daemon, read, cx));
-            })
-            .detach();
+            Self::follow(machine, daemon, cx);
         }
         cx.notify();
+    }
+
+    /// Asks for `machine`'s triggers again, which couldn't be read.
+    pub(crate) fn read_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        if matches!(entry.listing, Listing::Failed(_)) {
+            entry.listing = Listing::Reading;
+            Self::follow(machine, entry.daemon.clone(), cx);
+            cx.notify();
+        }
+    }
+
+    /// Asks `daemon` for `machine`'s triggers, and to push them from then on.
+    fn follow(machine: &MachineId, daemon: Daemon, cx: &mut Context<'_, Self>) {
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
+            let read = daemon.triggers().await;
+            let _ = this.update(cx, |this, cx| this.read(&machine, &daemon, read, cx));
+        })
+        .detach();
     }
 
     /// `daemon` answered with `machine`'s triggers, unless a change, which
