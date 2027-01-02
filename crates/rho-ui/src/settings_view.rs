@@ -19,7 +19,6 @@ mod extensions;
 mod file_dialog;
 mod in_browser;
 mod machines;
-mod model_picker;
 mod narrow;
 mod pages;
 use pages::Tab;
@@ -486,7 +485,7 @@ impl SettingsView {
         let (scale, scale_subscription) = scale_select(window, cx);
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
-        let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
+        let agents = AgentsFields::new(&configured, &rho_settings, new_session, cx);
         let panel = cx.new(|cx| SettingsState::new(window, cx));
         let (search, search_subscription) = Self::search_field(window, cx);
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
@@ -549,7 +548,6 @@ impl SettingsView {
         };
         view.sync_machine_fields(window, cx);
         view.sync_rho_controls(window, cx);
-        view.sync_agent_pickers(window, cx);
         view.read_machine(&view.machine(cx), cx);
         view
     }

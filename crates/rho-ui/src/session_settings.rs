@@ -52,6 +52,7 @@ mod changes;
 mod groups;
 mod install;
 mod install_notice;
+mod model_field;
 mod model_list;
 mod panel;
 mod providers;
@@ -113,7 +114,9 @@ pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use install::{InstallFocus, Offer};
 use install_notice::InstallRow;
 pub(crate) use install_notice::{failure_buttons, InstallNotice, Installed};
+pub(crate) use model_field::{model_field, PickModel, Setting};
 use model_list::selection::{select_checked, set_catalog};
+pub(crate) use model_list::setting::{SettingModels, Takes};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -1264,6 +1267,7 @@ impl SessionSettings {
                 [Some(self.runtime()), next.map(|model| self.named(model).0)]
             }
             Target::Started { runtime, .. } => [*runtime, None],
+            Target::Setting(_) => [None, None],
         };
         if let Listing::Listed(runtimes) = &mut runtimes {
             (runtimes.listed).retain(|info| {
@@ -2393,6 +2397,8 @@ fn new_model_picker(
                         this.close_panel(cx);
                         cx.emit(SettingsEvent::Runtime { runtime, model });
                     }
+                    // No session's list holds a setting's choices.
+                    Pick::Setting(_) => {}
                     // The panel stays open on the tab, which names the
                     // choice.
                     Pick::Started { runtime, model } => this.request(

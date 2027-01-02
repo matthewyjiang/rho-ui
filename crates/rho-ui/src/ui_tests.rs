@@ -12073,11 +12073,12 @@ fn a_model_setting_picks_from_the_daemons_models() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Advanced");
     let picker = "setting-general.title_model";
-    let shows = |label: &'static str| {
+    let shows = |model: &'static str| {
         move |window: &Window, _: &App, _: &RhoApp| {
-            window
+            let picker = window
                 .try_find(picker)
-                .is_some_and(|picker| picker.visible() && picker.value() == Some(label))
+                .filter(gpui_kit::test::ElementSnapshot::visible);
+            picker.is_some_and(|picker| picker.label().is_some_and(|label| label.ends_with(model)))
         }
     };
     let fake_model = |model: &str| {
@@ -12091,7 +12092,7 @@ fn a_model_setting_picks_from_the_daemons_models() {
     // Opens the picker and clicks `model`'s row once it is listed.
     let pick = |ui: &mut Harness, model: &str| {
         ui.click(picker);
-        let row = format!("setting-model-fake/{model}");
+        let row = format!("model-fake/{model}");
         ui.wait_until(&format!("{model} listed"), |window, _, _| {
             is_visible(window, row.clone())
         });
@@ -12111,7 +12112,7 @@ fn a_model_setting_picks_from_the_daemons_models() {
     ui.fake()
         .set_models(&[("small", "Small"), ("large", "Large"), ("tiny", "Small")]);
     pick(&mut ui, "tiny");
-    ui.wait_until("the new model picked", shows("Small · fake/tiny"));
+    ui.wait_until("the new model picked", shows("fake/tiny"));
     ui.wait_for_daemon("the daemon's file holds it", |fake| {
         fake.agent_setting("general.title_model") == fake_model("tiny")
     });

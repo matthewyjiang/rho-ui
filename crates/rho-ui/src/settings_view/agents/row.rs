@@ -13,7 +13,6 @@ use gpui_kit::component::{
     description_list::DescriptionList,
     h_flex,
     menu::PopupMenu,
-    select::Select,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
@@ -26,19 +25,18 @@ use gpui_kit::{
 use rho_ui_core::{AgentAccess, AgentInfo, AgentOrigin, AgentPromptPolicy, AgentTools};
 
 use super::{
-    declared, file, file_title, keyword, model_line, model_text, reasoning, runtime_name, source,
-    ShownAgent,
+    declared, file, file_title, keyword, model_line, model_text, pick_model, reasoning,
+    runtime_name, source, ShownAgent,
 };
 use crate::confirm::{Confirmation, Stakes};
 use crate::previews::Previews;
 use crate::{
+    auths::Auths,
     configured::{AgentChange, ChangeState, Configured, Outcome},
     design::space,
     menus::DropdownMenu as _,
-    settings_view::{
-        configured::Shown, detailed::DetailedRow, model_picker::ModelSelect, narrow::menu_width,
-        CONTROL_REMS,
-    },
+    session_settings::{model_field, Availability, Setting, SettingModels},
+    settings_view::{configured::Shown, detailed::DetailedRow, CONTROL_REMS},
     window_fit::Room,
     workspaces::tilde,
 };
@@ -50,6 +48,8 @@ pub(super) struct Row {
     pub(super) configured: Entity<Configured>,
     /// The runtimes it names as previews.
     pub(super) previews: Previews,
+    /// Who names the providers of the models.
+    pub(super) auths: Entity<Auths>,
 }
 
 impl Row {
@@ -65,7 +65,7 @@ pub(super) fn item(
     agent: &AgentInfo,
     row: Row,
     state: Option<&ChangeState<AgentChange>>,
-    picker: Option<ModelSelect>,
+    models: Option<SettingModels>,
     shown: &Shown<'_>,
 ) -> SettingItem {
     let (failed, note) = match state {
@@ -110,7 +110,7 @@ pub(super) fn item(
             row: row.clone(),
         },
         deletion: Deletion::of(agent, shown),
-        picker,
+        models,
         row,
     };
     let controls = move |options: &RenderOptions, window: &mut Window, cx: &mut App| {
@@ -204,12 +204,12 @@ struct Controls {
     model_text: String,
     file: file::Opens,
     deletion: Deletion,
-    picker: Option<ModelSelect>,
+    models: Option<SettingModels>,
     row: Row,
 }
 
 impl Controls {
-    fn render(&self, options: &RenderOptions, window: &Window, cx: &App) -> Div {
+    fn render(&self, options: &RenderOptions, window: &mut Window, cx: &mut App) -> Div {
         let controls = h_flex()
             .w(rems(CONTROL_REMS))
             .max_w_full()
@@ -240,7 +240,7 @@ impl Controls {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.picker(options, window, cx)),
+                            .child(self.model(options, window, cx)),
                     )
                     .children(view)
             }
@@ -261,18 +261,29 @@ impl Controls {
         }
     }
 
-    /// The model picker, or the model alone when the daemon lists none.
-    fn picker(&self, options: &RenderOptions, window: &Window, cx: &App) -> AnyElement {
+    /// The model's field, or the model alone when the daemon lists none.
+    fn model(&self, options: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
         let id = self.row.id("model");
-        match &self.picker {
-            Some(state) => Select::new(state)
-                .id(id)
-                .with_size(options.size())
-                .accessibility_label(format!("{} model", self.row.agent.key.id))
-                .placeholder("Not set")
-                .disabled(self.busy.is_some())
-                .menu_width(menu_width(20., window))
-                .into_any_element(),
+        match &self.models {
+            Some(models) => {
+                let (configured, agent) = (self.row.configured.clone(), self.row.agent.clone());
+                let setting = Setting {
+                    id,
+                    label: format!("{} model", self.row.agent.key.id).into(),
+                    unset: "Not set",
+                    size: options.size(),
+                    availability: if self.busy.is_some() {
+                        Availability::Disabled
+                    } else {
+                        Availability::Enabled
+                    },
+                    models: models.clone(),
+                    pick: Rc::new(move |model, cx| pick_model(&configured, &agent, model, cx)),
+                    focus: None,
+                };
+                let machine = &self.row.agent.machine;
+                model_field(&setting, &self.row.auths, machine, window, cx).into_any_element()
+            }
             None => div()
                 .id(id)
                 .test_support()

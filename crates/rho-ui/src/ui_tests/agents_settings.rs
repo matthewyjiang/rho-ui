@@ -58,7 +58,10 @@ fn pick(ui: &mut Harness, id: &str, choice: &str, shot: Option<&str>) {
     let picker: &'static str = format!("agent-def-{id}/model").leak();
     reveal(ui, picker);
     ui.click(picker);
-    let row = format!("agent-def-choice/{choice}");
+    let row = match choice {
+        "default" => "model-started-default".to_owned(),
+        model => format!("model-{model}"),
+    };
     ui.wait_until(&format!("{choice} listed"), |window, _, _| {
         is_visible(window, row.clone())
     });
@@ -67,8 +70,8 @@ fn pick(ui: &mut Harness, id: &str, choice: &str, shot: Option<&str>) {
         let listed = |row: &'static str| window.try_find(row).is_some();
         assert_eq!(
             (
-                listed("agent-def-choice/default"),
-                listed("agent-def-choice/claude-code/default")
+                listed("model-started-default"),
+                listed("model-claude-code/default")
             ),
             (!agent.requires_own_model, agent.accepts_claude_cli),
             "{id}'s choices"
@@ -88,7 +91,7 @@ fn shows(id: &str, label: &'static str) -> impl Fn(&Window, &App, &RhoApp) -> bo
     move |window, _, _| {
         window
             .try_find(picker.clone())
-            .is_some_and(|picker| picker.value() == Some(label))
+            .is_some_and(|picker| picker.label().is_some_and(|said| said.ends_with(label)))
     }
 }
 
@@ -132,9 +135,22 @@ fn agents_list_by_section_and_an_override_saves_at_once() {
     // The pick shows while it saves, not the override it replaces.
     ui.act(|window, _| {
         let picker = window.find("agent-def-compaction/model");
-        assert_eq!(picker.value(), Some("Large"), "the pick, while it saves");
+        assert_eq!(
+            picker.label(),
+            Some("compaction model: Large"),
+            "the pick, while it saves"
+        );
     });
     ui.wait_until("Large picked", shows("compaction", "Large"));
+    // It opens on what is set, which Enter keeps.
+    ui.click("agent-def-compaction/model");
+    ui.settle();
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        let picker = window.find("agent-def-compaction/model");
+        assert_eq!(picker.label(), Some("compaction model: Large"));
+    });
     ui.wait_for_daemon("the override saved", |fake| {
         fake.agents(None)
             .iter()
@@ -358,4 +374,33 @@ fn an_older_rho_is_too_old_to_list_agents() {
     ui.wait_until("the too-old line", |window, _, _| {
         is_visible(window, "configured-too-old")
     });
+}
+
+/// A setting's model list has its field's edges, hangs under it where a few
+/// rows fit, and is no higher than what a search leaves.
+#[test]
+fn a_model_list_fits_its_field_and_its_rows() {
+    let daemon = FakeDaemon::start(Script::default());
+    let target = daemon.target();
+    let projects = Projects::of(["/w/a"]);
+    let mut ui = Harness::open("agents-model-list", target, Some(daemon), projects);
+    open_agents(&mut ui, None);
+    let field = "agent-def-compaction/model";
+    super::configured::reveal(&mut ui, field);
+    ui.click(field);
+    ui.settle();
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.settle();
+    let button = ui.bounds_of(field);
+    let list = ui.bounds_of("model-field-list");
+    assert!(list.top() > button.bottom(), "{list:?} is over {button:?}");
+    // The list's surface has the same padding at both edges.
+    let (left, right) = (list.left() - button.left(), button.right() - list.right());
+    assert!(left > px(0.) && (left - right).abs() < px(1.), "{list:?}");
+
+    ui.act(|window, cx| window.input("large", cx));
+    ui.settle();
+    let searched = ui.bounds_of("model-field-list");
+    assert_eq!(searched.top(), list.top());
+    assert!(searched.size.height < list.size.height, "{searched:?}");
 }

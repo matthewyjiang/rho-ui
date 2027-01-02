@@ -91,7 +91,7 @@
   "settings-web-search": { "from": "settings-plugins", "open": ["Web search"], "shows": "settings-empty" },
   "settings-advanced": { "from": "settings-web-search", "open": ["Advanced"], "shows": "setting-general.auto_compact" },
   "settings-behavior": { "from": "settings", "open": ["Agents"], "shows": "Concurrent agents" },
-  "settings-agents": { "from": "settings-behavior", "open": ["Your agents"], "shows": "advisor model" },
+  "settings-agents": { "from": "settings-behavior", "open": ["Your agents"], "shows": "advisor model: Not set" },
   "settings-prompts": { "from": "settings-agents", "open": ["Prompts"], "shows": "prompt-add" },
   "settings-model-prompt-add": { "from": "settings-prompts", "open": ["model-prompt-add"], "shows": "model-prompt-file-save" },
   "settings-model-prompt-menu": { "from": "settings-model-prompt-add", "open": ["model-prompt-file-cancel", "model-prompt/old.md/menu"], "shows": "popup-menu" },

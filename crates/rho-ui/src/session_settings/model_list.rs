@@ -17,6 +17,10 @@
 //! model, then rho's models, whatever runs the session, then those of the
 //! other runtimes the daemon takes for them.
 //!
+//! It picks the model of a setting too ([`Target::Setting`], in a
+//! [`super::model_field::ModelField`]): what clears it, then the models the
+//! setting takes.
+//!
 //! Every row keeps two lanes: a glyph slot as wide as the search field's
 //! icon, at its edge, and the text after it, where the search field's text
 //! starts. A runtime's heading puts its glyph in the slot; its providers,
@@ -33,7 +37,9 @@
 //! every match, whatever the folds. The user's arrangement is
 //! [`ModelGroups`], the same in every picker.
 
+mod reasons;
 pub(super) mod selection;
+pub(super) mod setting;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -50,22 +56,23 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, Font,
-    IndentAdjustment, InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton,
-    ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window,
+    div, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Rems, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
-    ModelRefreshResponse, Runtime, RuntimeInfo, RuntimeModels,
+    agent_settings::ModelSelection, Capability, Engine, ModelChoice, ModelListKind, ModelRef,
+    ModelRefreshOutcome, ModelRefreshResponse, Runtime, RuntimeInfo, RuntimeModels,
 };
 
+use self::reasons::{ReasonWrap, REASON_LEADING, REASON_TEXT};
+use self::setting::SettingModels;
 use super::groups::{Group, ModelGroups, Side};
 use super::install::{install_item, sign_in_item, Attempt, InstallFocus, Offer, Output};
-use super::panel::{content_width, PANEL_INSET};
+use super::panel::PANEL_INSET;
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
-use crate::design::{space, DISABLED_OPACITY, LIST_ROW, TOOL};
+use crate::design::{space, text_width, DISABLED_OPACITY, LIST_ROW, TOOL};
 use crate::logos;
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::previews;
@@ -142,6 +149,8 @@ pub(crate) enum Pick {
         runtime: Runtime,
         model: Option<ModelRef>,
     },
+    /// A setting's value; `None` clears it.
+    Setting(Option<ModelSelection>),
     /// What the sessions it starts run on: `runtime`, on `model`, or with
     /// `None`, the runtime's default, for rho's loop the config's model.
     Started {
@@ -167,6 +176,8 @@ pub(super) enum Target {
         rho_models: Vec<ModelChoice>,
         runtimes: StartedRuntimes,
     },
+    /// A setting's.
+    Setting(SettingModels),
 }
 
 /// Whether the daemon runs the sessions a session starts on other runtimes
@@ -273,7 +284,7 @@ enum Row {
     /// [`arrange`] lays out a [`ProviderGroup`].
     Provider(ProviderLabel, Fold),
     /// Why its runtime's models can't be picked, after its heading: whole
-    /// in [`ModelList::sections`], and once shown, up to [`REASON_LINES`]
+    /// in [`ModelList::sections`], and once shown, up to [`reasons::REASON_LINES`]
     /// of its lines a row, each ending in a newline but the last.
     Reason(SharedString, Tone),
     /// Installs what its runtime's models need, in place of why they can't
@@ -281,10 +292,12 @@ enum Row {
     Install(Offer),
     /// Signs its runtime's agent in, and says why.
     SignIn(Runtime, &'static str),
-    /// The sessions it starts on the config's model, which `resolves_to`
-    /// names once known.
+    /// No model of its own: for the sessions it starts the config's, which
+    /// `resolves_to` names once known.
     Default {
+        label: SharedString,
         resolves_to: Option<SharedString>,
+        pick: Pick,
     },
     /// A model: `pick` is `None` while it can't be picked.
     Model {
@@ -335,6 +348,7 @@ impl Catalog {
                 runtimes,
                 ..
             } => self.started_sections(default.clone(), rho_models, *runtimes),
+            Target::Setting(setting) => setting.sections(&self.providers),
         }
     }
 
@@ -357,7 +371,12 @@ impl Catalog {
             Section {
                 heading: None,
                 rows: vec![Row::Default {
+                    label: "Default".into(),
                     resolves_to: default,
+                    pick: Pick::Started {
+                        runtime: Runtime::Rho,
+                        model: None,
+                    },
                 }],
                 groups: Vec::new(),
             },
@@ -371,7 +390,7 @@ impl Catalog {
                     },
                 }),
                 rows: Vec::new(),
-                groups: by_provider(rho_models, &self.providers, rho),
+                groups: by_provider(rows_of(rho_models, rho), &self.providers),
             },
         ];
         if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
@@ -498,7 +517,7 @@ impl Catalog {
             .collect();
         let mut groups = Vec::new();
         if matches!(info.models(), RuntimeModels::Session) {
-            groups = by_provider(&models, &self.providers, pick);
+            groups = by_provider(rows_of(&models, pick), &self.providers);
         } else {
             rows.extend(
                 models
@@ -540,6 +559,17 @@ impl Catalog {
             (Target::Started { runtime, model, .. }, Row::Default { .. }) => {
                 *runtime == Some(Runtime::Rho) && model.is_none()
             }
+            (
+                Target::Setting(setting),
+                Row::Model {
+                    pick: Some(Pick::Setting(value)),
+                    ..
+                }
+                | Row::Default {
+                    pick: Pick::Setting(value),
+                    ..
+                },
+            ) => *value == setting.current,
             _ => false,
         }
     }
@@ -607,7 +637,8 @@ fn other_section(
     let mut groups = Vec::new();
     match info.models() {
         RuntimeModels::Session => {
-            groups = by_provider(&runtimes.rho_models, providers, |model| pick(Some(model)));
+            let models = rows_of(&runtimes.rho_models, |model| pick(Some(model)));
+            groups = by_provider(models, providers);
         }
         RuntimeModels::Listed { models, .. } => rows.extend(
             models
@@ -684,31 +715,36 @@ fn model_row(choice: &ModelChoice, pick: Option<Pick>) -> Row {
     }
 }
 
-/// rho's models under their providers, as `names` labels them, each
+/// `models`, each with its row, which picks what `pick` says.
+fn rows_of<'a>(
+    models: &'a [ModelChoice],
+    pick: impl Fn(&ModelRef) -> Option<Pick> + 'a,
+) -> impl Iterator<Item = (ModelRef, Row)> + 'a {
+    let row = move |choice: &ModelChoice| model_row(choice, pick(choice.model()));
+    models
+        .iter()
+        .map(move |choice| (choice.model().clone(), row(choice)))
+}
+
+/// rho's models' rows under their providers, as `names` labels them, each
 /// provider where its first model is, so the favorites' providers come
 /// first, until the user orders them ([`arrange`]).
 fn by_provider(
-    models: &[ModelChoice],
+    models: impl IntoIterator<Item = (ModelRef, Row)>,
     names: &ProviderNames,
-    pick: impl Fn(&ModelRef) -> Option<Pick>,
 ) -> Vec<ProviderGroup> {
-    let mut providers: Vec<&str> = Vec::new();
-    for choice in models {
-        if !providers.contains(&choice.model().provider()) {
-            providers.push(choice.model().provider());
+    let mut groups: Vec<ProviderGroup> = Vec::new();
+    for (model, row) in models {
+        let provider = model.provider();
+        match groups.iter_mut().find(|group| group.label.id == provider) {
+            Some(group) => group.models.push(row),
+            None => groups.push(ProviderGroup {
+                label: names.label(provider),
+                models: vec![row],
+            }),
         }
     }
-    providers
-        .into_iter()
-        .map(|provider| ProviderGroup {
-            label: names.label(provider),
-            models: models
-                .iter()
-                .filter(|choice| choice.model().provider() == provider)
-                .map(|choice| model_row(choice, pick(choice.model())))
-                .collect(),
-        })
-        .collect()
+    groups
 }
 
 /// Each word can match a different part of the same model's path. A
@@ -740,7 +776,7 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
                                         contains_ignore_case(&model.to_string(), word)
                                     })
                             }
-                            Row::Default { .. } => contains_ignore_case("Default", word),
+                            Row::Default { label, .. } => contains_ignore_case(label, word),
                             Row::OtherAgents
                             | Row::Heading(..)
                             | Row::Provider(..)
@@ -878,85 +914,6 @@ fn rho_letter(size: Rems) -> Div {
         .line_height(size)
         .font_semibold()
         .child("ρ")
-}
-
-/// The size of a reason's text, `text_xs`'s.
-const REASON_TEXT: Rems = Rems(0.75);
-
-/// How many of a reason's lines a row holds: a [`LIST_ROW`] of 2 rem holds
-/// two lines of [`REASON_TEXT`] at [`REASON_LEADING`].
-const REASON_LINES: usize = 2;
-
-/// The line height of a reason, so [`REASON_LINES`] fill a row.
-const REASON_LEADING: Rems = Rems(LIST_ROW.0 / 2.);
-
-/// How a reason wraps: on the text lane, to the row's far inset, in the UI
-/// font at [`REASON_TEXT`], as the window draws them. The list sizes every
-/// row alike, so a long reason takes more rows rather than one taller row.
-#[derive(Clone, Debug, PartialEq)]
-struct ReasonWrap {
-    font: Font,
-    size: Pixels,
-    width: Pixels,
-}
-
-impl ReasonWrap {
-    fn of(window: &Window, cx: &App) -> Self {
-        let rem = window.rem_size();
-        let far_edge = content_width(window) + rems(PANEL_INSET.0 - ROW_INSET.0).to_pixels(rem);
-        Self {
-            font: font(cx.theme().font_family.clone()),
-            size: REASON_TEXT.to_pixels(rem),
-            width: far_edge - text_lane(rem),
-        }
-    }
-
-    /// `sections` with each reason in rows of [`REASON_LINES`] lines.
-    fn lines(&self, sections: Vec<Section>, cx: &App) -> Vec<Section> {
-        let mut wrapper = cx.text_system().line_wrapper(self.font.clone(), self.size);
-        sections
-            .into_iter()
-            .map(|section| Section {
-                heading: section.heading,
-                groups: section.groups,
-                rows: section
-                    .rows
-                    .into_iter()
-                    .flat_map(|row| match row {
-                        Row::Reason(why, tone) => wrap(&why, &mut wrapper, self.width)
-                            .chunks(REASON_LINES)
-                            .map(|lines| Row::Reason(lines.join("\n").into(), tone))
-                            .collect(),
-                        row => vec![row],
-                    })
-                    .collect(),
-            })
-            .collect()
-    }
-}
-
-/// `text`'s lines as `wrapper` breaks each at `width`, blank ones left out.
-fn wrap(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedString> {
-    text.lines()
-        .flat_map(|line| wrap_line(line, wrapper, width))
-        .collect()
-}
-
-fn wrap_line(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedString> {
-    let fragments = [LineFragment::text(text)];
-    let mut ends: Vec<usize> = wrapper
-        .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
-        .map(|boundary| boundary.ix)
-        .collect();
-    ends.push(text.len());
-    let mut start = 0;
-    ends.into_iter()
-        .filter_map(|end| {
-            let line = text.get(start..end)?.trim();
-            start = end;
-            (!line.is_empty()).then(|| SharedString::from(line.to_owned()))
-        })
-        .collect()
 }
 
 /// What the list is doing, which says how [`arrange`] folds its groups.
@@ -1348,6 +1305,8 @@ pub(super) struct ModelList {
     catalog: Catalog,
     /// Every section, before any search.
     sections: Vec<Section>,
+    /// How many rows [`Self::sections`] have, whatever is folded.
+    whole: usize,
     /// The rows the search matches, by section, headings first and reasons
     /// wrapped.
     shown: Vec<Vec<Row>>,
@@ -1357,7 +1316,8 @@ pub(super) struct ModelList {
     pub(super) query: String,
     /// The last refresh of the model lists a search with no match made.
     pub(super) refresh: Option<SearchRefresh>,
-    /// The settings that run that refresh.
+    /// The session's settings that run that refresh; gone for a setting's
+    /// list, which offers none.
     settings: WeakEntity<SessionSettings>,
     /// The provider whose group a drag moves, while one does.
     dragged: Option<SharedString>,
@@ -1379,6 +1339,7 @@ impl ModelList {
     ) -> Self {
         let mut list = Self {
             shown: Vec::new(),
+            whole: 0,
             sections: catalog.sections(),
             wrap: ReasonWrap::of(window, cx),
             catalog,
@@ -1413,14 +1374,14 @@ impl ModelList {
             (Some(_), true) => Browse::Dragging,
             (None, true) => Browse::AsLeft,
         };
-        let mut sections = search(&self.sections, &self.query);
-        if self.install_output == Output::Hidden {
-            for section in &mut sections {
-                (section.rows).retain(|row| !matches!(row, Row::Reason(_, Tone::Output)));
-            }
+        let mut found = search(&self.sections, &self.query);
+        if let Target::Setting(setting) = &self.catalog.target {
+            found.extend(setting.typed(&self.query));
         }
-        let sections = self.wrap.lines(sections, cx);
-        self.shown = arrange(sections, browse, cx.try_global(), &self.catalog);
+        // As a search draws them, no group is folded.
+        let whole = self.drawn(self.sections.clone(), Browse::Searching, cx);
+        self.whole = whole.iter().map(Vec::len).sum();
+        self.shown = self.drawn(found, browse, cx);
         if browse != Browse::Searching {
             self.providers = self
                 .shown
@@ -1432,6 +1393,17 @@ impl ModelList {
                 })
                 .collect();
         }
+    }
+
+    /// The rows `sections` take, in order.
+    fn drawn(&self, mut sections: Vec<Section>, browse: Browse, cx: &App) -> Vec<Vec<Row>> {
+        if self.install_output == Output::Hidden {
+            for section in &mut sections {
+                (section.rows).retain(|row| !matches!(row, Row::Reason(_, Tone::Output)));
+            }
+        }
+        let sections = self.wrap.lines(sections, cx);
+        arrange(sections, browse, cx.try_global(), &self.catalog)
     }
 
     /// Folds or opens the group whose header is at `ix`; `false` if no
@@ -1486,6 +1458,47 @@ impl ModelList {
                 .position(|row| matches!(row, Row::Provider(label, _) if label.id == *provider))?;
             Some(IndexPath::default().section(section).row(row))
         })
+    }
+
+    /// How many rows there are, whatever a search or a fold leaves, or more
+    /// where what the list says with none takes more.
+    pub(super) fn all_rows(&self) -> usize {
+        self.whole.max(self.shown_rows())
+    }
+
+    /// How many rows what an empty list says takes.
+    fn empty_rows(&self) -> usize {
+        match self.settings.upgrade() {
+            Some(_) => EMPTY_ROWS + REFRESH_ROWS,
+            None => EMPTY_ROWS,
+        }
+    }
+
+    /// How many rows the list takes now.
+    pub(super) fn shown_rows(&self) -> usize {
+        match self.shown.iter().map(Vec::len).sum() {
+            // What no match says.
+            0 => self.empty_rows(),
+            shown => shown,
+        }
+    }
+
+    /// How wide the list is with its longest model whole, its panel's edges
+    /// and the check at its right included.
+    pub(super) fn names_width(&self, window: &Window) -> Pixels {
+        let rem = window.rem_size();
+        let rows = self.sections.iter().flat_map(|section| {
+            let groups = section.groups.iter().flat_map(|group| &group.models);
+            section.rows.iter().chain(groups)
+        });
+        let names = rows.filter_map(|row| match row {
+            Row::Model { label, .. } | Row::Default { label, .. } => {
+                Some(text_width(label, rems(0.875), window))
+            }
+            _ => None,
+        });
+        let check = (space::SIBLING + rems(1.)) + ROW_INSET + PANEL_INSET;
+        text_lane(rem) + names.fold(Pixels::ZERO, Pixels::max) + check.to_pixels(rem)
     }
 
     fn row(&self, ix: IndexPath) -> Option<&Row> {
@@ -1558,10 +1571,7 @@ impl ModelList {
         }
         let pick = |row: &Row| match row {
             Row::Model { pick, .. } => pick.clone(),
-            Row::Default { .. } => Some(Pick::Started {
-                runtime: Runtime::Rho,
-                model: None,
-            }),
+            Row::Default { pick, .. } => Some(pick.clone()),
             Row::OtherAgents
             | Row::Heading(..)
             | Row::Provider(..)
@@ -1587,6 +1597,12 @@ impl ModelList {
         }
     }
 }
+
+/// The rows that what an empty list says takes, without its refresh.
+const EMPTY_ROWS: usize = 2;
+
+/// The rows that the refresh under it takes, with how it went.
+const REFRESH_ROWS: usize = 2;
 
 /// A runtime's part of its rows' element IDs, and how [`ModelGroups`]
 /// saves a runtime whose section is folded.
@@ -1623,7 +1639,7 @@ impl ListDelegate for ModelList {
     }
 
     /// Every row is [`LIST_ROW`] tall, as the list needs: a reason takes a
-    /// row every [`REASON_LINES`] lines, as [`ReasonWrap`] wraps it.
+    /// row every [`reasons::REASON_LINES`] lines, as [`ReasonWrap`] wraps it.
     fn render_item(
         &mut self,
         ix: IndexPath,
@@ -1667,22 +1683,25 @@ impl ListDelegate for ModelList {
             Row::Reason(lines, tone) => {
                 reason_item(runtime, ix.row.saturating_sub(group + 1), lines, *tone, cx)
             }
-            Row::Default { resolves_to } => ListItem::new("model-started-default")
+            Row::Default {
+                label, resolves_to, ..
+            } => ListItem::new("model-started-default")
                 .rounded(theme.radius)
                 .check_icon(IconName::Check)
                 .confirmed(checked)
                 .disabled(locked)
                 .when(locked, |item| item.opacity(DISABLED_OPACITY))
-                .accessibility_label(resolves_to.as_ref().map_or_else(
-                    || SharedString::from("Default"),
-                    |name| format!("Default · {name}").into(),
-                ))
+                .accessibility_label(
+                    resolves_to
+                        .as_ref()
+                        .map_or_else(|| label.clone(), |name| format!("{label} · {name}").into()),
+                )
                 .child(lane(
                     None,
                     h_flex()
                         .gap(space::SIBLING)
                         .justify_between()
-                        .child(Label::new("Default").truncate())
+                        .child(Label::new(label.clone()).truncate())
                         .children(resolves_to.clone().map(|name| {
                             Label::new(name)
                                 .text_xs()
@@ -1758,7 +1777,7 @@ impl ListDelegate for ModelList {
             .items_start()
             .gap(space::SIBLING)
             .child(div().text_color(theme.muted_foreground).child(heading))
-            .child(
+            .children(settings.upgrade().map(|settings| {
                 Button::new("model-refresh")
                     .outline()
                     .with_size(TOOL)
@@ -1771,9 +1790,9 @@ impl ListDelegate for ModelList {
                     .loading(running)
                     .disabled(running)
                     .on_click(move |_, window, cx| {
-                        let _ = settings.update(cx, |this, cx| this.refresh_models(window, cx));
-                    }),
-            )
+                        settings.update(cx, |this, cx| this.refresh_models(window, cx));
+                    })
+            }))
             .when_some(note, |view, (note, problem)| {
                 let color = if problem {
                     theme.danger

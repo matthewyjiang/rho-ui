@@ -34,7 +34,7 @@ use super::{
     choice_menu, Availability, Change, MenuChoice, Picking, Place, Reach, SessionSettings,
     SettingsEvent,
 };
-use crate::design::{space, CHROME, DISABLED_OPACITY};
+use crate::design::{space, CHROME, DISABLED_OPACITY, LIST_ROW};
 use crate::segmented;
 use crate::view_focus::StartWord;
 use crate::window_fit::{popup_room, Room as Fits};
@@ -60,7 +60,14 @@ pub(super) const PANEL_INSET: Rems = space::PART;
 
 /// Search, ten rows, and the divider between Rho and other agents. Without
 /// the extra row, the last visible choice drops below the fold.
-const LIST_HEIGHT: Rems = Rems(22. + crate::design::LIST_ROW.0);
+const LIST_HEIGHT: Rems = Rems(22. + LIST_ROW.0);
+
+/// The list's search field and the line under it.
+const SEARCH_HEIGHT: Rems = Rems(2.125);
+
+/// What a setting's list needs under its button, or it opens over it: its
+/// search field and six rows.
+const FIELD_LEAST: Rems = Rems(SEARCH_HEIGHT.0 + 6. * LIST_ROW.0);
 
 /// The least the model list takes when the window leaves less: its search
 /// field and three rows. A window shorter still lets the panel cover its
@@ -87,6 +94,9 @@ const PANEL_WHOLE: Rems = Rems(25.);
 /// field with one row (4), the session's levels (2½), and room for rounding.
 const BARS_LEAST: Rems = Rems(9.);
 
+/// What the panel's search field says it finds.
+const SEARCH: &str = "Search models, providers or runtimes";
+
 /// The gap Kit's popover leaves between its button and the panel, by
 /// default.
 const POPOVER_OFFSET: Rems = space::PART;
@@ -108,46 +118,87 @@ impl Room {
         }
     }
 
-    /// The button's corner that a panel opened from Settings hangs from:
-    /// under it, unless there is more room above and too little below.
+    /// The button's corner that a panel opened from Settings hangs from.
     pub(super) fn opens_from(&self, window: &Window) -> Anchor {
-        let Some(button) = self.button.get() else {
-            return Anchor::TopRight;
-        };
-        let below = window.viewport_size().height - button.bottom();
-        let whole = PANEL_WHOLE.to_pixels(window.rem_size());
-        if below < whole.min(button.top()) {
-            Anchor::BottomRight
-        } else {
-            Anchor::TopRight
+        match self.side(PANEL_WHOLE, window) {
+            Side::Below => Anchor::TopRight,
+            Side::Above => Anchor::BottomRight,
         }
     }
 
-    /// The most the panel's content takes: the room beside the button, less
+    /// Where a setting's list opens.
+    pub(super) fn list_side(&self, window: &Window) -> Side {
+        self.side(FIELD_LEAST, window)
+    }
+
+    /// Under the button, unless there is less room than `least` there and
+    /// more above.
+    fn side(&self, least: Rems, window: &Window) -> Side {
+        let (Some(below), Some(above)) = (
+            self.beside(Side::Below, window),
+            self.beside(Side::Above, window),
+        ) else {
+            return Side::Below;
+        };
+        if below < least.to_pixels(window.rem_size()).min(above) {
+            Side::Above
+        } else {
+            Side::Below
+        }
+    }
+
+    /// The most that fits at `side` of the button: the room there, less
     /// [`POPOVER_OFFSET`], the surface's padding, and what Kit's popup keeps
     /// clear at the window's edge ([`kept_clear`]).
+    fn beside(&self, side: Side, window: &Window) -> Option<Pixels> {
+        let rem = window.rem_size();
+        let button = self.button.get()?;
+        let clear = kept_clear(window);
+        let room = match side {
+            Side::Below => window.viewport_size().height - button.bottom() - clear.bottom,
+            Side::Above => button.top() - clear.top,
+        };
+        Some(room - (POPOVER_OFFSET + PANEL_INSET * 2.).to_pixels(rem))
+    }
+
+    /// The button's width, once drawn.
+    pub(super) fn width(&self) -> Option<Pixels> {
+        self.button.get().map(|button| button.size.width)
+    }
+
+    /// Whether a list `width` wide fits from the button's left edge; else it
+    /// keeps to its right edge.
+    pub(super) fn fits_rightwards(&self, width: Pixels, window: &Window) -> bool {
+        let most = window.viewport_size().width - kept_clear(window).right;
+        (self.button.get()).is_none_or(|button| button.left() + width <= most)
+    }
+
+    /// The most the panel's content takes: the room beside the button.
     ///
     /// On a phone's page too short for the panel there, or from Settings in
     /// a window that is, the most is what the whole window has room for,
     /// over the button.
     fn most_height(&self, place: Place, window: &Window) -> Option<Pixels> {
         let rem = window.rem_size();
-        let padding = (PANEL_INSET * 2.).to_pixels(rem);
-        let button = self.button.get()?;
-        let clear = kept_clear(window);
-        let beside = if place == Place::Settings && self.opens_from(window) == Anchor::TopRight {
-            window.viewport_size().height - button.bottom() - clear.bottom
-        } else {
-            button.top() - clear.top
+        let side = match place {
+            Place::Settings => self.side(PANEL_WHOLE, window),
+            Place::Composer => Side::Above,
         };
-        let beside = beside - POPOVER_OFFSET.to_pixels(rem) - padding;
+        let beside = self.beside(side, window)?;
         let covers = Fits::of(window) == Fits::Page || place == Place::Settings;
         Some(if covers && beside < PANEL_LEAST.to_pixels(rem) {
-            popup_room(window).height - padding
+            popup_room(window).height - (PANEL_INSET * 2.).to_pixels(rem)
         } else {
             beside
         })
     }
+}
+
+/// Where a panel opens from its button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Below,
+    Above,
 }
 
 /// What Kit's popup keeps clear of each edge of the window: an 8 px margin,
@@ -349,9 +400,10 @@ pub(super) fn render_panel(
         .children(source)
         .child(
             // The one part that gives way to a short window.
-            div().h(LIST_HEIGHT).min_h(least).child(
-                List::new(models).search_placeholder("Search models, providers or runtimes"),
-            ),
+            div()
+                .h(list_height(models, Side::Above, cx))
+                .min_h(least)
+                .child(List::new(models).search_placeholder(SEARCH)),
         )
         .children(band)
         .children(foot)
@@ -410,6 +462,45 @@ fn reach_row(reach: &Reach, settings: &WeakEntity<SessionSettings>, cx: &App) ->
                     .children(channels),
             ),
     )
+}
+
+/// The model list alone, as a setting's button opens it
+/// ([`super::model_field`]), at `side` of it. Under the button it is as high
+/// as the rows it shows; over it, as all it has, so that the search field
+/// stays where it is as its matches change.
+pub(super) fn render_list(
+    models: &Entity<ListState<ModelList>>,
+    search: &'static str,
+    (room, side): (&Room, Side),
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let height = list_height(models, side, cx);
+    v_flex()
+        .id("model-field-list")
+        .test_support()
+        .w_full()
+        .when_some(room.beside(side, window), Styled::max_h)
+        .on_mouse_up(MouseButton::Left, end_drag(models))
+        .on_mouse_up_out(MouseButton::Left, end_drag(models))
+        .child(
+            div()
+                .h(height)
+                .min_h_0()
+                .child(List::new(models).search_placeholder(search)),
+        )
+}
+
+/// How high the list is at `side` of its button: its search field and its
+/// rows, over the button all of them, up to [`LIST_HEIGHT`].
+fn list_height(models: &Entity<ListState<ModelList>>, side: Side, cx: &App) -> Rems {
+    let list = models.read(cx).delegate();
+    let rows = match side {
+        Side::Below => list.shown_rows(),
+        Side::Above => list.all_rows(),
+    };
+    let rows = f32::from(u16::try_from(rows).unwrap_or(u16::MAX));
+    Rems((SEARCH_HEIGHT.0 + rows * LIST_ROW.0).min(LIST_HEIGHT.0))
 }
 
 /// Ends the drag of a model group, if one is on, wherever the mouse

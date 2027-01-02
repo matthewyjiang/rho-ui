@@ -38,6 +38,7 @@ use super::{
     nothing, status_mark, Destination, Mark, Section, SettingsView,
 };
 use crate::{
+    auths::Auths,
     configured::{Answer, ChangeState, Configured, GlobalFile, Outcome},
     machines::MachineId,
     repo::folder_name,
@@ -73,6 +74,7 @@ impl SettingsView {
             shown: &shown,
             project: project.as_deref(),
             rho_settings: &self.rho.settings,
+            auths: &self.providers.auths,
         };
         let instructions = Section::named("Global instructions")
             .item(rows.instructions(&head.reading.instructions));
@@ -103,6 +105,7 @@ struct Rows<'a> {
     project: Option<&'a str>,
     /// The models its Rho lists, which a per-model prompt can be for.
     rho_settings: &'a Entity<RhoSettings>,
+    auths: &'a Entity<Auths>,
 }
 
 impl Rows<'_> {

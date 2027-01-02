@@ -72,14 +72,14 @@ fn a_model_prompt_is_added_for_a_model_without_one() {
     open_file(&mut ui, "model-prompt-add", PROMPT);
     ui.click("model-prompt-model");
     ui.wait_until("the models", |window, _, _| {
-        is_visible(window, "model-prompt-choice/fake/small")
+        is_visible(window, "model-fake/small")
     });
     // Past the menu's entrance.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.settle();
     ui.shot("models");
     ui.act(|window, _| {
-        assert!(window.try_find("model-prompt-choice/fake/large").is_none());
+        assert!(window.try_find("model-fake/large").is_none());
     });
     ui.act(|window, cx| window.input("openrouter/meta/llama-4", cx));
     ui.settle();

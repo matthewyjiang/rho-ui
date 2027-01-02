@@ -10,23 +10,23 @@ use gpui_kit::component::{
     form::{field, Field},
     input::InputState,
     radio::{Radio, RadioGroup},
-    select::{Select, SelectState},
+    Size,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    agent_settings::ListedModels, ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus,
-    ModelRef,
+    agent_settings::{ListedModels, ModelSelection},
+    ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus, ModelRef,
 };
 
-use super::offers::{Offer, Offers};
 use crate::{
+    auths::Auths,
     configured::{named_model, Configured, ModelPromptDraft},
     machines::MachineId,
     rho_settings::{Loaded, RhoSettings},
+    session_settings::{model_field, Availability, Setting, SettingModels, Takes},
     settings_view::{
         configured::form::{lined, Tried},
         controls::Open,
@@ -85,9 +85,10 @@ pub(super) fn model_prompt(
     prompt: Option<ModelPrompt>,
     configured: &Entity<Configured>,
     rho_settings: &Entity<RhoSettings>,
+    auths: &Entity<Auths>,
 ) -> Open {
     let (machine, configured) = (machine.clone(), configured.clone());
-    let rho_settings = rho_settings.clone();
+    let (rho_settings, auths) = (rho_settings.clone(), auths.clone());
     Rc::new(move |window, cx| {
         let title = match &prompt {
             Some(_) => "Edit prompt",
@@ -97,15 +98,18 @@ pub(super) fn model_prompt(
         let form = Rc::new(ModelForm {
             adds: prompt.is_none(),
             machine: machine.clone(),
+            auths: auths.clone(),
             configured: configured.clone(),
-            fields: cx
-                .new(|cx| Fields::new(prompt.as_ref(), machine.clone(), &rho_settings, window, cx)),
+            fields: cx.new(|cx| {
+                let machine = machine.clone();
+                Fields::new(prompt.as_ref(), machine, &rho_settings, cx)
+            }),
         });
         let save: Save<Found> = {
             let form = Rc::clone(&form);
             Rc::new(move |over, text, cx| {
                 let fields = form.fields.read(cx);
-                let (Some(model), Some(mode)) = (fields.model(cx), fields.mode) else {
+                let (Some(model), Some(mode)) = (fields.model.clone(), fields.mode) else {
                     return Err("Pick a model, and what the prompt does.".into());
                 };
                 let draft = ModelPromptDraft { model, mode, text };
@@ -130,7 +134,7 @@ pub(super) fn model_prompt(
 
 /// The models `machine`'s rho runs in its own sessions; none while it
 /// hasn't listed them, and then one is typed.
-fn listed(rho_settings: &RhoSettings, machine: &MachineId) -> Vec<Offer> {
+fn listed(rho_settings: &RhoSettings, machine: &MachineId) -> Vec<(SharedString, ModelSelection)> {
     let Some(Loaded::Ready(settings)) = rho_settings.loaded(machine) else {
         return Vec::new();
     };
@@ -141,10 +145,18 @@ fn listed(rho_settings: &RhoSettings, machine: &MachineId) -> Vec<Offer> {
         .models
         .iter()
         .map(|listed| {
-            let model = ModelRef::new(&listed.model.provider, &listed.model.model);
-            Offer::new(model, listed.label.clone())
+            let (provider, model) = (&listed.model.provider, &listed.model.model);
+            let model = selection(&ModelRef::new(provider, model));
+            (listed.label.clone().into(), model)
         })
         .collect()
+}
+
+fn selection(model: &ModelRef) -> ModelSelection {
+    ModelSelection::Rho {
+        provider: model.provider().to_owned(),
+        model: model.model().to_owned(),
+    }
 }
 
 /// Which file a read is for; it says what the others name too.
@@ -254,8 +266,10 @@ struct Fields {
     /// The models of the other files, as they were read with it.
     taken: Vec<(ModelRef, String)>,
     /// The models rho lists.
-    listed: Vec<Offer>,
-    models: Entity<SelectState<Offers>>,
+    listed: Vec<(SharedString, ModelSelection)>,
+    model: Option<ModelRef>,
+    /// The model field's button.
+    button: FocusHandle,
     mode: Option<ModelPromptMode>,
     /// Whether the user tried to save, after which a field left empty says
     /// so too.
@@ -268,74 +282,60 @@ impl Fields {
         prompt: Option<&ModelPrompt>,
         machine: MachineId,
         rho_settings: &Entity<RhoSettings>,
-        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let opened = Said::by(prompt);
         let listed_now = listed(rho_settings.read(cx), &machine);
         // rho may list its models only after the dialog opened.
-        let models_listed =
-            cx.observe_in(rho_settings, window, move |this, settings, window, cx| {
-                let now = listed(settings.read(cx), &machine);
-                if now != this.listed {
-                    this.listed = now;
-                    this.offer(window, cx);
-                }
-            });
-        let mut fields = Self {
+        let models_listed = cx.observe(rho_settings, move |this, settings, cx| {
+            let now = listed(settings.read(cx), &machine);
+            if now != this.listed {
+                this.listed = now;
+                cx.notify();
+            }
+        });
+        Self {
             mode: opened.mode,
-            opened: opened.clone(),
             taken: Vec::new(),
             listed: listed_now,
-            models: cx.new(|cx| {
-                SelectState::new(Offers::new(Vec::new()), None, window, cx).searchable(true)
-            }),
+            model: opened.model.clone(),
+            button: cx.focus_handle(),
             tried: Tried::Not,
+            opened,
             _models_listed: models_listed,
-        };
-        fields.show(opened, window, cx);
-        fields
+        }
     }
 
     /// Shows what the file `said`.
-    fn show(&mut self, said: Said, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn show(&mut self, said: Said) {
         self.mode = said.mode;
+        self.model.clone_from(&said.model);
         self.opened = said;
-        self.offer(window, cx);
-        self.models
-            .update(cx, |models, cx| match &self.opened.model {
-                Some(own) => models.set_selected_value(own, window, cx),
-                None => models.set_selected_index(None, window, cx),
-            });
     }
 
-    /// Offers the models listed that no other file is for, and always the
-    /// file's own and the one picked, which stays picked.
-    fn offer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let is_free = |offer: &&Offer| self.taken.iter().all(|(model, _)| *model != offer.model);
-        let mut offers: Vec<Offer> = self.listed.iter().filter(is_free).cloned().collect();
-        for kept in [self.opened.model.clone(), self.model(cx)]
-            .into_iter()
-            .flatten()
-        {
-            if offers.iter().all(|offer| offer.model != kept) {
-                offers.push(Offer::new(kept, String::new()));
-            }
-        }
-        self.models.update(cx, |models, cx| {
-            models.set_items(Offers::new(offers), window, cx);
-        });
-        cx.notify();
-    }
-
-    fn model(&self, cx: &App) -> Option<ModelRef> {
-        self.models.read(cx).selected_value().cloned()
+    /// The models listed that no other file is for, and always the file's
+    /// own and the one picked.
+    fn offers(&self) -> SettingModels {
+        let taken: Vec<_> = (self.taken.iter().map(|(model, _)| selection(model))).collect();
+        let free = self
+            .listed
+            .iter()
+            .filter(|(_, model)| !taken.contains(model));
+        let mut offers = SettingModels {
+            clear: None,
+            models: free.cloned().collect(),
+            current: self.model.as_ref().map(selection),
+            takes: Takes::Typed,
+        };
+        offers.keep(self.opened.model.as_ref().map(selection));
+        offers.keep(offers.current.clone());
+        offers
     }
 
     /// What is wrong with the model; none picked, only once the user tried
     /// to save.
-    fn model_problem(&self, cx: &App) -> Option<String> {
-        let Some(model) = self.model(cx) else {
+    fn model_problem(&self) -> Option<String> {
+        let Some(model) = self.model.clone() else {
             return (self.tried == Tried::Yes).then(|| "Pick a model.".to_owned());
         };
         let (_, file) = self.taken.iter().find(|(taken, _)| *taken == model)?;
@@ -347,12 +347,13 @@ impl Fields {
 struct ModelForm {
     adds: bool,
     machine: MachineId,
+    auths: Entity<Auths>,
     configured: Entity<Configured>,
     fields: Entity<Fields>,
 }
 
 impl ModelForm {
-    fn model_field(&self, text: &TextBox<'_>, cx: &App) -> Field {
+    fn model_field(&self, text: &TextBox<'_>, window: &mut Window, cx: &mut App) -> Field {
         let field = field().label("Model");
         let fields = self.fields.read(cx);
         if let Some(model) = fields.opened.model.as_ref().filter(|_| fields.opened.fixed) {
@@ -364,13 +365,33 @@ impl ModelForm {
                     .child(model.to_string()),
             );
         }
-        let models = Select::new(&fields.models)
-            .id("model-prompt-model")
-            .accessibility_label("Model")
-            .placeholder("Pick a model")
-            .search_placeholder("Find a model, or type provider/model")
-            .disabled(text.busy);
-        let problem = fields.model_problem(cx);
+        let picks = self.fields.clone();
+        let setting = Setting {
+            id: "model-prompt-model".into(),
+            label: "Model".into(),
+            unset: "Pick a model",
+            size: Size::Medium,
+            availability: if text.busy {
+                Availability::Disabled
+            } else {
+                Availability::Enabled
+            },
+            models: fields.offers(),
+            pick: Rc::new(move |model, cx| {
+                picks.update(cx, |fields, cx| {
+                    fields.model = match model {
+                        Some(ModelSelection::Rho { provider, model }) => {
+                            Some(ModelRef::new(provider, model))
+                        }
+                        _ => None,
+                    };
+                    cx.notify();
+                });
+            }),
+            focus: Some(fields.button.clone()),
+        };
+        let problem = fields.model_problem();
+        let models = model_field(&setting, &self.auths, &self.machine, window, cx);
         lined(field.child(models), problem, "model-prompt-model-line")
     }
 
@@ -406,15 +427,16 @@ impl Beside<Found> for ModelForm {
 
     fn focus(&self, cx: &App) -> Option<FocusHandle> {
         let fields = self.fields.read(cx);
-        (!fields.opened.fixed).then(|| fields.models.focus_handle(cx))
+        (!fields.opened.fixed).then(|| fields.button.clone())
     }
 
     /// The model and mode are in the file with the text, so they go with it.
-    fn loaded(&self, file: &FileText<Found>, window: &mut Window, cx: &mut App) {
+    fn loaded(&self, file: &FileText<Found>, _: &mut Window, cx: &mut App) {
         let Found { prompt, taken } = file.revision.clone();
         self.fields.update(cx, |fields, cx| {
             fields.taken = taken;
-            fields.show(Said::by(prompt.as_ref()), window, cx);
+            fields.show(Said::by(prompt.as_ref()));
+            cx.notify();
         });
     }
 
@@ -424,7 +446,7 @@ impl Beside<Found> for ModelForm {
 
     fn edited(&self, cx: &App) -> bool {
         let fields = self.fields.read(cx);
-        fields.mode != fields.opened.mode || fields.model(cx) != fields.opened.model
+        fields.mode != fields.opened.mode || fields.model != fields.opened.model
     }
 
     fn load_loses(&self, cx: &App) -> bool {
@@ -439,12 +461,12 @@ impl Beside<Found> for ModelForm {
             cx.notify();
         });
         let fields = self.fields.read(cx);
-        fields.model(cx).is_some() && fields.mode.is_some() && !text.trim().is_empty()
+        fields.model.is_some() && fields.mode.is_some() && !text.trim().is_empty()
     }
 
     fn target(&self, over: &FileText<Found>, _: &str, cx: &App) -> Option<Target<Found>> {
         let fields = self.fields.read(cx);
-        let (model, mode) = (fields.model(cx)?, fields.mode);
+        let (model, mode) = (fields.model.clone()?, fields.mode);
         let which = match &over.revision.prompt {
             Some(prompt) => Which::File(prompt.file.clone()),
             None => Which::For(model.clone()),
@@ -461,16 +483,16 @@ impl Beside<Found> for ModelForm {
 
     /// The file keeps its model from now on, unless the user has picked
     /// another since, for a prompt of its own.
-    fn saved(&self, file: &FileText<Found>, window: &mut Window, cx: &mut App) {
+    fn saved(&self, file: &FileText<Found>, _: &mut Window, cx: &mut App) {
         let Found { prompt, taken } = file.revision.clone();
         self.fields.update(cx, |fields, cx| {
             let said = Said::by(prompt.as_ref());
             fields.opened = Said {
-                fixed: said.fixed && said.model == fields.model(cx),
+                fixed: said.fixed && said.model == fields.model,
                 ..said
             };
             fields.taken = taken;
-            fields.offer(window, cx);
+            cx.notify();
         });
     }
 
@@ -480,7 +502,7 @@ impl Beside<Found> for ModelForm {
     fn another(&self, over: &FileText<Found>, _: &str, cx: &App) -> Option<Another<Found>> {
         let prompt = over.revision.prompt.as_ref()?;
         let fields = self.fields.read(cx);
-        let (saved, model) = (named_model(prompt)?, fields.model(cx)?);
+        let (saved, model) = (named_model(prompt)?, fields.model.clone()?);
         (!fields.opened.fixed && is_used(prompt) && saved != model).then(|| Another {
             saved: format!("the prompt for {saved}"),
             adds: format!("one for {model}"),
@@ -492,7 +514,10 @@ impl Beside<Found> for ModelForm {
     }
 
     fn draw(&self, text: TextBox<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let (model, mode) = (self.model_field(&text, cx), self.mode_field(&text, cx));
+        let (model, mode) = (
+            self.model_field(&text, window, cx),
+            self.mode_field(&text, cx),
+        );
         let tried = self.fields.read(cx).tried == Tried::Yes;
         let missing = tried && text.text.trim().is_empty();
         let prompt = lined(
