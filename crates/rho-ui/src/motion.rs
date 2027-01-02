@@ -422,7 +422,7 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
-    pub(crate) fn bubble_size(self, from: f32, to: f32) -> f32 {
+    pub(crate) fn blend(self, from: f32, to: f32) -> f32 {
         to + (from - to) * self.remaining
     }
 
@@ -431,7 +431,7 @@ impl Progress {
         element
             .relative()
             .top(rise * self.remaining)
-            .opacity(self.bubble_size(0., 1.))
+            .opacity(self.blend(0., 1.))
     }
 
     pub(crate) fn position(self, from: Pixels, to: Pixels) -> Pixels {

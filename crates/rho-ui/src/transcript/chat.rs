@@ -81,7 +81,7 @@ impl Badge {
     fn size(&self, target: f32, cx: &App) -> f32 {
         self.at
             .sample(cx)
-            .map_or(target, |p| p.bubble_size(self.from, target))
+            .map_or(target, |p| p.blend(self.from, target))
     }
 }
 
