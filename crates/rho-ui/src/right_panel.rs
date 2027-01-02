@@ -46,6 +46,7 @@ mod browser;
 mod changed_files;
 mod context;
 mod diff;
+mod file_label;
 mod files;
 mod follow;
 mod history;
@@ -2394,13 +2395,10 @@ enum RefreshAt {
 
 /// A surface's Refresh button, `id`, as it looks `at` its place.
 fn refresh_button(id: &'static str, at: RefreshAt) -> Button {
-    let button = Button::new(id).with_size(TOOL).icon(IconName::RotateCw);
+    let button = Button::new(id).icon(IconName::RotateCw);
     match at {
-        RefreshAt::Toolbar => button
-            .ghost()
-            .accessibility_label("Refresh")
-            .tooltip("Refresh"),
-        RefreshAt::Message => button.outline().label("Refresh"),
+        RefreshAt::Toolbar => button.ghost().with_size(CHROME).tooltip("Refresh"),
+        RefreshAt::Message => button.outline().with_size(TOOL).label("Refresh"),
     }
 }
 

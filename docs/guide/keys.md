@@ -9,7 +9,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>, and the menu bar lists them. 
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette. <kbd>Escape</kbd> clears its search, then closes it |
-| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions. Arrows and <kbd>Enter</kbd> open one; <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens its menu |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions. <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens row menus |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt |
 | <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |
 | <kbd>Ctrl</kbd>+<kbd>I</kbd> | Show or close the project's branch, folder and repository |
@@ -71,11 +71,11 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file the panel shows, except from a dialog or, off macOS, a terminal |
 | <kbd>Tab</kbd> | Indent. <kbd>Escape</kbd> goes to the tree |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the file. Off macOS, <kbd>Ctrl</kbd>+<kbd>H</kbd> replaces |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find a file, or text in an open one. Off macOS, <kbd>Ctrl</kbd>+<kbd>H</kbd> replaces |
 
 ## Lists
 
-<kbd>Tab</kbd> stops once per list: sidebar, Agents, Files, transcript folds, History and Shared. In History and Shared, <kbd>Page Up</kbd>/<kbd>Page Down</kbd> scroll; <kbd>Home</kbd>/<kbd>End</kbd> jump to either end. Elsewhere, arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves. In the sidebar, <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Down</kbd> [moves the row](./session-list).
+<kbd>Tab</kbd> stops once per list: sidebar, Agents, Files, Changes, transcript folds, History and Shared. In History and Shared, <kbd>Page Up</kbd>/<kbd>Page Down</kbd> scroll; <kbd>Home</kbd>/<kbd>End</kbd> jump to either end. Elsewhere, arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves. In the sidebar, <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Down</kbd> [moves the row](./session-list).
 
 ## Terminal
 

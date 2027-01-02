@@ -12,7 +12,7 @@ Files and Changes read the session's folder on its machine when a turn ends, whe
 - **In a [browser](./browser)**, PDFs don't show, but you can download them. Text over about 100 KB shows its first part until you choose **Show all**; over about 260 KB, all of it shows without wrapping, colors or rendered Markdown.
 - **Changes shows at most 8 MiB of changes.**
 - **A folder outside any repository** shows the changes of the repositories in it, grouped, up to two folders down. Hidden folders and symlinks are passed over. All of them share the 8 MiB, in order of name.
-- **Files lists only the session's folder.** A file in an added directory, or one `.gitignore` excludes, still opens from a [file link](./file-links), but the tree has no row for it, unless it holds unsaved text.
+- **Files lists only the session's folder.** A file in an added directory, or one `.gitignore` excludes, still opens from a [file link](./file-links), but the tree and **Find a file** leave it out, unless it holds unsaved text.
 - **A side chat's turns don't refresh them.** The session's turns do.
 
 ## Add to prompt

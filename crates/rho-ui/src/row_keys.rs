@@ -15,11 +15,14 @@
 //! highlighted row ([`RowCursor::act`]).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{menu::ShowContextMenu, ActiveTheme as _};
+use gpui_kit::component::{input::Search, menu::ShowContextMenu, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Action, App, Context, FocusHandle, InteractiveElement, KeyBinding, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window,
+    div, Action, App, Context, FocusHandle, Hsla, InteractiveElement, KeyBinding, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window,
 };
+
+use crate::FindInTranscript;
 
 /// A key a list of rows takes, and the action it is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
@@ -89,6 +92,21 @@ pub(crate) fn listen<E: InteractiveElement, V: 'static>(
     element
         .key_context(CONTEXT)
         .on_action(cx.listener(move |view, key: &RowKey, window, cx| act(view, *key, window, cx)))
+}
+
+/// Has Find anywhere in `element` be `find`, which takes the keyboard to the
+/// search box there, and not the transcript's. In a text box the shortcut is
+/// Kit's own action.
+pub(crate) fn finds<E: InteractiveElement, V: 'static>(
+    element: E,
+    find: fn(&mut V, &mut Window, &mut Context<'_, V>),
+    cx: &Context<'_, V>,
+) -> E {
+    element
+        .on_action(
+            cx.listener(move |view, _: &FindInTranscript, window, cx| find(view, window, cx)),
+        )
+        .on_action(cx.listener(move |view, _: &Search, window, cx| find(view, window, cx)))
 }
 
 /// Has Escape anywhere in `element`, as on a button in a row, leave the list
@@ -249,6 +267,24 @@ impl<K: Clone + PartialEq> RowCursor<K> {
     where
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
+        self.outline(row, key, Some(cx.theme().ring), cx)
+    }
+
+    /// As [`Self::mark`], for a row whose background says already that it is
+    /// the one Enter opens: the outline only says that the list itself has
+    /// the keyboard, not its search box.
+    pub(crate) fn mark_chosen<E>(&self, row: E, key: &K, cx: &App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
+        let in_list = self.keyboard == Some(Holder::List);
+        self.outline(row, key, in_list.then_some(cx.theme().ring), cx)
+    }
+
+    fn outline<E>(&self, row: E, key: &K, outline: Option<Hsla>, cx: &App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
         let row = row.relative().role(Role::ListBoxOption);
         if self.keyboard.is_none() || self.at() != Some(key) {
             return row;
@@ -259,8 +295,9 @@ impl<K: Clone + PartialEq> RowCursor<K> {
             .absolute()
             .inset_0()
             .rounded(cx.theme().radius_lg)
-            .border_1()
-            .border_color(cx.theme().ring)
+            .when_some(outline, |highlight, color| {
+                highlight.border_1().border_color(color)
+            })
             // Without a size, so no click focuses it.
             .child(div().absolute().size_0().track_focus(&self.row));
         row.aria_active_descendant().child(highlight)

@@ -1,9 +1,10 @@
 //! The list of changed files, for Kit's list, which draws only the rows in
-//! sight: there can be thousands. A file is one row: its name, its folder,
-//! the lines it adds and removes, and a letter if it was added, deleted or
-//! renamed. Of several repositories, each has its name over its files. The
+//! sight: there can be thousands. A file is one row: its name, its folder and
+//! the lines it adds and removes. Of several repositories, each has its name over its files. The
 //! files whose changes aren't shown come last, as they can outnumber the
 //! others.
+//!
+//! A filter leaves the files it finds in, each under its repository still.
 //!
 //! Every row is as tall, as Kit's list has it, a repository's too.
 
@@ -19,29 +20,29 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, ParentElement as _,
-    Pixels, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window,
+    div, rems, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::LeftOutFile;
 
 use super::ChangedFiles;
 use crate::{
     design::{space, tabular, touch_size},
-    right_panel::diff::{split, status_word, Group},
+    right_panel::{
+        diff::{split, status_word, Group},
+        file_label::file_label,
+        message,
+    },
+    transcript::find::Matcher,
 };
 
 /// How tall a row is, but on a phone's page, where it fits a finger.
 const ROW: Rems = rems(1.75);
 
 /// How tall a row is in `window`.
-pub(super) fn row_height(window: &Window) -> Pixels {
+pub(in crate::right_panel) fn row_height(window: &Window) -> Pixels {
     touch_size(ROW, window)
-}
-
-/// The folder and the name of the file at `path`.
-fn parts(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
 }
 
 /// A changed file.
@@ -121,8 +122,6 @@ pub(super) struct Rows {
     files: usize,
     /// The most lines a file adds and removes, which its column has room for.
     most: (usize, usize),
-    /// Whether any file has a letter.
-    has_letters: bool,
 }
 
 impl Rows {
@@ -150,7 +149,6 @@ impl Rows {
             most: files().fold((0, 0), |(added, deleted), file| {
                 (added.max(file.added), deleted.max(file.deleted))
             }),
-            has_letters: files().any(|file| status_word(file.status).is_some()),
             files: files().count(),
             all: rows,
         }
@@ -165,22 +163,25 @@ impl Rows {
         self.files
     }
 
-    /// Whether no file is before the one at `ix`.
-    pub(super) fn is_first(&self, ix: IndexPath) -> bool {
-        self.all.iter().take(ix.row).all(|row| row.file().is_none())
-    }
-
-    /// The row of the file the diff calls `key`, or of the first in the
-    /// repository of that name.
-    fn position(&self, key: &str) -> Option<usize> {
-        let at = self.all.iter().position(|row| match row {
-            Row::File(file) => file.is_shown && file.key == key,
-            Row::Repository(name) => name == key,
-        })?;
-        match self.all[at] {
-            Row::File(_) => Some(at),
-            Row::Repository(_) => Some(at + 1),
+    /// The places of the rows `filter` leaves: the files whose path it finds
+    /// something in, and the names of their repositories.
+    fn left_by(&self, filter: Option<&Matcher>) -> Vec<usize> {
+        let Some(filter) = filter else {
+            return (0..self.all.len()).collect();
+        };
+        let mut left = Vec::new();
+        let mut repository = None;
+        for (at, row) in self.all.iter().enumerate() {
+            match row {
+                Row::Repository(_) => repository = Some(at),
+                Row::File(file) if filter.find(split(&file.key).1).next().is_some() => {
+                    left.extend(repository.take());
+                    left.push(at);
+                }
+                Row::File(_) => {}
+            }
         }
+        left
     }
 }
 
@@ -188,6 +189,9 @@ impl Rows {
 pub(super) struct FileList {
     owner: WeakEntity<ChangedFiles>,
     rows: Rows,
+    filter: Option<Matcher>,
+    /// Which of the rows are listed: those the filter leaves.
+    listed: Vec<usize>,
     selected: Option<IndexPath>,
     /// The list's own, which has the keyboard whichever row is selected.
     focus: Option<FocusHandle>,
@@ -198,6 +202,8 @@ impl FileList {
         Self {
             owner,
             rows: Rows::default(),
+            filter: None,
+            listed: Vec::new(),
             selected: None,
             focus: None,
         }
@@ -211,38 +217,82 @@ impl FileList {
         &self.rows
     }
 
+    fn row(&self, ix: usize) -> Option<&Row> {
+        self.rows.all.get(*self.listed.get(ix)?)
+    }
+
+    fn file(&self, ix: usize) -> Option<&File> {
+        self.row(ix)?.file()
+    }
+
+    /// How many rows are listed.
+    pub(super) fn len(&self) -> usize {
+        self.listed.len()
+    }
+
+    pub(super) fn is_filtered(&self) -> bool {
+        self.filter.is_some()
+    }
+
+    pub(super) fn set_filter(&mut self, filter: Option<Matcher>) {
+        self.listed = self.rows.left_by(filter.as_ref());
+        self.filter = filter;
+    }
+
+    /// Whether no file is before the one at `ix`.
+    pub(super) fn is_first(&self, ix: IndexPath) -> bool {
+        (0..ix.row).all(|row| self.file(row).is_none())
+    }
+
+    /// The first row that can be picked.
+    pub(super) fn first(&self) -> Option<IndexPath> {
+        let can_pick = |ix: &usize| self.file(*ix).is_some_and(|file| file.is_shown);
+        (0..self.len()).find(can_pick).map(IndexPath::new)
+    }
+
+    /// The files listed, each at its row, from row `top` on.
+    fn places(&self, top: usize) -> Vec<(SharedString, usize)> {
+        let rows = top..self.len();
+        rows.filter_map(|ix| Some((self.file(ix)?.key.clone(), ix)))
+            .collect()
+    }
+
     /// Has the list show `rows`. Says where the first file from row `top` on
     /// that is still there was, and where it is.
     pub(super) fn replace(&mut self, rows: Rows, top: usize) -> Option<(usize, usize)> {
-        let old = std::mem::replace(&mut self.rows, rows);
-        let files = |rows: &'_ Rows| -> Vec<(usize, SharedString)> {
-            let rows = rows.all.iter().enumerate();
-            rows.filter_map(|(at, row)| Some((at, row.file()?.key.clone())))
-                .collect()
-        };
-        let now = files(&self.rows).into_iter().map(|(at, key)| (key, at));
-        let now: HashMap<SharedString, usize> = now.collect();
-        let mut was = files(&old).into_iter().filter(|(at, _)| *at >= top);
-        was.find_map(|(was, key)| Some((was, *now.get(&key)?)))
+        let was = self.places(top);
+        self.listed = rows.left_by(self.filter.as_ref());
+        self.rows = rows;
+        let now: HashMap<SharedString, usize> = self.places(0).into_iter().collect();
+        was.into_iter()
+            .find_map(|(key, was)| Some((was, *now.get(&key)?)))
     }
 
     /// Where the file the diff calls `key` is, if it has it, or the first in
     /// the repository of that name.
     pub(super) fn row_of(&self, key: &str) -> Option<IndexPath> {
-        self.rows.position(key).map(IndexPath::new)
+        let at = (0..self.len()).find(|&ix| match self.row(ix) {
+            Some(Row::File(file)) => file.is_shown && file.key == key,
+            Some(Row::Repository(name)) => name == key,
+            None => false,
+        })?;
+        let at = match self.row(at)? {
+            Row::File(_) => at,
+            Row::Repository(_) => at + 1,
+        };
+        Some(IndexPath::new(at))
     }
 
     /// What the diff calls the file selected.
     pub(super) fn selected(&self) -> Option<SharedString> {
-        let row = self.rows.all.get(self.selected?.row)?;
-        Some(row.file()?.key.clone())
+        Some(self.file(self.selected?.row)?.key.clone())
     }
 
     /// The files listed, and whether the diff has each, for UI tests.
     #[cfg(test)]
     pub(super) fn listed(&self) -> Vec<(String, bool)> {
-        let files = self.rows.all.iter().filter_map(Row::file);
-        files
+        (0..self.len())
+            .filter_map(|ix| self.file(ix))
             .map(|file| (file.key.to_string(), file.is_shown))
             .collect()
     }
@@ -287,12 +337,19 @@ impl ListDelegate for FileList {
     type Item = ListItem;
 
     fn items_count(&self, _: usize, _: &App) -> usize {
-        self.rows.len()
+        self.len()
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<'_, ListState<Self>>,
+    ) -> impl IntoElement {
+        message("No matching files", None)
     }
 
     fn is_item_disabled(&self, ix: IndexPath, _: &App) -> bool {
-        let file = self.rows.all.get(ix.row).and_then(Row::file);
-        file.is_none_or(|file| !file.is_shown)
+        self.file(ix.row).is_none_or(|file| !file.is_shown)
     }
 
     fn render_item(
@@ -302,7 +359,7 @@ impl ListDelegate for FileList {
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<ListItem> {
         let theme = cx.theme();
-        let row = match self.rows.all.get(ix.row)? {
+        let row = match self.row(ix.row)? {
             Row::Repository(name) => repository(name.clone(), cx),
             Row::File(file) => {
                 let has_keyboard = self.selected == Some(ix)
@@ -349,20 +406,15 @@ impl ListDelegate for FileList {
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, ListState<Self>>) {
         // With no diff there is nothing to go back to.
-        if !self
-            .rows
-            .all
-            .iter()
-            .filter_map(Row::file)
-            .any(|file| file.is_shown)
-        {
+        let mut files = self.rows.all.iter().filter_map(Row::file);
+        if !self.is_filtered() && !files.any(|file| file.is_shown) {
             return;
         }
         // Else it would go on to shut the panel, over a narrow page.
         cx.stop_propagation();
         let owner = self.owner.clone();
         window.defer(cx, move |window, cx| {
-            let _ = owner.update(cx, |files, cx| files.leave(window, cx));
+            let _ = owner.update(cx, |files, cx| files.escape(window, cx));
         });
     }
 }
@@ -372,52 +424,32 @@ impl FileList {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (_, path) = split(&file.key);
-        let (folder, name) = parts(path);
-        let word = status_word(file.status);
-        let color = match file.status {
-            DiffFileStatus::Added => theme.green,
-            DiffFileStatus::Deleted => theme.red,
-            _ => theme.blue,
-        };
         let whole = file.whole();
         let (added, deleted) = (file.added, file.deleted);
         let mut label = format!("{whole}, {added} added, {deleted} deleted");
-        for word in word
+        for word in status_word(file.status)
             .into_iter()
             .chain((!file.is_shown).then_some("Not shown"))
         {
             label.push_str(", ");
             label.push_str(word);
         }
-        let within = div()
-            .min_w_0()
-            .truncate()
-            // Folders differ at their end.
-            .text_ellipsis_start()
-            .text_xs()
-            .text_color(muted)
-            .child(folder.to_owned());
-        let names = h_flex()
+        let names = file_label(
+            path,
+            self.filter.as_ref(),
+            |name| {
+                name.when(file.status == DiffFileStatus::Deleted, |name| {
+                    name.line_through().text_color(muted)
+                })
+            },
+            cx,
+        );
+        let names = names
             .id("names")
             .flex_1()
-            .min_w_0()
-            .gap(space::SIBLING)
             .tooltip(crate::tooltip::unless_menu(move || {
                 Tooltip::new(whole.clone())
-            }))
-            .child(
-                div()
-                    // The folder gives way first.
-                    .flex_shrink_0()
-                    .max_w_full()
-                    .truncate()
-                    .text_ellipsis_start()
-                    .when(file.status == DiffFileStatus::Deleted, |this| {
-                        this.line_through().text_color(muted)
-                    })
-                    .child(name.to_owned()),
-            )
-            .child(within);
+            }));
         let (most_added, most_deleted) = self.rows.most;
         let counts = h_flex()
             .flex_shrink_0()
@@ -425,13 +457,7 @@ impl FileList {
             .text_xs()
             .font_features(tabular())
             .children(count('+', added, most_added, theme.green))
-            .children(count('−', deleted, most_deleted, theme.red))
-            .when(self.rows.has_letters, |this| {
-                let letter = word.and_then(|word| word.get(..1));
-                // As wide as any letter: 12 px, the size of the text.
-                let column = div().w_3().text_center().text_color(color);
-                this.child(column.children(letter))
-            });
+            .children(count('−', deleted, most_deleted, theme.red));
         ListItem::new(SharedString::from(format!("changed-file-{}", file.key)))
             .disabled(!file.is_shown)
             .accessibility_label(label)

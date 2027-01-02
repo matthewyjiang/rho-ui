@@ -10,6 +10,7 @@ use gpui_kit::component::tree::TreeItem;
 use gpui_kit::{BackgroundExecutor, SharedString};
 use rho_ui_core::{Files, Host};
 
+use super::find::Index;
 use crate::folders::{NoHost, ReadError};
 
 /// The most of the file list the surface reads, in bytes of paths; past
@@ -29,19 +30,29 @@ pub(super) struct Node {
     pub(super) children: Option<Vec<Node>>,
 }
 
+/// A folder's files, and what shows them.
+pub(super) struct Listed {
+    pub(super) files: Files,
+    pub(super) nodes: Vec<Node>,
+    pub(super) index: Index,
+}
+
 /// Lists the files in `folder` through `host`, up to [`LIST_LIMIT`], and
-/// sorts them into a tree on `executor`.
+/// sorts them on `executor`.
 pub(super) async fn list(
     host: Result<Host, NoHost>,
     folder: PathBuf,
     executor: BackgroundExecutor,
-) -> Result<(Files, Vec<Node>), ReadError> {
+) -> Result<Listed, ReadError> {
     let limit = u64::try_from(LIST_LIMIT).unwrap_or(u64::MAX);
-    let listed = host?.files(&folder, limit).await?;
+    let files = host?.files(&folder, limit).await?;
     executor
         .spawn(async move {
-            let nodes = nodes(&listed.paths);
-            Ok((listed, nodes))
+            Ok(Listed {
+                nodes: nodes(&files.paths),
+                index: Index::of(&files.paths),
+                files,
+            })
         })
         .await
 }

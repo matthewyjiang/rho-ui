@@ -378,7 +378,7 @@ impl FilesSurface {
         let area = div()
             .size_full()
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                window.focus(this.cursor.focus_handle(), cx);
+                window.focus(this.list_focus(), cx);
             }))
             .child(text);
         if read_only.is_none() {
