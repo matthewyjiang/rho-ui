@@ -20,8 +20,25 @@ impl Filter {
 
 const HEIGHT: Points = px(48.0);
 
+/// The height of every control in the row.
 fn field_height() -> Points {
     HEIGHT.max(px(22.) * font_scale() + px(26.))
+}
+
+fn round() -> Points {
+    field_height() * 0.5
+}
+
+/// What is `size` in a control of [`HEIGHT`], as large as the control.
+fn grown(size: f32) -> Points {
+    field_height() * (size / HEIGHT.0)
+}
+
+fn glyph(which: Icon, size: f32, color: impl Fn() -> AdaptiveColor + 'static) -> impl IntoElement {
+    image(which.asset())
+        .size(move || grown(size))
+        .flex_shrink_0()
+        .tint_color(color)
 }
 
 pub fn controls(
@@ -82,7 +99,7 @@ pub fn controls(
                                             .gap(GROUP)
                                             .active(|s| s.opacity(0.7))
                                             .on_press(move || searching.set(true))
-                                            .child(icon(Icon::Search, 20.0, quiet))
+                                            .child(glyph(Icon::Search, 20., quiet))
                                             .child(
                                                 text(move || {
                                                     SharedString::from(
@@ -113,14 +130,14 @@ pub fn controls(
                             .child(
                                 button()
                                     .accessibility_label("New session")
-                                    .size(HEIGHT)
-                                    .rounded(HEIGHT * 0.5)
+                                    .size(field_height)
+                                    .rounded(round)
                                     .bg(|| theme().primary)
                                     .items_center()
                                     .justify_center()
                                     .active(|s| s.opacity(0.7))
                                     .on_press(new)
-                                    .child(icon(Icon::Edit, 22., on_primary)),
+                                    .child(glyph(Icon::Edit, 22., on_primary)),
                             )
                     }),
                 ),
@@ -132,7 +149,7 @@ fn card() -> View {
     view()
         .flex_row()
         .items_center()
-        .rounded(px(24.))
+        .rounded(round)
         .bg(chat_fill)
 }
 
@@ -144,11 +161,7 @@ fn clear(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
         .justify_center()
         .active(|s| s.opacity(0.7))
         .on_press(action)
-        .child(
-            image(asset!("icons/circle-x.svg"))
-                .size(px(17.0))
-                .tint_color(quiet),
-        )
+        .child(glyph(Icon::Failed, 17., quiet))
 }
 
 fn editor(
@@ -204,7 +217,7 @@ fn editor(
                         .items_center()
                         .pl(px(14.0))
                         .gap(GROUP)
-                        .child(icon(Icon::Search, 20.0, quiet))
+                        .child(glyph(Icon::Search, 20., quiet))
                         .child(
                             input()
                                 .element_ref(&field)
@@ -245,8 +258,8 @@ fn editor(
                 .child(
                     button()
                         .accessibility_label("Filter")
-                        .size(HEIGHT)
-                        .rounded(HEIGHT * 0.5)
+                        .size(field_height)
+                        .rounded(round)
                         .bg(chat_fill)
                         .items_center()
                         .justify_center()
@@ -257,15 +270,17 @@ fn editor(
                         })
                         .child(
                             image(asset!("search/list-filter.svg"))
-                                .size(px(20.))
+                                .size(|| grown(20.))
                                 .tint_color(ink),
                         ),
                 )
                 .child(
                     button()
                         .accessibility_label("Cancel")
-                        .min_h(HEIGHT)
-                        .min_w(px(44.0))
+                        .min_h(field_height)
+                        .px(|| grown(16.))
+                        .rounded(round)
+                        .bg(chat_fill)
                         .justify_center()
                         .active(|s| s.opacity(0.7))
                         .on_press(move || {

@@ -234,7 +234,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    fn asset(self) -> ImageAsset {
+    pub(crate) fn asset(self) -> ImageAsset {
         match self {
             Self::Reply => asset!("icons/reply.svg"),
             Self::Copy => asset!("icons/copy.svg"),
