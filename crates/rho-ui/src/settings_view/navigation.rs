@@ -305,6 +305,17 @@ pub(super) fn add_button(
     title_button(id, Lucide::Plus, label, window, cx)
 }
 
+/// A page's Refresh, beside its title.
+pub(super) fn refresh_button(id: &'static str) -> Button {
+    // Small, as Kit's own Reset in the page's header is.
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Lucide::RotateCw)
+        .accessibility_label("Refresh")
+        .tooltip("Refresh")
+}
+
 /// A button for the line of a title: `icon` and `label`, or `icon` alone where
 /// the window squeezes the dialog, whose titles leave no room for both.
 pub(super) fn title_button(

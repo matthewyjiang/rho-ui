@@ -21,16 +21,14 @@ pub(crate) use hooks::trust::ask as ask_to_trust_hooks;
 mod mcp;
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
     h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingItem},
     tooltip::Tooltip,
-    Disableable as _, IconName, Sizable as _,
+    Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -40,8 +38,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, narrow::menu_width, outdated_item, status_mark, unreachable_section,
-    value, Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, narrow::menu_width, navigation::refresh_button, outdated_item,
+    status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -290,14 +288,25 @@ impl SettingsView {
             home.as_deref(),
             view,
         );
-        let refresh = refresh_button(&fields.configured, &spot.machine, spot.workspace.clone());
+        let asking = fields.configured.read(cx).asking(&spot.machine);
+        let (configured, target) = (fields.configured.clone(), spot.clone());
         let page = page
             .tools(move |window, cx| {
+                let (configured, target) = (configured.clone(), target.clone());
+                let refresh = refresh_button("configured-refresh")
+                    .loading(asking)
+                    .disabled(asking)
+                    .on_click(move |_, _, cx| {
+                        let Spot { machine, workspace } = target.clone();
+                        configured.update(cx, |configured, cx| {
+                            configured.read(&machine, workspace, cx);
+                        });
+                    });
                 h_flex()
                     .min_w_0()
                     .gap(space::SIBLING)
                     .child(project(window, cx))
-                    .child(refresh(window, cx))
+                    .child(refresh)
             })
             .with_project();
         let configured = fields.configured.read(cx);
@@ -555,37 +564,6 @@ fn project_picker(
                     .small(),
             )
             .into_any_element()
-    }
-}
-
-/// Reads `machine`'s again for `workspace`; it spins while a read runs.
-pub(super) fn refresh_button(
-    configured: &Entity<Configured>,
-    machine: &MachineId,
-    workspace: Option<PathBuf>,
-) -> impl Fn(&mut gpui_kit::Window, &mut App) -> Button + 'static {
-    let (configured, machine) = (configured.clone(), machine.clone());
-    let read = {
-        let (configured, machine) = (configured.clone(), machine.clone());
-        Rc::new(move |cx: &mut App| {
-            configured.update(cx, |configured, cx| {
-                configured.read(&machine, workspace.clone(), cx);
-            });
-        })
-    };
-    move |_, cx| {
-        let asking = configured.read(cx).asking(&machine);
-        let read = Rc::clone(&read);
-        // Small, as Kit's own Reset in the page's header is.
-        Button::new("configured-refresh")
-            .ghost()
-            .small()
-            .icon(IconName::RotateCw)
-            .accessibility_label("Refresh")
-            .tooltip("Refresh")
-            .loading(asking)
-            .disabled(asking)
-            .on_click(move |_, _, cx| read(cx))
     }
 }
 

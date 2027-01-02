@@ -20,10 +20,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    setting::SettingItem,
-    Disableable as _, IconName, Sizable as _,
+    button::Button, h_flex, setting::SettingItem, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,7 +30,8 @@ use gpui_kit::{
 use rho_ui_core::{ReportedWorktree, WorktreeContents, WorktreeFolder, WorktreeVerdict};
 
 use super::{
-    described, narrow::Front, nothing, status_field, unreachable_section, Mark, SettingsView, Tab,
+    described, narrow::Front, navigation::refresh_button, nothing, status_field,
+    unreachable_section, Mark, SettingsView, Tab,
 };
 use crate::{
     confirm,
@@ -120,10 +118,16 @@ impl SettingsView {
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
-        let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
         let (worktrees, shown) = (self.worktrees.worktrees.clone(), machine.clone());
         let sizes_due = state.sizes_due(&machine);
         page = page.tools(move |window, cx| {
+            let (refreshed, machine) = (worktrees.clone(), shown.clone());
+            let refresh = refresh_button("worktrees-refresh")
+                .loading(running == Some(Pass::Check))
+                .disabled(running.is_some())
+                .on_click(move |_, _, cx| {
+                    refreshed.update(cx, |worktrees, cx| worktrees.refresh(&machine, cx));
+                });
             // Settings builds every page and draws the one on screen, which is
             // when its sizes are worth reading every file for.
             if sizes_due {
@@ -132,10 +136,7 @@ impl SettingsView {
                     worktrees.update(cx, |worktrees, cx| worktrees.measure(&machine, cx));
                 });
             }
-            h_flex()
-                .min_w_0()
-                .gap(space::SIBLING)
-                .child(refresh(window, cx))
+            h_flex().child(refresh)
         });
         let mut sections = Vec::new();
         let mut merged = 0;
@@ -458,30 +459,6 @@ impl Action {
                 words::prune(merged).ask(window, cx, move |_, cx| {
                     worktrees.update(cx, |worktrees, cx| worktrees.prune(&machine, cx));
                 });
-            })
-    }
-}
-
-/// Checks `machine`'s worktrees again; it spins while a check runs.
-fn refresh_button(
-    worktrees: &Entity<Worktrees>,
-    machine: &MachineId,
-    running: Option<Pass>,
-) -> impl Fn(&mut Window, &mut App) -> Button + 'static {
-    let (worktrees, machine) = (worktrees.clone(), machine.clone());
-    move |_, _| {
-        let (worktrees, machine) = (worktrees.clone(), machine.clone());
-        // Small, as Kit's own Reset in the page's header is.
-        Button::new("worktrees-refresh")
-            .ghost()
-            .small()
-            .icon(IconName::RotateCw)
-            .accessibility_label("Refresh")
-            .tooltip("Refresh")
-            .loading(running == Some(Pass::Check))
-            .disabled(running.is_some())
-            .on_click(move |_, _, cx| {
-                worktrees.update(cx, |worktrees, cx| worktrees.refresh(&machine, cx));
             })
     }
 }

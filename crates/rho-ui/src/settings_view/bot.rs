@@ -38,8 +38,9 @@ use gpui_kit::{
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord, SessionId};
 
 use super::{
-    controls::more_button, navigation::add_button, outdated_item, unreachable_section, Destination,
-    Section, SettingsView, Tab, Tone,
+    controls::more_button,
+    navigation::{add_button, refresh_button},
+    outdated_item, unreachable_section, Destination, Section, SettingsView, Tab, Tone,
 };
 use crate::{
     app::ChannelSessions,
@@ -257,6 +258,16 @@ impl SettingsView {
         let can_add = !can.is_empty();
         if can_add {
             page = page.action(&["Add a bot"], self.add_bot(can));
+        }
+        if let RosterStatus::Failed(_) = status {
+            let bots = self.bot.bots.clone();
+            page = page.tools(move |_, _| {
+                let bots = bots.clone();
+                let refresh = refresh_button("bot-refresh");
+                h_flex().child(refresh.on_click(move |_, _, cx| {
+                    bots.update(cx, Bots::read_failed_again);
+                }))
+            });
         }
         for machine in ids() {
             let Some(Listing::Read(roster)) = bots.listing(machine) else {

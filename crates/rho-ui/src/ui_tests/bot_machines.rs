@@ -252,6 +252,16 @@ fn a_ready_machine_does_not_hide_a_failed_bot_list() {
     });
     ui.click("bot-add");
     ui.wait_for_label("bot-machine", "workstation");
+    close_dialogs(&mut ui);
+
+    // Nothing else asks it again while it stays connected.
+    remote.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    remote.serve_bot();
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bots");
+    ui.click("bot-refresh");
+    ui.wait_for_label("bot-on", "lab");
+    ui.act(|window, _| assert!(!is_visible(window, "bot-refresh")));
 }
 
 /// With several machines the dialog names the one that will keep the bot,

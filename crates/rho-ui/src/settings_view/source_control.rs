@@ -21,11 +21,11 @@ use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     clipboard::Clipboard,
     h_flex,
     setting::{SettingField, SettingItem},
-    Disableable as _, Icon, IconName, Sizable as _,
+    Disableable as _, Icon,
 };
 use gpui_kit::{
     div, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -37,8 +37,9 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, navigation::add_button, nothing, outdated_item, status_mark, unreachable_section,
-    value, Mark, SettingsView, Tone,
+    described,
+    navigation::{add_button, refresh_button},
+    nothing, outdated_item, status_mark, unreachable_section, value, Mark, SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -134,8 +135,17 @@ impl SettingsView {
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        let refresh = refresh_button(&self.source_control.forges, &machine);
-        let page = page.tools(move |_, cx| h_flex().child(refresh(cx)));
+        let (listing, shown) = (forges.is_listing(&machine), machine.clone());
+        let source = self.source_control.forges.clone();
+        let page = page.tools(move |_, _| {
+            let (source, machine) = (source.clone(), shown.clone());
+            let refresh = refresh_button("source-control-refresh")
+                .loading(listing)
+                .disabled(listing);
+            h_flex().child(refresh.on_click(move |_, _, cx| {
+                source.update(cx, |forges, cx| forges.list_again(&machine, cx));
+            }))
+        });
         let target = self.forge_target(&machine, cx);
         let page = page.action(
             &["Add forge", "Add a forge", "adapter", "GitHub Enterprise"],
@@ -230,30 +240,6 @@ fn add(target: Where) -> impl Fn(&Window, &App) -> Button + 'static {
         add_button("source-control-add", "Add forge…", window, cx).on_click(move |_, window, cx| {
             edit::open(target.clone(), ForgeDraft::default(), window, cx);
         })
-    }
-}
-
-/// Lists `machine`'s forges again; it spins while a list runs.
-fn refresh_button(
-    forges: &Entity<Forges>,
-    machine: &MachineId,
-) -> impl Fn(&App) -> Button + 'static {
-    let (forges, machine) = (forges.clone(), machine.clone());
-    move |cx| {
-        let listing = forges.read(cx).is_listing(&machine);
-        let (forges, machine) = (forges.clone(), machine.clone());
-        // Small, as Kit's own Reset in the page's header is.
-        Button::new("source-control-refresh")
-            .ghost()
-            .small()
-            .icon(IconName::RotateCw)
-            .accessibility_label("Refresh")
-            .tooltip("Refresh")
-            .loading(listing)
-            .disabled(listing)
-            .on_click(move |_, _, cx| {
-                forges.update(cx, |forges, cx| forges.list_again(&machine, cx));
-            })
     }
 }
 

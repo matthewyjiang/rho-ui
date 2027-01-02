@@ -749,13 +749,29 @@ impl Bots {
             leads: HashMap::new(),
         });
         if keeps {
-            let machine = machine.clone();
-            cx.spawn(async move |this, cx| {
-                let read = daemon.bot().await;
-                let _ = this.update(cx, |this, cx| this.read(&machine, &daemon, read, cx));
-            })
-            .detach();
+            Self::follow(machine, daemon, cx);
         }
+    }
+
+    /// Asks again each machine whose bot couldn't be read.
+    pub(crate) fn read_failed_again(&mut self, cx: &mut Context<'_, Self>) {
+        for entry in &mut self.machines {
+            if matches!(entry.listing, Listing::Failed(_)) {
+                entry.listing = Listing::Reading;
+                Self::follow(&entry.id, entry.daemon.clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks `daemon` for `machine`'s bot, and to push it from then on.
+    fn follow(machine: &MachineId, daemon: Daemon, cx: &mut Context<'_, Self>) {
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
+            let read = daemon.bot().await;
+            let _ = this.update(cx, |this, cx| this.read(&machine, &daemon, read, cx));
+        })
+        .detach();
     }
 
     /// `daemon` answered with `machine`'s bot, unless a change, which is
