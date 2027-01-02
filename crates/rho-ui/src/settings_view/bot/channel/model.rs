@@ -174,9 +174,11 @@ impl ChannelModel {
             return;
         }
         self.problem = None;
-        // A view that Rho refused would fail this pick with its own reason.
-        let is_refused = |view: &Entity<SessionView>| view.read(cx).unfollowed_why().is_some();
-        self.kept.take_if(|(kept, _)| is_refused(&kept.view));
+        // A view Rho refused would answer for the one that opens now.
+        let refused = |(kept, _): &(Followed, _)| kept.view.read(cx).unfollowed_why().is_some();
+        if self.kept.as_ref().is_some_and(refused) {
+            self.kept = None;
+        }
         self.picked = Some((change, cx.entity()));
         cx.notify();
         let opened = self.sessions.open(&self.key, &self.channel, window, cx);
