@@ -40,15 +40,15 @@ use rho_ui_core::{
 use super::{
     configured::{Shown, Spot},
     detailed::DetailedRow,
-    model_picker::{model_items, Listing, ModelPickers, Wanted},
     navigation::add_button,
     nothing, status_mark, Mark, SettingsView, CONTROL_REMS,
 };
 use crate::previews::{self, Previews};
 use crate::{
-    configured::{AgentChange, AgentKey, Answer, ChangeState, Configured},
+    configured::{AgentKey, Answer, Configured},
     machines::{MachineId, Place},
     rho_settings::{Loaded, RhoSettings},
+    session_settings::SettingModels,
     workspaces::tilde,
 };
 
@@ -58,9 +58,8 @@ pub(crate) type NewSession = Rc<dyn Fn(Place, String, &mut Window, &mut App)>;
 /// The message New agent… starts its session with.
 const CREATE: &str = "/agents create";
 
-/// The page's own state: the model pickers of the agents shown.
+/// The page's own state.
 pub(super) struct AgentsFields {
-    pickers: ModelPickers<ShownAgent>,
     new_session: NewSession,
     _subscriptions: [Subscription; 2],
 }
@@ -77,20 +76,14 @@ impl AgentsFields {
         configured: &Entity<Configured>,
         rho_settings: &Entity<RhoSettings>,
         new_session: NewSession,
-        window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         // A read in, or the models the daemon lists, changed.
         let subscriptions = [
-            cx.observe_in(configured, window, |this, _, window, cx| {
-                this.sync_agent_pickers(window, cx);
-            }),
-            cx.observe_in(rho_settings, window, |this, _, window, cx| {
-                this.sync_agent_pickers(window, cx);
-            }),
+            cx.observe(configured, |_, _, cx| cx.notify()),
+            cx.observe(rho_settings, |_, _, cx| cx.notify()),
         ];
         Self {
-            pickers: ModelPickers::default(),
             new_session,
             _subscriptions: subscriptions,
         }
@@ -98,50 +91,6 @@ impl AgentsFields {
 }
 
 impl SettingsView {
-    /// Gives each agent shown whose model the user may override a picker
-    /// of the models its daemon lists, showing its override, and drops the
-    /// pickers of agents no longer shown. None while the daemon can't list
-    /// the models.
-    pub(super) fn sync_agent_pickers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let spot = self.configured_target(cx);
-        let wanted: Vec<Wanted<ShownAgent>> = {
-            let configured = self.configured.configured.read(cx);
-            let agents = match configured
-                .reading_in(&spot.machine, spot.workspace.as_deref())
-                .map(|reading| &reading.agents)
-            {
-                Some(Answer::Listed(listed)) => &listed.agents[..],
-                _ => &[],
-            };
-            match self.rho_settings(cx).loaded(&spot.machine) {
-                Some(Loaded::Ready(settings)) => match settings.models() {
-                    ListedModels::Listed(models) => agents
-                        .iter()
-                        .filter(|agent| takes_model(agent))
-                        .map(|agent| {
-                            let shown = ShownAgent {
-                                machine: spot.machine.clone(),
-                                key: key(&spot, agent),
-                            };
-                            let state = configured.agent_change_state(&spot.machine, &shown.key);
-                            wanted(shown, agent, models, state.as_ref())
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            }
-        };
-        let configured = self.configured.configured.clone();
-        let pick = |agent: &ShownAgent| {
-            let (configured, agent) = (configured.clone(), agent.clone());
-            move |model: Option<ModelSelection>, cx: &mut App| {
-                pick_model(&configured, &agent, model, cx);
-            }
-        };
-        self.agents.pickers.sync(wanted, pick, window, cx);
-    }
-
     pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new();
@@ -156,7 +105,15 @@ impl SettingsView {
         };
         let shown = head.shown();
         let new_agent = self.new_agent(&head.spot, shown.home);
+        let models = match self.rho_settings(cx).loaded(&head.spot.machine) {
+            Some(Loaded::Ready(settings)) => match settings.models() {
+                ListedModels::Listed(models) => Some(models),
+                _ => None,
+            },
+            _ => None,
+        };
         let mut groups = Rows {
+            models,
             view: self,
             configured: head.configured,
             entity: &self.configured.configured,
@@ -209,16 +166,10 @@ fn key(spot: &Spot, agent: &AgentInfo) -> AgentKey {
     }
 }
 
-/// What `agent`'s picker lists of `models`: rho's models, Claude Code's
-/// too where it may run on them, after the choice that clears its
-/// override, unless it needs a model of its own.
-/// It's held while a change to its model is on its way (`state`).
-fn wanted(
-    shown: ShownAgent,
-    agent: &AgentInfo,
-    models: &ModelList,
-    state: Option<&ChangeState<AgentChange>>,
-) -> Wanted<ShownAgent> {
+/// What `agent`'s model field lists of `models`: rho's models, Claude Code's
+/// too where it may run on them, after the choice that clears its override,
+/// unless it needs a model of its own.
+fn models_of(agent: &AgentInfo, models: &ModelList) -> SettingModels {
     let runtimes: &[ModelRuntime] = if agent.accepts_claude_cli {
         &[ModelRuntime::Rho, ModelRuntime::ClaudeCli]
     } else {
@@ -226,17 +177,7 @@ fn wanted(
     };
     let clear = (!agent.requires_own_model).then(|| unset_model(agent));
     let current = agent.model_override.as_ref().map(|set| set.model.clone());
-    let listing = Listing {
-        ids: "agent-def-choice/",
-        runtimes,
-        clear,
-    };
-    Wanted {
-        key: shown,
-        items: model_items(&listing, models, current.as_ref()),
-        current,
-        held: matches!(state, Some(ChangeState::Busy(AgentChange::Model))),
-    }
+    SettingModels::listed(models, runtimes, clear, current)
 }
 
 /// Whether the user may override `agent`'s model.
@@ -310,6 +251,8 @@ impl Section {
 /// What the agent rows are drawn from.
 struct Rows<'a> {
     view: &'a SettingsView,
+    /// The models the machine's rho lists.
+    models: Option<&'a ModelList>,
     configured: &'a Configured,
     entity: &'a Entity<Configured>,
     spot: &'a Spot,
@@ -353,13 +296,15 @@ impl Rows<'_> {
         let state = self
             .configured
             .agent_change_state(&shown.machine, &shown.key);
-        let picker = self.view.agents.pickers.get(&shown);
+        let models = self.models.filter(|_| takes_model(agent));
+        let models = models.map(|models| models_of(agent, models));
         let row = row::Row {
             agent: shown,
             configured: self.entity.clone(),
             previews: self.previews,
+            auths: self.view.providers.auths.clone(),
         };
-        row::item(agent, row, state.as_ref(), picker, self.shown)
+        row::item(agent, row, state.as_ref(), models, self.shown)
     }
 
     /// A file rho skipped, which defines no agent until it's fixed.

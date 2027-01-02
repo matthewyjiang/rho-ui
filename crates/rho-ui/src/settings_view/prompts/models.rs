@@ -5,7 +5,6 @@
 //! ignores one that names none, so a broken file's row says which.
 
 mod dialog;
-mod offers;
 
 use std::rc::Rc;
 
@@ -51,6 +50,7 @@ impl Rows<'_> {
             prompt.cloned(),
             self.entity,
             self.rho_settings,
+            self.auths,
         )
     }
 

@@ -854,7 +854,7 @@ fn auto_points_to_the_classifier_before_it_can_be_enabled() {
         Some(mode("supervised"))
     );
     ui.click(picker);
-    ui.click("setting-model-fake/small");
+    ui.click("model-fake/small");
     ui.wait_for_daemon("the classifier saved", |fake| {
         fake.agent_setting(PERMISSION_CLASSIFIER) == Some(model("small"))
     });
@@ -1086,7 +1086,7 @@ fn a_looser_mode_waits_until_a_person_reviews_it() {
 
     scroll_page(&mut ui, End::Bottom);
     ui.click("setting-internal_agents.permission-classifier");
-    let large = "setting-model-fake/large";
+    let large = "model-fake/large";
     ui.wait_until("the models", |window, _, _| is_visible(window, large));
     shots(&mut ui, "models");
     ui.act(|window, cx| window.click(large, cx));
@@ -1321,7 +1321,7 @@ fn a_kept_mode_does_not_go_out_with_the_classifier() {
     open_all(&mut ui, AGENTS);
     scroll_page(&mut ui, End::Bottom);
     ui.click("setting-internal_agents.permission-classifier");
-    let large = "setting-model-fake/large";
+    let large = "model-fake/large";
     ui.wait_until("the models", |window, _, _| is_visible(window, large));
     ui.act(|window, cx| window.click(large, cx));
     let asked = question(&mut ui);
@@ -1489,7 +1489,7 @@ fn a_kept_bypass_is_shared_only_with_its_warning() {
     override_elsewhere(&node0, PERMISSION_MODE, mode("plan"));
     let mut ui = open_without_lab("shared-kept-bypass", local, [&node0, &lab], AGENTS);
     ui.click("setting-internal_agents.permission-classifier");
-    let small = "setting-model-fake/small";
+    let small = "model-fake/small";
     ui.wait_until("the models", |window, _, _| is_visible(window, small));
     ui.act(|window, cx| window.click(small, cx));
     let asked = question(&mut ui);

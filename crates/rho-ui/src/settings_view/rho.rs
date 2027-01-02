@@ -27,7 +27,6 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState, MaskPattern, NumberInput, NumberStep},
-    select::Select,
     setting::{RenderOptions, SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
@@ -53,9 +52,8 @@ use self::{
     },
     shared_lines::{offers_removal, reset_lines, settles, Settles},
 };
-use super::model_picker::{ModelPickers, ModelSelect};
 use super::shared_setup::later_words;
-use super::{narrow::menu_width, reverting, unreachable_section, SettingsView, CONTROL_REMS};
+use super::{reverting, unreachable_section, SettingsView, CONTROL_REMS};
 use crate::{
     confirm::{Confirmation, Extras, Stakes},
     design::space,
@@ -79,7 +77,6 @@ pub(super) struct RhoFields {
     shared: Entity<SharedChanges>,
     shows: Shows,
     inputs: Vec<SettingInput>,
-    models: ModelPickers<(Scope, SettingKey)>,
     /// Whose settings `inputs` and `models` hold.
     controls_for: Option<Scope>,
     /// The settings the reset button was just pressed for, by label, until
@@ -139,7 +136,6 @@ impl RhoFields {
             shared,
             shows: Shows::default(),
             inputs: Vec::new(),
-            models: ModelPickers::default(),
             controls_for: None,
             resetting: Vec::new(),
             view: cx.weak_entity(),
@@ -173,18 +169,15 @@ impl SettingsView {
     }
 
     /// Gives each text and number setting of the shown machine a text box,
-    /// and each model setting a picker, showing its value, and drops the
-    /// controls of settings that are gone. Called as the settings change,
+    /// showing its value, and drops those of settings that are gone. Called as the settings change,
     /// and as the page draws a machine it hasn't yet.
     pub(super) fn sync_rho_controls(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let scope = self.rho_scope(cx);
         if self.rho.controls_for.as_ref() != Some(&scope) {
             self.rho.inputs.clear();
-            self.rho.models = ModelPickers::default();
             self.rho.controls_for = Some(scope.clone());
         }
         self.sync_text_boxes(&scope, window, cx);
-        self.sync_model_pickers(&scope, window, cx);
     }
 
     /// Whose settings the page shows: those of all machines while any that
@@ -787,9 +780,14 @@ impl SettingsView {
                     drawn.watch(&state, field, options).into_any_element()
                 })
             }
-            SettingKind::Model { .. } => {
-                let state = self.model_picker_for(&setting);
-                model_control(state, (id, label), setting, unset)
+            SettingKind::Model { runtimes } => {
+                // The providers go by the same names on every machine.
+                let machine = match &setting.scope {
+                    Scope::One(machine) => machine.clone(),
+                    Scope::All => self.configured_target(cx).machine,
+                };
+                let providers = (self.providers.auths.clone(), machine);
+                models::control(setting, runtimes, (id, label), unset, providers, cx)
             }
             _ => return None,
         };
@@ -1293,41 +1291,6 @@ fn file_problem(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> 
         .map(|error| error.message.as_str())
         .collect();
     (!problems.is_empty()).then(|| format!("The file's value isn't used: {}", problems.join("; ")))
-}
-
-/// The control of a model setting: `picker`, or the model alone from a
-/// daemon that can't list them.
-fn model_control(
-    picker: Option<ModelSelect>,
-    (id, label): (SharedString, SharedString),
-    setting: SettingRef,
-    unset: &'static str,
-) -> Control {
-    let width = rems(CONTROL_REMS);
-    match picker {
-        Some(state) => Box::new(move |options, window, _| {
-            Select::new(&state)
-                .id(id.clone())
-                .with_size(options.size())
-                .accessibility_label(label.clone())
-                .placeholder(unset)
-                .w(width)
-                .max_w_full()
-                .menu_width(menu_width(20., window))
-                .into_any_element()
-        }),
-        None => Box::new(move |_, _, cx| {
-            div()
-                .id(id.clone())
-                .test_support()
-                .w(width)
-                .max_w_full()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(model_name(setting.value(cx).as_ref(), unset))
-                .into_any_element()
-        }),
-    }
 }
 
 /// A model setting's value as rho names it, or `unset`.
