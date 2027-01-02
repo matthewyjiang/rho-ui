@@ -1,6 +1,5 @@
 //! The fake daemon's forge calls (`rho/forge/*`), scripted rather than run:
 //! a test says which forges it has ([`super::FakeDaemon::set_forges`]),
-//! to which it adds those of the `forges` table, which Settings writes,
 //! and reads back how often they were listed and what was done to which
 //! pull request. What a pull request changes is scripted too
 //! ([`super::FakeDaemon::set_changes`]), read at the head its detail has,
