@@ -566,12 +566,6 @@ impl DaemonInfo {
     pub fn has_browser(&self) -> bool {
         self.features.contains(&DaemonFeature::Browser)
     }
-
-    /// Whether it updates the rho it runs from, for a person's frontend
-    /// (`daemon_update`, rho 3.11 on).
-    pub fn updates_rho(&self) -> bool {
-        self.features.contains(&DaemonFeature::DaemonUpdate)
-    }
 }
 
 /// What [`Daemon::new_session`] opens a session with besides its folder.

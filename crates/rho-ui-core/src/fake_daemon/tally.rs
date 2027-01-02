@@ -6,7 +6,8 @@ use std::{path::Path, time::Duration};
 use rho_protocol::{
     Bot, BotAccount, BotApprovalSetting, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
     BotServer, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PermissionMode, PullRequestId,
-    SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
+    SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime, UpdateMethod,
+    WorktreeVerdict,
 };
 
 use super::{git::git, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose, Script};
@@ -44,6 +45,8 @@ impl FakeDaemon {
         );
         fake.claude_account("ada@example.test");
         fake.set_extensions(tally_extensions());
+        // Its Rho can't switch to the beta, and says why.
+        fake.install_by(UpdateMethod::Cargo);
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");
         fake.start_session(

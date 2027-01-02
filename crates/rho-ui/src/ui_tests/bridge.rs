@@ -6,7 +6,7 @@
 
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate},
+    fake_daemon::{FakeCheck, FakeUpdate},
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
@@ -34,7 +34,9 @@ struct Rig {
 
 /// A remote machine's fake daemon.
 fn remote() -> FakeDaemon {
-    FakeDaemon::start(Script::default())
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
+    daemon
 }
 
 /// What [`open`] shows in the Machines page's inspector.
@@ -758,40 +760,6 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     ui.shot("updated");
 }
 
-/// A message that a bridge machine's Rho is too old updates it through its
-/// daemon even where that can't tell whether a newer Rho is out, so the
-/// Updates dialog has no row for it.
-#[test]
-fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
-    const UPDATE: &str = "configured-too-old-update";
-    let remote = FakeDaemon::start(Script {
-        configured: ConfiguredMethods::Unserved,
-        ..Script::default()
-    });
-    remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
-    let Rig {
-        mut ui,
-        remote,
-        bridge: _bridge,
-        keychain: _keychain,
-    } = open(
-        "bridge-too-old",
-        |bridge| devbox(bridge.address()),
-        keychain_with(TOKEN),
-        Opens::Devbox("machine-rho-update-devbox"),
-        remote,
-    );
-    open_settings_page(&mut ui, "Tools");
-    ui.click("machine-picker-machine");
-    click_menu_item(&mut ui, DEVBOX);
-    ui.wait_until("Update", |window, _, _| is_usable(window, UPDATE));
-    ui.click(UPDATE);
-    ui.wait_until("updated, with nothing more to do", |window, _, _| {
-        is_visible(window, "configured-too-old") && !is_visible(window, UPDATE)
-    });
-    assert_eq!(remote.updates(), 1);
-}
-
 /// A bridge daemon that refused rho-ui's hello for being older still
 /// updates rho over that connection. Busy, it restarts onto the new rho
 /// once its tasks end, which the row says; then rho-ui connects to it.
@@ -805,6 +773,7 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
         clients: 0,
     };
     remote.speak_older_protocol(cost, &never.path().join("never"));
+    remote.run_version("3.40.0");
     remote.answer_updates(FakeUpdate::installs_when_idle(NEWER, 2));
     remote.hold(Answers::Updates);
     let Rig {
@@ -871,7 +840,6 @@ fn wait_for_row(ui: &mut Harness, what: &str, says: impl Fn(&str) -> bool + 'sta
 #[test]
 fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
     let remote = remote();
-    remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
     remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
     let Rig {
         mut ui,
@@ -910,7 +878,6 @@ fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
 #[test]
 fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
     let remote = remote();
-    remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
     remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
     let Rig {
         mut ui,

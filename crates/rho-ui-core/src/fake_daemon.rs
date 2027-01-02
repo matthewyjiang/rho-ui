@@ -393,7 +393,7 @@ use rho_protocol::{
     PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
     RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
     SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent,
-    ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, PROTOCOL_VERSION,
+    ToolKind, ToolStatus, TurnOutcome, VersionMismatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -509,7 +509,7 @@ pub use hold::Answers;
 use hold::Holds;
 pub use hooks_files::TakesHooks;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{GuestInstalls, HostMethods, NEWEST_PACK, OLDER_RHO, REFUSED_PACK};
+pub use host::{GuestInstalls, NEWEST_PACK, REFUSED_PACK};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -841,8 +841,6 @@ pub struct Script {
     /// answer an error. None fail while its jobs say that every session at
     /// rest is settled.
     pub failed_job_reads: usize,
-    /// Whether the daemon updates its rho.
-    pub host: HostMethods,
     /// Whether push is set up for the daemon's paired devices.
     pub devices: DeviceMethods,
     /// Whether the daemon lists agents and edits their files, or is from
@@ -4733,8 +4731,7 @@ struct State {
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
     /// The version its hello reports: a recording's
-    /// ([`FakeDaemon::replaying`]), else 9.9.9, or [`OLDER_RHO`] for one
-    /// that can't update its rho.
+    /// ([`FakeDaemon::replaying`]), else 9.9.9.
     version: String,
 }
 
@@ -4787,17 +4784,12 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
         .and_then(Value::as_array)
         .is_some_and(|capabilities| capabilities.contains(&Value::from("answer")));
     let frontend = params.and_then(|params| params.get("role")) == Some(&Value::from("frontend"));
-    let (checks, releases) = {
-        let state = service.lock();
-        (state.host.check.is_some(), state.host.releases.is_some())
-    };
-    let older = mismatch.fix == VersionFix::RestartDaemon;
-    let serves = (older || releases) && frontend && answers;
+    let serves = frontend && answers;
     let mut refusal = mismatch;
     refusal.connection = serves.then(|| {
         RefusedConnection::new(true, false)
-            .with_update_check(checks)
-            .with_release_channels(releases)
+            .with_update_check(true)
+            .with_release_channels(true)
     });
     let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);
@@ -4950,7 +4942,7 @@ impl State {
             shared: FakeShared::new(),
             mcp_serve: rho_protocol::McpGetResponse::new(Vec::new(), Vec::new(), Vec::new()),
             restart_at_prompt: false,
-            version: script.host.version().to_owned(),
+            version: "9.9.9".to_owned(),
         };
         if script.tui_job == TuiJob::Running {
             state.run_tui_turn();

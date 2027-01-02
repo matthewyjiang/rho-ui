@@ -448,9 +448,6 @@ pub(crate) enum MachineStatus {
         version: SharedString,
         /// How that Rho fits rho-ui.
         fit: Fit,
-        /// Whether it updates the rho it runs from, for rho-ui (rho 3.11
-        /// on).
-        updates_rho: bool,
     },
     /// Its daemon refused rho-ui for speaking an older protocol; restarting
     /// it into the rho installed there lets it connect, if that rho is new
@@ -1523,7 +1520,6 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             fit: Fit::Fits,
-            updates_rho: true,
         };
         assert!(machines.set_status(&id, ready()));
         let refused = |machines: &Machines| -> Vec<(Listing, String)> {
@@ -1578,7 +1574,6 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             fit: Fit::Fits,
-            updates_rho: true,
         };
         assert_eq!(machines.listings(), Listings::Connecting);
         machines.set_status(&id, ready());

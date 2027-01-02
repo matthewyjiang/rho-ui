@@ -35,7 +35,7 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, LongReplies,
+        report, write_program, Acted, Answers, FakeCheck, FakeDaemon, FakeUpdate, LongReplies,
         Pose, PullRequestMethods, Script, Started, TuiJob, COMPACTED, FIVE_LEVELS, KEY_AUTH,
         LOGIN_AUTH, OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH,
         REFUSED_KEY, SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION,
@@ -5435,48 +5435,23 @@ fn a_wheel_notch_glides() {
     }
 }
 
-/// Writes a `rho` at `path` like [`write_fake_rho`]'s, with 3.2.0 out
-/// until an update ran, whose `update` creates `updating` beside it, then
-/// waits for the file `go` there before it creates `updated` and ends: a
-/// test acts meanwhile, as a daemon does while `rho update` waits for it.
-fn write_gated_rho(path: &Path) {
-    let script = r#"#!/bin/sh
-dir=$(dirname "$0")
-case $1 in
-  --version) echo "rho 3.1.0" ;;
-  update)
-    if [ "$2" = --check ]; then
-      if [ -e "$dir/updated" ]; then a=false; else a=true; fi
-      printf '{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}\n' "$a"
-    else
-      touch "$dir/updating"
-      while [ ! -e "$dir/go" ]; do sleep 0.01; done
-      touch "$dir/updated"
-    fi ;;
-esac
-"#;
-    write_program(path, script);
-}
-
-/// Update, clicked with nothing open on a daemon from before rho 3.11,
-/// which can't update rho, runs `rho update`, which has the daemon restart
-/// into the new rho while it still runs, as rho does once nothing would be
-/// cut short: rho-ui expected that, and connects again by itself. Once
-/// the daemon finds a newer program waiting on work, Restart now restarts
+/// Update, clicked with nothing open, has the daemon update rho and restart
+/// into it: rho-ui expected that, and connects again by itself. Once the
+/// daemon finds a newer program waiting on work, Restart now restarts
 /// it, and rho-ui follows its open sessions again, the one on screen and
 /// the one with work under way, so the daemon carries on its turn.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_gated_rho(&rho);
+    let rho = updates::write_updatable_rho(dir.path());
     let script = Script {
         tui_job: TuiJob::Running,
-        host: HostMethods::Missing,
         ..Script::default()
     };
     let daemon = FakeDaemon::start(script);
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
+    daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
+    daemon.hold(Answers::Updates);
     keep(&daemon, &["s1", "old"]);
     let machines = Machines {
         rho: Some(rho),
@@ -5492,20 +5467,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.shot("choosing");
 
     ui.click("updates-update");
-    wait_for_file(&mut ui, &dir.path().join("updating"), "rho update to start");
-    let hellos = ui.fake().hellos();
-    ui.fake().restart();
-    ui.wait_for_daemon("rho-ui back", |daemon| daemon.hellos() == hellos + 1);
-    ui.wait_until("connected while rho updates", |window, cx, app| {
-        matches!(
-            app.machine_status(&MachineId::local(), cx),
-            Some(MachineStatus::Ready { .. })
-        ) && !is_visible(window, "retry-local")
-    });
-    assert!(
-        !dir.path().join("updated").exists(),
-        "rho update still runs: rho-ui didn't wait for its end"
-    );
+    ui.wait_for_daemon("the update to start", |daemon| daemon.updates() == 1);
     ui.shot("installing");
     ui.click("updates-hide");
     close_dialogs(&mut ui);
@@ -5514,12 +5476,11 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
             && matches!(entry(app, cx), Some(UpdatesEntry::Updating { .. }))
     });
     ui.shot("updating");
-    std::fs::write(dir.path().join("go"), "").expect("the gate");
+    ui.fake().release(Answers::Updates);
     ui.wait_until("the update installed and checked again", |_, cx, app| {
         app.rho_offer(&MachineId::local(), cx).is_none()
             && entry(app, cx) == Some(UpdatesEntry::UpToDate)
     });
-    assert!(dir.path().join("updated").exists(), "rho update ran");
     ui.shot("up-to-date");
     // The restart already happened: a stop now is no restart to wait for,
     // and rho-ui doesn't start the daemon again.
@@ -5539,7 +5500,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.wait_for_daemon("tui-1 attached", |daemon| daemon.attaches(TUI_SESSION) == 1);
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
-    ui.fake().replace_program("3.2.0", 2);
+    ui.fake().replace_program("3.3.0", 2);
     // Its status is asked now and then, on the app's clock.
     advance_until(&mut ui, UPGRADE_STEP, "the restart offer", |ui| {
         let app = ui.app.clone();
@@ -5913,6 +5874,7 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
         clients: 0,
     };
     daemon.speak_older_protocol(cost, &dir.path().join("never"));
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
     // The update replaces it with a daemon of rho-ui's protocol.
     daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
     let machines = Machines {
@@ -5989,19 +5951,6 @@ fn upgrade_waits(ui: &mut Harness, version: &str) {
             )
         })
     });
-}
-
-/// Waits for the file at `path` to be there, as a fake program makes it.
-fn wait_for_file(ui: &mut Harness, path: &Path, what: &str) {
-    ui.poll(
-        WAIT,
-        what,
-        |ui| {
-            ui.frame();
-            path.exists()
-        },
-        Harness::labels_seen,
-    );
 }
 
 /// What the footer's Updates entry says, if it shows.
