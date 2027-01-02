@@ -22,7 +22,7 @@ use rho_protocol::{
     FsMakeFolderParams, FsMakeFolderResponse, FsRead, FsReadContent, FsReadParams,
     FsRemoveEmptyFolderParams, FsRemoveEmptyFolderResponse, FsResolved, FsService, FsSubfolder,
     FsWrite, FsWriteOver, FsWriteParams, GitHead, HostInfo, HostInfoParams, HostPath, HostService,
-    HostStreamWriter, LoginStream, RpcError,
+    HostStreamWriter, LoginStream, ReleaseChannel, RpcError, UpdateMethod,
 };
 
 use super::{
@@ -170,6 +170,10 @@ pub(super) struct FakeHost {
     pub(super) check: Option<super::FakeCheck>,
     /// How many times clients asked.
     pub(super) checks: usize,
+    /// How its rho was installed, once it knows of Stable and the beta.
+    pub(super) releases: Option<UpdateMethod>,
+    /// The releases updates switched it to.
+    pub(super) switches: Vec<ReleaseChannel>,
     /// Its terminals.
     pub(super) shells: super::shell::FakeShells,
     /// The environment a login shell there starts with
@@ -191,6 +195,8 @@ impl FakeHost {
             update: super::FakeUpdate::default(),
             updates: 0,
             check: None,
+            releases: None,
+            switches: Vec::new(),
             checks: 0,
             shells: super::shell::FakeShells::default(),
             login_environment: ClientEnvironment::default(),
@@ -529,9 +535,9 @@ impl HostService for Fake {
     async fn update_check(
         &self,
         _: Caller,
-        _: rho_protocol::DaemonUpdateCheckParams,
+        params: rho_protocol::DaemonUpdateCheckParams,
     ) -> Result<rho_protocol::DaemonUpdateCheck, RpcError> {
-        self.check_update()
+        self.check_update(&params)
     }
 
     async fn runtime_sign_in_status(

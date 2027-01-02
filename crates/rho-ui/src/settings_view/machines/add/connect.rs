@@ -179,7 +179,7 @@ async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<Daem
             Action::Install => rho.install().await,
             Action::Restart => rho.restart_daemon().await,
             Action::Update => rho
-                .update(futures::channel::mpsc::unbounded().0)
+                .update(None, futures::channel::mpsc::unbounded().0)
                 .await
                 .map(|_| ()),
             _ => Ok(()),

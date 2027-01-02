@@ -211,3 +211,5 @@
 /rho-ui/guide/panel-controls.html
 /rho-ui/guide/panel-sharing
 /rho-ui/guide/panel-sharing.html
+/rho-ui/guide/releases
+/rho-ui/guide/releases.html

@@ -486,6 +486,7 @@ mod search;
 mod secrets;
 mod service;
 mod usage;
+pub use rho_protocol::UpdateMethod;
 pub use service::StreamPart;
 mod sessions;
 mod shared;
@@ -4922,9 +4923,9 @@ enum Greeting {
 /// speaks only [`PROTOCOL_VERSION`], so this writes the refusal itself.
 /// Counts it in `service`'s refusals.
 ///
-/// A person's frontend declaring `answer`, refused as older than the
-/// daemon, keeps a connection that serves updating it
-/// ([`update::serve_refused`]), as rho 3.11 keeps one.
+/// A person's frontend declaring `answer`, refused by an older daemon,
+/// keeps a connection that serves updating it ([`update::serve_refused`]),
+/// as rho 3.11 keeps one, and by a newer one that knows releases.
 async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, service: &Fake) {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut lines = BufReader::new(reader).lines();
@@ -4940,11 +4941,19 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
         .and_then(Value::as_array)
         .is_some_and(|capabilities| capabilities.contains(&Value::from("answer")));
     let frontend = params.and_then(|params| params.get("role")) == Some(&Value::from("frontend"));
-    let serves = mismatch.fix == VersionFix::RestartDaemon && frontend && answers;
-    let checks = service.lock().host.check.is_some();
+    let (checks, releases) = {
+        let state = service.lock();
+        (state.host.check.is_some(), state.host.releases.is_some())
+    };
+    let older = mismatch.fix == VersionFix::RestartDaemon;
+    let serves = (older || releases) && frontend && answers;
     let refusal = VersionRefusal::new(
         mismatch,
-        serves.then(|| RefusedConnection::new(true, false).with_update_check(checks)),
+        serves.then(|| {
+            RefusedConnection::new(true, false)
+                .with_update_check(checks)
+                .with_release_channels(releases)
+        }),
     );
     let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);

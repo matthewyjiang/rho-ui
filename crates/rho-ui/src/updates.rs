@@ -11,6 +11,9 @@
 //! waits for what the restart would cut short ([`Hold`]).
 
 mod dialog;
+mod row;
+mod run;
+mod switch;
 mod update_rho;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +30,7 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{server::wire::Check, OfferState};
-use web_time::Instant;
+use rho_ui_core::{server::wire::Check, OfferState, ReleaseChannel};
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
@@ -38,7 +40,10 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::{open, open_on, when_tasks_end};
+pub(crate) use dialog::{open, open_on, open_switch};
+pub(crate) use row::{Item, OlderFix, Row, RowState};
+use run::{Run, Stage};
+pub(crate) use switch::{followed, label, SwitchState};
 use update_rho::Remedy;
 pub(crate) use update_rho::{control_name, AppUpdates, UpdateRho};
 
@@ -89,94 +94,6 @@ pub(crate) enum Hold {
 type Holds = Box<dyn Fn(&mut App) -> Option<Hold>>;
 /// Says it of the desktop app, for a view to ask as it draws.
 type Work = Box<dyn Fn(&App) -> Option<Hold>>;
-
-/// What a row is about.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Item {
-    /// rho-ui itself.
-    App,
-    /// The Rho on a machine.
-    Rho(MachineId),
-}
-
-/// One row of the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Row {
-    pub(crate) item: Item,
-    /// The version it runs, as far as known.
-    pub(crate) from: Option<SharedString>,
-    /// The version an update brings, as far as known.
-    pub(crate) to: Option<SharedString>,
-    pub(crate) state: RowState,
-}
-
-/// How a row's update is doing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RowState {
-    /// An update is out, which the next run installs unless left out.
-    Available,
-    /// A newer Rho is out, which `command` installs in a terminal.
-    InTerminal { command: SharedString },
-    /// Installing.
-    Installing,
-    /// Installed, and its daemon, or `rho-ui serve`, restarting into it.
-    Restarting,
-    /// rho-ui: installed, waiting to restart into it.
-    Installed,
-    /// Installed, and its daemon, or `rho-ui serve`, restarts into it once
-    /// `tasks` end.
-    Waits { tasks: u64 },
-    /// Updated in the last run.
-    Done,
-    /// The update failed; why, in the script's or rho's words.
-    Failed {
-        why: SharedString,
-        /// The shell command that puts the version before back, if it isn't.
-        command: Option<SharedString>,
-    },
-    /// Its daemon, or `rho-ui serve`, didn't come back from a restart; why.
-    NotBack { why: SharedString },
-    /// Rho: its daemon is older than rho-ui, so it doesn't connect, until
-    /// `fix`.
-    Older { fix: OlderFix },
-    /// Rho: its daemon is newer than rho-ui, so it doesn't connect.
-    Newer,
-    /// Rho: connected, but older than this rho-ui needs ([`Fit::Older`]),
-    /// with no update known to be out. `installed` is the Rho a restart
-    /// would run instead, if that is new enough.
-    Behind { installed: Option<SharedString> },
-    /// Rho: connected, but the check for a newer one failed.
-    CheckFailed,
-    /// Rho: the machine can't be reached.
-    Unreachable,
-}
-
-/// What makes a daemon older than rho-ui connect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OlderFix {
-    /// Rho's update, which is out.
-    Update,
-    /// A restart, which runs the newer Rho installed there.
-    Restart,
-    /// An update rho-ui can't run, as none is known to be out.
-    ByHand,
-}
-
-impl RowState {
-    /// Whether the user has to act: an update failed, or Rho there doesn't
-    /// connect after it.
-    pub(crate) fn needs_you(&self) -> bool {
-        matches!(
-            self,
-            Self::Failed { .. } | Self::NotBack { .. } | Self::Older { .. } | Self::Newer
-        )
-    }
-
-    /// Whether work on it is under way.
-    pub(crate) fn busy(&self) -> bool {
-        matches!(self, Self::Installing | Self::Restarting)
-    }
-}
 
 /// What the footer's one entry says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,57 +322,6 @@ impl Together {
     }
 }
 
-/// Where a run is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    /// Installing, or held by a row of it that needs the user, until that
-    /// row is fixed.
-    Running,
-    /// Every install ended: rho-ui restarts into its own at this instant.
-    Countdown(Instant),
-    /// Every install ended, and the countdown waits for this to end.
-    Held(Hold),
-    /// The user said Not now to the countdown: rho-ui restarts when asked.
-    PutOff,
-    /// A run without rho-ui ended; the footer says so until this instant.
-    Done(Instant),
-}
-
-/// What a run updates: rho-ui if `app`, and the Rho on each machine of
-/// `rho`, from the version it ran to the one it updates to.
-#[derive(Debug)]
-struct Run {
-    app: bool,
-    rho: BTreeMap<MachineId, (Option<SharedString>, Option<SharedString>)>,
-    stage: Stage,
-}
-
-impl Run {
-    fn new() -> Self {
-        Self {
-            app: false,
-            rho: BTreeMap::new(),
-            stage: Stage::Running,
-        }
-    }
-
-    fn includes(&self, item: &Item) -> bool {
-        match item {
-            Item::App => self.app,
-            Item::Rho(machine) => self.rho.contains_key(machine),
-        }
-    }
-
-    /// Whether more may join it: not once rho-ui's restart was put off,
-    /// or a run without rho-ui ended.
-    fn open(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::Running | Stage::Countdown(_) | Stage::Held(_)
-        )
-    }
-}
-
 /// Why the server of this page isn't back from its restart, on the machine
 /// `label`. One started by hand has a new key, so this page's address is
 /// no good there.
@@ -542,13 +408,10 @@ impl Updates {
         let mut rows: Vec<Row> = self.app_row(cx).into_iter().collect();
         // rho-ui installed its update in this run, so its restart connects
         // to a Rho updated with it.
-        let app_installed = self.run.as_ref().is_some_and(|run| run.app)
-            && self
-                .app_update
-                .read(cx)
-                .offer()
-                .is_some_and(|offer| offer.state == OfferState::Installed);
-        let running = self.run.as_ref().map(|run| run.stage) == Some(Stage::Running);
+        let app = self.app_update.read(cx).offer();
+        let app_installed =
+            self.ran(&Item::App) && app.is_some_and(|offer| offer.state == OfferState::Installed);
+        let installing = self.run.as_ref().is_some_and(Run::installing);
         for machine in machines.iter() {
             let id = &machine.id;
             let ran = self.run.as_ref().and_then(|run| run.rho.get(id));
@@ -561,21 +424,24 @@ impl Updates {
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
             let state = match (offer, status) {
-                (Some(Offer::Changing(Change::Update)), _) => RowState::Installing,
+                (Some(Offer::Changing(Change::Update { .. })), _) => RowState::Installing,
                 (
                     Some(Offer::Failed {
-                        change: Change::Update,
+                        change: Change::Update { .. },
                         why,
                     }),
                     _,
                 ) => RowState::Failed { why, command: None },
                 (_, Some(MachineStatus::NotBack(why))) => RowState::NotBack { why: why.clone() },
+                // Updated or switched back with rho-ui, whose own restart
+                // connects them.
+                (_, Some(MachineStatus::NewerDaemon | MachineStatus::OlderDaemon { .. }))
+                    if app_installed && ran.is_some() =>
+                {
+                    RowState::Done
+                }
                 (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) => {
                     self.older(id, cx)
-                }
-                // Updated with rho-ui, whose own restart connects them.
-                (_, Some(MachineStatus::NewerDaemon)) if app_installed && ran.is_some() => {
-                    RowState::Done
                 }
                 (_, Some(MachineStatus::NewerDaemon)) => RowState::Newer,
                 (
@@ -602,7 +468,7 @@ impl Updates {
                     to = Some(latest);
                     RowState::InTerminal { command }
                 }
-                (_, Some(MachineStatus::Connecting)) if running && ran.is_some() => {
+                (_, Some(MachineStatus::Connecting)) if installing && ran.is_some() => {
                     RowState::Restarting
                 }
                 (
@@ -728,7 +594,8 @@ impl Updates {
                 }
                 | RowState::Behind { installed: None }
                 | RowState::CheckFailed
-                | RowState::Unreachable,
+                | RowState::Unreachable
+                | RowState::Switch(_),
             )
             | None => {
                 let installs = self.installs.read(cx);
@@ -771,7 +638,7 @@ impl Updates {
         };
         Some(Row {
             item: Item::App,
-            from: Some(env!("CARGO_PKG_VERSION").into()),
+            from: Some(update.before().to_owned().into()),
             to: Some(offer.latest.clone().into()),
             state,
         })
@@ -1058,7 +925,7 @@ impl Updates {
             .collect();
         self.run = Some(Run::new());
         for row in chosen {
-            self.start(row, cx);
+            self.start(row, None, cx);
         }
     }
 
@@ -1070,13 +937,14 @@ impl Updates {
             if !self.run.as_ref().is_some_and(Run::open) {
                 self.run = Some(Run::new());
             }
-            self.start(row, cx);
+            self.start(row, None, cx);
         }
     }
 
     /// Installs `row`'s update in the run, which runs again: a countdown
-    /// stops until this install ends too.
-    fn start(&mut self, row: Row, cx: &mut Context<'_, Self>) {
+    /// stops until this install ends too. A Rho goes to the releases of
+    /// `switch`, if any.
+    fn start(&mut self, row: Row, switch: Option<ReleaseChannel>, cx: &mut Context<'_, Self>) {
         let run = self.run.get_or_insert_with(Run::new);
         run.stage = Stage::Running;
         self.timer = Task::ready(());
@@ -1087,8 +955,10 @@ impl Updates {
             }
             Item::Rho(machine) => {
                 run.rho.insert(machine.clone(), (row.from, row.to));
-                self.installs
-                    .update(cx, |installs, cx| installs.update(machine, cx));
+                self.installs.update(cx, |installs, cx| match switch {
+                    Some(to) => installs.switch(machine, to, cx),
+                    None => installs.update(machine, cx),
+                });
             }
         }
         cx.notify();
@@ -1140,7 +1010,7 @@ impl Updates {
             .is_some_and(|row| matches!(row.state, RowState::Available | RowState::Failed { .. }));
         // Its install failed, or the ask for it got lost. Another page may
         // install it then, and says when to restart.
-        if in_page && fell_through && run.app && matches!(run.stage, Stage::Running) {
+        if in_page && fell_through && run.app && run.working() {
             run.app = false;
             if run.rho.is_empty() {
                 run.stage = Stage::PutOff;
@@ -1157,11 +1027,11 @@ impl Updates {
                 return;
             }
             Stage::Countdown(_) | Stage::Held(_) if held => {
-                run.stage = Stage::Running;
+                run.stage = Stage::NeedsYou;
                 self.timer = Task::ready(());
                 return;
             }
-            Stage::Running => {}
+            Stage::Running | Stage::NeedsYou => {}
             Stage::Countdown(_) | Stage::Held(_) | Stage::PutOff | Stage::Done(_) => return,
         }
         let installs = self.installs.read(cx);
@@ -1170,7 +1040,13 @@ impl Updates {
             Item::App => row.state == RowState::Installing,
             Item::Rho(machine) => installs.is_changing(machine),
         };
-        if held || (run.app && !installed) || ran.iter().any(installing) {
+        let working = ran.iter().any(installing);
+        run.stage = if held && !working {
+            Stage::NeedsYou
+        } else {
+            Stage::Running
+        };
+        if held || working || (run.app && !installed) {
             return;
         }
         if run.app {
@@ -1200,7 +1076,7 @@ impl Updates {
             return false;
         };
         let next = match (run.stage, hold) {
-            (Stage::PutOff | Stage::Done(_), _) => return false,
+            (Stage::NeedsYou | Stage::PutOff | Stage::Done(_), _) => return false,
             (Stage::Running | Stage::Countdown(_) | Stage::Held(_), Some(hold)) => {
                 Stage::Held(hold)
             }

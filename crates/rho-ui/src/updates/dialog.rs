@@ -3,6 +3,10 @@
 //! description under it and its buttons follow the [`Phase`] the updates
 //! are in. Closing it leaves the updates going: the footer keeps track.
 
+mod line;
+mod switch_question;
+pub(crate) use switch_question::open_switch;
+
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
@@ -10,26 +14,27 @@ use gpui_kit::component::{
     dialog::{DialogDescription, DialogEntrance, DialogFooter, DialogTitle},
     h_flex,
     scroll::ScrollableElement as _,
-    spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     assets::IconName as Lucide, div, prelude::FluentBuilder as _, AnyElement, App, AppContext as _,
-    ClickEvent, ClipboardItem, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window,
+    ClickEvent, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
+    Window,
 };
 
-use rho_ui_core::RESTART_DEADLINE;
+use rho_ui_core::{ReleaseChannel, RESTART_DEADLINE};
 
+use self::line::{Line, Said};
 use super::{
-    AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, UpdateRho, Updates,
+    switch::Switch, AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together,
+    UpdateRho, Updates,
 };
 use crate::{
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},
-    words::counted,
+    words::{counted, when_tasks_end},
 };
 
 /// What a row says of a connected Rho older than this rho-ui needs.
@@ -51,7 +56,7 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    show(updates.clone(), machines.clone(), None, window, cx);
+    show(updates.clone(), machines.clone(), None, None, window, cx);
 }
 
 /// Opens the dialog on `machine`, for a message that asks to update Rho
@@ -61,34 +66,38 @@ pub(crate) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
     let machines = updates.read(cx).machines.clone();
     let asked = Item::Rho(machine.clone());
     updates.update(cx, |updates, cx| updates.include(&asked, cx));
-    show(updates, machines, Some(asked), window, cx);
+    show(updates, machines, Some(asked), None, window, cx);
 }
 
 fn show(
     updates: Entity<Updates>,
     machines: Entity<Machines>,
     asked: Option<Item>,
+    switch: Option<ReleaseChannel>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let installs = updates.read(cx).installs.clone();
-    let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, cx));
+    let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, switch, cx));
+    let width = switch.map_or(WIDTH_REMS, |_| switch_question::WIDTH_REMS);
     installs.update(cx, Installs::check_bridges);
     crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)
-            .w(window.rem_size() * WIDTH_REMS)
+            .w(window.rem_size() * width)
             .child(view)
     });
 }
 
 /// The dialog's content.
-struct UpdatesDialog {
+pub(super) struct UpdatesDialog {
     updates: Entity<Updates>,
     machines: Entity<Machines>,
     /// The row a message asked for ([`open_on`]), which comes first.
     asked: Option<Item>,
+    /// The switch of releases it asks about, until that runs.
+    pub(super) switch: Option<Switch>,
     _subscription: Subscription,
 }
 
@@ -97,10 +106,12 @@ impl UpdatesDialog {
         updates: Entity<Updates>,
         machines: Entity<Machines>,
         asked: Option<Item>,
+        switch: Option<ReleaseChannel>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
+            switch: switch.map(|to| Switch::new(to, &updates, cx)),
             updates,
             machines,
             asked,
@@ -117,15 +128,59 @@ fn key(item: &Item) -> String {
     }
 }
 
-/// When what waits for `n` tasks restarts: "when 1 task ends" or
-/// "when {n} tasks end".
-pub(crate) fn when_tasks_end(n: u64) -> String {
-    let end = if n == 1 { "ends" } else { "end" };
-    format!("when {} {end}", counted(n, "task"))
+/// What the dialog draws, of the updates or of a switch of releases.
+struct Content {
+    words: Words,
+    /// Each list in its own box, under its header if it has one.
+    lists: Vec<(Option<AnyElement>, Vec<Line>)>,
+    footer: AnyElement,
 }
 
 impl Render for UpdatesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let content = match &self.switch {
+            Some(switch) => self.switch_content(switch, cx),
+            None => self.updates_content(cx),
+        };
+        let (theme, updates) = (cx.theme(), self.updates.read(cx));
+        let lists: Vec<_> = (content.lists.into_iter())
+            .map(|(header, lines)| {
+                let after = usize::from(header.is_some());
+                let lines = lines.into_iter().enumerate();
+                v_flex()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(header)
+                    .children(lines.map(|(at, line)| line.render(at + after, updates, cx)))
+            })
+            .collect();
+        v_flex()
+            .id("updates-dialog")
+            .test_support()
+            .gap_3()
+            // The window without the dialog's padding and the room around it:
+            // past that the lists shrink, never what is above or below them.
+            .max_h(window.viewport_size().height - window.rem_size() * 4.)
+            .child(DialogTitle::new().child(content.words.title))
+            .children((content.words.description).map(|text| DialogDescription::new().child(text)))
+            .when(!lists.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_3()
+                        .max_h(window.viewport_size().height * LISTS_SHARE)
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .children(lists),
+                )
+            })
+            .child(content.footer)
+    }
+}
+
+impl UpdatesDialog {
+    /// The updates: what is out to install, then how that is going.
+    fn updates_content(&self, cx: &Context<'_, Self>) -> Content {
         let updates = self.updates.read(cx);
         let mut rows = updates.rows(cx);
         if let Some(asked) = &self.asked {
@@ -135,28 +190,8 @@ impl Render for UpdatesDialog {
         let chosen = updates.chosen(&rows);
         let together = updates.together(&rows, cx);
         let grouped = together.as_ref().filter(|together| together.grouped());
-        let Words { title, description } = self.words(phase, &rows, cx);
-        let theme = cx.theme();
-        // rho-ui and each Rho below what it needs, as one set, then the rest.
-        let (group, rest): (Vec<&Row>, Vec<&Row>) = match grouped {
-            Some(together) => rows
-                .iter()
-                .partition(|row| row.item == Item::App || together.includes(&row.item)),
-            None => (Vec::new(), rows.iter().collect()),
-        };
-        let list = |rows: &[&Row], header: Option<AnyElement>| {
-            let after = usize::from(header.is_some());
-            (!rows.is_empty()).then(|| {
-                v_flex()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .children(header)
-                    .children(rows.iter().enumerate().map(|(at, row)| {
-                        self.render_row(row, at + after, phase, chosen, together.as_ref(), cx)
-                    }))
-            })
-        };
+        let words = self.words(phase, &rows, cx);
+        let footer = self.render_footer(phase, &rows, chosen);
         let header = grouped.map(|together| {
             h_flex()
                 .id("updates-together")
@@ -165,7 +200,7 @@ impl Render for UpdatesDialog {
                 .pt_2()
                 .gap(design::space::PART)
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.theme().muted_foreground)
                 .child(Icon::new(Lucide::Link).xsmall().flex_shrink_0())
                 .child(format!(
                     "Update together: Rho UI {} needs Rho {}",
@@ -173,32 +208,71 @@ impl Render for UpdatesDialog {
                 ))
                 .into_any_element()
         });
+        // rho-ui and each Rho below what it needs, as one set, then the rest.
+        let (group, rest): (Vec<Row>, Vec<Row>) = match grouped {
+            Some(together) => rows
+                .into_iter()
+                .partition(|row| row.item == Item::App || together.includes(&row.item)),
+            None => (Vec::new(), rows),
+        };
         let asked_in_rest = rest
             .iter()
             .any(|row| Some(&row.item) == self.asked.as_ref());
-        let mut lists = [list(&group, header), list(&rest, None)];
+        let checkbox = |item: &Item| self.checkbox(item, cx).checked(!updates.left_out(item));
+        let line = |row: Row| {
+            let left_out = updates.left_out(&row.item);
+            let checkable = row.state == RowState::Available;
+            Line {
+                checkbox: (phase == Phase::Choosing)
+                    .then(|| checkbox_room(checkable.then(|| checkbox(&row.item)))),
+                left_out,
+                icon: Some(match &row.item {
+                    Item::App => Lucide::AppWindow,
+                    Item::Rho(machine) => self.machines.read(cx).icon(machine).lucide(),
+                }),
+                why: None,
+                said: self.said(&row, phase, chosen, cx),
+                button: None,
+                needs: self.render_needs(&row, phase, together.as_ref(), cx),
+                row,
+            }
+        };
+        let mut lists = vec![
+            (header, group.into_iter().map(line).collect::<Vec<_>>()),
+            (None, rest.into_iter().map(line).collect()),
+        ];
+        lists.retain(|(_, lines)| !lines.is_empty());
         if asked_in_rest {
             lists.reverse();
         }
-        let lists: Vec<_> = lists.into_iter().flatten().collect();
-        let footer = self.render_footer(phase, &rows, chosen);
-        v_flex()
-            .id("updates-dialog")
-            .test_support()
-            .gap_3()
-            .child(DialogTitle::new().child(title))
-            .children(description.map(|text| DialogDescription::new().child(text)))
-            .when(!lists.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_3()
-                        .max_h(window.viewport_size().height * LISTS_SHARE)
-                        .overflow_y_scrollbar()
-                        .children(lists),
-                )
-            })
-            .child(footer)
+        Content {
+            words,
+            lists,
+            footer: footer.into_any_element(),
+        }
     }
+
+    /// The checkbox that leaves `item` out, or puts it back.
+    fn checkbox(&self, item: &Item, cx: &Context<'_, Self>) -> Checkbox {
+        let name = self.updates.read(cx).name(item, cx);
+        let id = SharedString::from(format!("update-check-{}", key(item)));
+        let item = item.clone();
+        Checkbox::new(id)
+            .accessibility_label(name)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let Some(switch) = &mut this.switch else {
+                    this.updates
+                        .update(cx, |updates, cx| updates.toggle(&item, cx));
+                    return;
+                };
+                switch.toggle(&item);
+                cx.notify();
+            }))
+    }
+}
+
+fn checkbox_room(checkbox: Option<Checkbox>) -> gpui_kit::Div {
+    div().w_4().children(checkbox)
 }
 
 /// The dialog's title and optional description under it.
@@ -264,112 +338,7 @@ impl UpdatesDialog {
     }
 }
 
-/// A row's state at its right: an icon and a word or two, in a color.
-struct Said {
-    icon: Option<Lucide>,
-    spinning: bool,
-    text: SharedString,
-    color: Hsla,
-}
-
 impl UpdatesDialog {
-    /// One row: its checkbox while choosing, its icon, its name over its
-    /// versions, its state at the right, and under it, what it needs. The
-    /// rows after the first, `at` 0, have a line above them.
-    fn render_row(
-        &self,
-        row: &Row,
-        at: usize,
-        phase: Phase,
-        chosen: Chosen,
-        together: Option<&Together>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let updates = self.updates.read(cx);
-        let machines = self.machines.read(cx);
-        let theme = cx.theme();
-        let id = key(&row.item);
-        let left_out = updates.left_out(&row.item);
-        let checkbox = (phase == Phase::Choosing).then(|| {
-            let checkable = row.state == RowState::Available;
-            let item = row.item.clone();
-            let updates = self.updates.clone();
-            div().w_4().children(checkable.then(|| {
-                Checkbox::new(SharedString::from(format!("update-check-{id}")))
-                    .checked(!left_out)
-                    .accessibility_label(updates.read(cx).name(&item, cx))
-                    .on_click(move |_, _, cx| {
-                        updates.update(cx, |updates, cx| updates.toggle(&item, cx));
-                    })
-            }))
-        });
-        let icon = match &row.item {
-            Item::App => Lucide::AppWindow,
-            Item::Rho(machine) => machines.icon(machine).lucide(),
-        };
-        let name = h_flex()
-            .gap(design::space::PART)
-            .text_sm()
-            .child(updates.name(&row.item, cx))
-            .when(row.item == Item::App, |name| {
-                name.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("this app"),
-                )
-            });
-        let versions = h_flex()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .children(row.from.clone())
-            .when_some(row.to.clone(), |line, to| {
-                line.child("→")
-                    .child(div().text_color(theme.foreground).child(to))
-            });
-        let said = self.said(row, phase, chosen, cx);
-        let state = h_flex()
-            .id(SharedString::from(format!("update-state-{id}")))
-            .test_support()
-            .aria_label(said.text.clone())
-            .gap_1()
-            .flex_shrink_0()
-            .text_xs()
-            .text_color(said.color)
-            .children(said.icon.map(|icon| {
-                if said.spinning {
-                    Spinner::new().icon(icon).xsmall().into_any_element()
-                } else {
-                    Icon::new(icon).xsmall().into_any_element()
-                }
-            }))
-            .child(said.text);
-        v_flex()
-            .id(SharedString::from(format!("update-row-{id}")))
-            .test_support()
-            .px_3()
-            .py_2p5()
-            .gap_2()
-            .when(at > 0, |row| row.border_t_1().border_color(theme.border))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .when(left_out, |line| line.opacity(0.6))
-                    .children(checkbox)
-                    .child(
-                        Icon::new(icon)
-                            .small()
-                            .flex_shrink_0()
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(v_flex().flex_1().min_w_0().child(name).child(versions))
-                    .child(state),
-            )
-            .children(self.render_needs(row, phase, together, cx))
-            .into_any_element()
-    }
-
     /// Whether `item` is a connected Rho older than this rho-ui needs.
     fn is_behind(&self, item: &Item, cx: &App) -> bool {
         let Item::Rho(machine) = item else {
@@ -455,6 +424,7 @@ impl UpdatesDialog {
             RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than Rho UI", warn),
             RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than Rho UI", warn),
             RowState::CheckFailed => said(None, "Couldn't check", muted),
+            RowState::Switch(state) => switch_question::said(state, muted),
             RowState::Unreachable => {
                 let Item::Rho(machine) = &row.item else {
                     return said(None, "", muted);

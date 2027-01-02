@@ -14,9 +14,10 @@
 
 use base64::Engine as _;
 use rho_protocol::{
-    Caller, DaemonUpdateCheck, DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResult,
-    DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse, HostStreamEnd, HostStreamId,
-    HostStreamReadResponse, RpcError, UpdateMethod, UpdateOutcome, UpdateRestarting,
+    Caller, DaemonUpdateCheck, DaemonUpdateCheckParams, DaemonUpdateParams, DaemonUpdateResponse,
+    DaemonUpdateResult, DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse,
+    HostStreamEnd, HostStreamId, HostStreamReadResponse, ReleaseChannel, RpcError, UpdateMethod,
+    UpdateOutcome, UpdateRestarting,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, Lines};
@@ -122,6 +123,19 @@ impl FakeDaemon {
         self.service.lock().host.check = Some(check);
     }
 
+    /// Has the daemon know of Stable and the beta, as from rho 3.46, its rho
+    /// installed by `method`: only the install script has the beta. A
+    /// daemon of a newer protocol ([`Self::speak_newer_protocol`]) then
+    /// serves its update to this older client too, as from rho 4.0.
+    pub fn know_releases(&self, method: UpdateMethod) {
+        self.service.lock().host.releases = Some(method);
+    }
+
+    /// The releases each update that switched them asked for.
+    pub fn switches(&self) -> Vec<ReleaseChannel> {
+        self.service.lock().host.switches.clone()
+    }
+
     /// How many times clients asked whether a newer rho is out.
     pub fn update_checks(&self) -> usize {
         self.service.lock().host.checks
@@ -141,9 +155,13 @@ impl FakeDaemon {
 impl Fake {
     /// Whether a newer rho is out than the one the daemon runs, as the
     /// test's [`FakeCheck`] says.
-    pub(super) fn check_update(&self) -> Result<DaemonUpdateCheck, RpcError> {
+    pub(super) fn check_update(
+        &self,
+        params: &DaemonUpdateCheckParams,
+    ) -> Result<DaemonUpdateCheck, RpcError> {
         let mut state = self.lock();
         state.host.checks += 1;
+        let method = state.host.releases;
         let current = state.version.clone();
         let latest = match state.host.check.clone() {
             Some(FakeCheck::UpToDate) => current.clone(),
@@ -156,10 +174,16 @@ impl Fake {
                 ))
             }
         };
-        Ok(if latest == current {
-            DaemonUpdateCheck::up_to_date(current, latest, UpdateMethod::Script, false)
+        let by = method.unwrap_or(UpdateMethod::Script);
+        let check = if latest == current {
+            DaemonUpdateCheck::up_to_date(current, latest, by, false)
         } else {
-            DaemonUpdateCheck::available(current, latest, UpdateMethod::Script, "rho update", false)
+            DaemonUpdateCheck::available(current, latest, by, "rho update", false)
+        };
+        Ok(match (method, params.channel) {
+            (None, _) => check,
+            (Some(UpdateMethod::Script), Some(channel)) => check.with_channel(channel),
+            (Some(_), _) => check.with_channel(ReleaseChannel::Stable),
         })
     }
 
@@ -168,11 +192,12 @@ impl Fake {
     pub(super) fn start_update(
         &self,
         caller: &Caller,
-        _: &DaemonUpdateParams,
+        params: &DaemonUpdateParams,
     ) -> Result<DaemonUpdateResponse, RpcError> {
         let (output, wait, from) = {
             let mut state = self.lock();
             state.host.updates += 1;
+            state.host.switches.extend(params.channel);
             let wait = state.answer_holds.of(Answers::Updates).arrive();
             (state.host.update.output(), wait, state.version.clone())
         };
@@ -251,6 +276,8 @@ where
                 let from = {
                     let mut state = service.lock();
                     state.host.updates += 1;
+                    let params: DaemonUpdateParams = asked(&request);
+                    state.host.switches.extend(params.channel);
                     state.version.clone()
                 };
                 Ok(result(DaemonUpdateResponse::new(
@@ -273,7 +300,7 @@ where
                 )))
             }
             "rho/host/stream/close" => Ok(result(HostStreamCloseResponse::default())),
-            "rho/daemon/update/check" => service.check_update().map(result),
+            "rho/daemon/update/check" => service.check_update(&asked(&request)).map(result),
             "rho/daemon/update/result" => service.update_over().map(|(outcome, installed)| {
                 moves = installed.map(|(to, waits)| {
                     let wait = (waits > 0)
@@ -305,6 +332,7 @@ where
             let mut state = service.lock();
             state.version = to;
             state.older = None;
+            state.newer = false;
             break;
         }
     }
@@ -313,6 +341,12 @@ where
 
 fn lines(said: &[&str]) -> Vec<String> {
     said.iter().map(|line| (*line).to_owned()).collect()
+}
+
+/// What `request` asks.
+fn asked<T: serde::de::DeserializeOwned + Default>(request: &Value) -> T {
+    let params = request.get("params").cloned();
+    params.map_or_default(|params| serde_json::from_value(params).expect("params this crate sends"))
 }
 
 fn result(answer: impl serde::Serialize) -> Value {

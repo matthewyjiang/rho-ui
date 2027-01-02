@@ -6,17 +6,24 @@
 
 mod server;
 
+use futures::future::LocalBoxFuture;
+#[cfg(not(target_family = "wasm"))]
+use futures::FutureExt as _;
 use gpui_kit::Context;
 #[cfg(test)]
 use gpui_kit::SharedString;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
 #[cfg(not(target_family = "wasm"))]
+use rho_ui_core::release::{self, Installation, Replaced};
 use rho_ui_core::{
-    release::{self, Installation, Replaced},
-    OfferState,
+    server::wire::Check, AppOffer, DaemonError, NewerRelease, OfferState, ReleaseChannel,
+    ServerTarget,
 };
-use rho_ui_core::{server::wire::Check, AppOffer, ServerTarget};
+
+use crate::settings;
+#[cfg(not(target_family = "wasm"))]
+use crate::updates;
 
 pub(crate) use self::server::{Loses, Restart, Server};
 
@@ -43,9 +50,18 @@ pub(crate) fn installation() -> Option<Installation> {
     installation
 }
 
+/// Looks up the release a switch of rho-ui would install.
+type LookUp = LocalBoxFuture<'static, Result<Option<NewerRelease>, DaemonError>>;
+
 /// rho-ui's own updates.
 pub(crate) struct AppUpdate {
     offer: Option<AppOffer>,
+    /// The releases that installing this version switches rho-ui to, which
+    /// is saved once it is installed.
+    switching: Option<(String, ReleaseChannel)>,
+    /// The version on disk before the offer's, if an install put it there
+    /// since this rho-ui started.
+    before: Option<String>,
     source: Source,
 }
 
@@ -79,6 +95,8 @@ impl AppUpdate {
     pub(crate) fn new(server: Option<ServerTarget>, cx: &mut Context<'_, Self>) -> Self {
         Self {
             offer: None,
+            switching: None,
+            before: None,
             source: match server {
                 Some(server) => Source::Server(Server::follow(server, cx)),
                 #[cfg(not(target_family = "wasm"))]
@@ -124,23 +142,98 @@ impl AppUpdate {
     fn start_checks(cx: &mut Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let timers = cx.background_executor().clone();
+            let app = cx.clone();
             release::watch(
                 env!("CARGO_PKG_VERSION"),
+                || app.update(|cx| updates::followed(cx)),
                 |wait| timers.timer(wait),
-                |found| {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Source::Here(updater) = &mut this.source {
-                            updater.check = found.as_ref().map_or(Check::Failed, |_| Check::Done);
-                        }
-                        if let Ok(newer) = found {
-                            AppOffer::check_found(&mut this.offer, newer);
-                        }
-                        cx.notify();
-                    });
+                |channel, found| {
+                    let _ = this.update(cx, |this, cx| this.checked(channel, found, cx));
                 },
             )
             .await;
         })
+    }
+
+    /// Offers what a check of the releases of `channel` `found`, unless
+    /// rho-ui went to others meanwhile, or a switch is on offer.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn checked(
+        &mut self,
+        channel: ReleaseChannel,
+        found: Result<Option<NewerRelease>, DaemonError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Source::Here(updater) = &mut self.source {
+            updater.check = found.as_ref().map_or(Check::Failed, |_| Check::Done);
+        }
+        if let Ok(newer) = found {
+            if channel == updates::followed(cx) && self.switching.is_none() {
+                AppOffer::check_found(&mut self.offer, newer);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether rho-ui chooses its releases: not on a page, nor in a build
+    /// that doesn't update itself.
+    pub(crate) fn can_switch(&self) -> bool {
+        match &self.source {
+            #[cfg(not(target_family = "wasm"))]
+            Source::Here(_) => true,
+            Source::Never | Source::Server(_) => false,
+        }
+    }
+
+    /// The version the offer replaces: this rho-ui's, unless an install put
+    /// another on disk.
+    pub(crate) fn before(&self) -> &str {
+        self.before.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))
+    }
+
+    /// The version on disk, which a restart runs.
+    pub(crate) fn installed(&self) -> &str {
+        let offer = self.offer.as_ref();
+        offer
+            .filter(|offer| offer.state == OfferState::Installed)
+            .map_or_else(|| self.before(), |offer| &offer.latest)
+    }
+
+    /// What switching rho-ui to the releases of `to` would install, if
+    /// anything. `None` where it can't switch: a page's server doesn't, nor
+    /// does a build that doesn't update itself.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(unused_variables, reason = "a page never switches rho-ui")
+    )]
+    pub(crate) fn look_up_switch(&self, to: ReleaseChannel) -> Option<LookUp> {
+        match &self.source {
+            #[cfg(not(target_family = "wasm"))]
+            Source::Here(updater) => {
+                let installer = updater.installer.clone();
+                let on_disk = self.installed().to_owned();
+                Some(async move { installer.switch_to(&on_disk, to).await }.boxed_local())
+            }
+            Source::Never | Source::Server(_) => None,
+        }
+    }
+
+    /// Puts `newer` on offer, which installs as a switch to the releases of
+    /// `to`.
+    pub(crate) fn offer_switch(&mut self, newer: NewerRelease, to: ReleaseChannel) {
+        self.before = Some(self.installed().to_owned());
+        self.switching = Some((newer.version.clone(), to));
+        self.offer = None;
+        AppOffer::check_found(&mut self.offer, Some(newer));
+    }
+
+    /// Has rho-ui follow the releases of `to`, which have nothing newer to
+    /// install. What was on offer, unless it is installed, goes.
+    pub(crate) fn follow(&mut self, to: ReleaseChannel, cx: &mut Context<'_, Self>) {
+        self.switching = None;
+        self.offer.take_if(|offer| offer.installable());
+        settings::update(cx, |settings| settings.releases = to);
+        cx.notify();
     }
 
     /// Installs the release on offer over this rho-ui, or the server's; the
@@ -212,6 +305,12 @@ impl AppUpdate {
             needs_rho: needs_rho.map(|needs| semver::Version::parse(needs).expect("a version")),
             state: OfferState::Available,
         });
+        self.pretend_release(release, cx);
+    }
+
+    /// Updates as a release build does, with nothing newer out: for UI tests.
+    #[cfg(test)]
+    pub(crate) fn pretend_release(&mut self, release: FakeRelease, cx: &mut Context<'_, Self>) {
         self.source = Source::Here(Updater {
             installer: Installer::Fake(std::rc::Rc::new(release)),
             check: Check::Done,
@@ -232,6 +331,12 @@ impl Updater {
         self.install = Some(cx.spawn(async move |this, cx| {
             let installed = source.install(&latest).await;
             let _ = this.update(cx, |this, cx| {
+                if installed.is_ok() {
+                    let switched = this.switching.take().filter(|(to, _)| *to == latest);
+                    if let Some((_, releases)) = switched {
+                        settings::update(cx, |settings| settings.releases = releases);
+                    }
+                }
                 if let Some(offer) = &mut this.offer {
                     offer.state = match installed {
                         Ok(()) => OfferState::Installed,
@@ -271,6 +376,28 @@ impl Installer {
         }
     }
 
+    /// What switching from `installed` to the releases of `channel` would
+    /// install, if anything.
+    async fn switch_to(
+        &self,
+        installed: &str,
+        channel: ReleaseChannel,
+    ) -> Result<Option<NewerRelease>, DaemonError> {
+        match self {
+            Self::Release(_) => release::switch_to(installed, channel).await,
+            #[cfg(test)]
+            Self::Fake(release) => {
+                let version = |version: &str| semver::Version::parse(version).expect("a version");
+                let newest = release.switches_to.borrow().clone();
+                newest.map(|newest| {
+                    newest.filter(|newest| {
+                        release::switches(&version(installed), &version(&newest.version), channel)
+                    })
+                })
+            }
+        }
+    }
+
     /// Quits, and starts the program installed with the arguments this one
     /// started with. On Unix it starts in this one's folder and
     /// environment, so relative arguments and `RHO_HOME` mean what they
@@ -301,10 +428,13 @@ impl Installer {
     }
 }
 
+/// What looking a switch up finds.
+#[cfg(test)]
+type Switches = Result<Option<NewerRelease>, DaemonError>;
+
 /// A release for UI tests: each install ends as the test sends, and
 /// restarts are counted instead of done.
 #[cfg(test)]
-#[derive(Default)]
 pub(crate) struct FakeRelease {
     /// How each install ends, in order.
     outcomes: std::cell::RefCell<
@@ -312,6 +442,8 @@ pub(crate) struct FakeRelease {
     >,
     /// How many times rho-ui restarted into it.
     pub(crate) restarts: std::rc::Rc<std::cell::Cell<usize>>,
+    /// The newest of the releases it switches to.
+    pub(crate) switches_to: std::rc::Rc<std::cell::RefCell<Switches>>,
 }
 
 #[cfg(test)]
@@ -323,6 +455,7 @@ impl FakeRelease {
         Self {
             outcomes: std::cell::RefCell::new(Some(outcomes)),
             restarts: std::rc::Rc::default(),
+            switches_to: std::rc::Rc::new(std::cell::RefCell::new(Ok(None))),
         }
     }
 

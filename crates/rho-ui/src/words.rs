@@ -85,6 +85,13 @@ where
     format!("{count} {one}{ending}")
 }
 
+/// When what waits for `n` tasks restarts: "when 1 task ends" or
+/// "when {n} tasks end".
+pub(crate) fn when_tasks_end(n: u64) -> String {
+    let end = if n == 1 { "ends" } else { "end" };
+    format!("when {} {end}", counted(n, "task"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

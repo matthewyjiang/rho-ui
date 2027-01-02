@@ -179,8 +179,8 @@ pub use prompt::{
 };
 pub use queue::{MessageQueue, QueuedMessage};
 pub use rho_install::{
-    check_through_bridge, update_through_bridge, DaemonUpdate, RhoCheck, RhoInstall, Unscripted,
-    Update, UpdateProgress,
+    check_switch_through_bridge, check_through_bridge, update_through_bridge, DaemonUpdate,
+    RhoCheck, RhoInstall, RhoSwitch, Unscripted, Update, UpdateProgress,
 };
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.
@@ -219,6 +219,7 @@ pub use rho_protocol::Place as RowPlace;
 /// Who is behind a session's turn, which [`LastTurn::prompted_by`] holds, as
 /// rho-protocol has it.
 pub use rho_protocol::PromptedBy;
+pub use rho_protocol::ReleaseChannel;
 /// When a session's last turn ended and a person last saw it since, which
 /// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
 /// one rule for Done.

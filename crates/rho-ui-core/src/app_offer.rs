@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::DaemonError;
 
 /// A release newer than the running rho-ui, as a check finds it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NewerRelease {
     /// Its version, such as `0.1.2`.
     pub version: String,

@@ -19,6 +19,7 @@ export const sidebar = [
       ]),
       { label: 'Updating Rho UI', slug: 'guide/update-rho-ui' },
       { label: 'Updating Rho', slug: 'guide/update-rho' },
+      { label: 'Stable and the 4.0 beta', slug: 'guide/releases' },
     ],
   },
   {

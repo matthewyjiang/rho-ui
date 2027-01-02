@@ -1,0 +1,407 @@
+//! Settings → About → Releases and the dialog it opens (`updates/switch.rs`):
+//! rho-ui and each machine's Rho going to the 4.0 beta and back. Each keeps
+//! its own choice, saved only once it switched.
+
+use futures::channel::mpsc::{self, UnboundedSender};
+use rho_ui_core::{
+    fake_daemon::{FakeCheck, FakeUpdate, UpdateMethod},
+    NewerRelease, ReleaseChannel,
+};
+
+use crate::app_update::{AppUpdate, FakeRelease};
+
+use super::*;
+
+const BETA: &str = "4.0.0-beta.1";
+const APP_BETA: &str = "0.99.0-beta.1";
+
+/// A fake daemon that runs Rho `version`, installed by `method`, and finds
+/// `newest` in the releases it is asked for.
+fn daemon(version: &str, method: UpdateMethod, newest: &str) -> FakeDaemon {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.run_version(version);
+    daemon.know_releases(method);
+    daemon.answer_update_checks(FakeCheck::Latest(newest.to_owned()));
+    daemon.answer_updates(FakeUpdate::installs(newest, &[]));
+    daemon
+}
+
+/// The app, updating as a release build does: each of its releases has
+/// `app_to` as the newest, if any, and each install ends as the sender says.
+fn open(
+    name: &'static str,
+    dir: &Path,
+    local: FakeDaemon,
+    machines: &[(&str, &FakeDaemon)],
+    app_to: Option<&str>,
+) -> (Harness, UnboundedSender<Result<(), SharedString>>) {
+    // A Rho that finds nothing newer by itself.
+    let rho = dir.join("rho");
+    let check = r#"{"current":"3.46.0","latest":"3.46.0","update_available":false,"method":"script","command":null,"needs_terminal":false}"#;
+    write_program(
+        &rho,
+        &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo rho 3.46.0 || echo '{check}'\n"),
+    );
+    let mut settings = Settings::default();
+    settings.machines = machines
+        .iter()
+        .map(|(name, _)| RemoteMachine::new(name))
+        .collect();
+    let remote_sockets = machines
+        .iter()
+        .map(|(name, daemon)| match daemon.target() {
+            DaemonTarget::Socket(socket) => ((*name).to_owned(), socket),
+            _ => panic!("a fake daemon listens on a socket"),
+        })
+        .collect();
+    let machines = Machines {
+        settings,
+        remote_sockets,
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with(name, local.target(), Some(local), machines);
+    let (outcomes, ends) = mpsc::unbounded();
+    let release = FakeRelease::new(ends);
+    *release.switches_to.borrow_mut() = Ok(app_to.map(newer));
+    app_update(&mut ui, |update, cx| update.pretend_release(release, cx));
+    (ui, outcomes)
+}
+
+fn newer(version: &str) -> NewerRelease {
+    NewerRelease {
+        version: version.to_owned(),
+        needs_rho: Ok(None),
+    }
+}
+
+/// What `with` does to, or finds of, rho-ui's own update.
+fn app_update<R>(
+    ui: &mut Harness,
+    with: impl FnOnce(&mut AppUpdate, &mut gpui_kit::Context<'_, AppUpdate>) -> R,
+) -> R {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let update = app.read(cx).updates().read(cx).app_update().clone();
+        update.update(cx, with)
+    })
+}
+
+/// The version of rho-ui on offer, if one is.
+fn offered(ui: &mut Harness) -> Option<String> {
+    app_update(ui, |update, _| {
+        update.offer().map(|offer| offer.latest.clone())
+    })
+}
+
+fn show_about(ui: &mut Harness) {
+    open_settings(ui);
+    search_settings(ui, "About");
+    ui.wait_until("the setting", |window, _, _| {
+        is_visible(window, "about-releases")
+    });
+}
+
+/// Chooses `label` in Settings → About → Releases, and waits for what the
+/// switch would do.
+fn ask(ui: &mut Harness, label: &str) {
+    ui.click("about-releases");
+    click_menu_item(ui, label);
+    ui.wait_until("what the switch would do", |window, _, _| {
+        is_usable(window, "switch-confirm")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+}
+
+fn followed(ui: &mut Harness) -> ReleaseChannel {
+    ui.cx.update(|cx| cx.global::<Settings>().releases)
+}
+
+/// What `id`'s element in the dialog says.
+fn says(ui: &mut Harness, id: &'static str) -> String {
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            let texts = window.within(id);
+            let mut all: Vec<String> = texts
+                .elements()
+                .iter()
+                .filter_map(|element| element.label().map(str::to_owned))
+                .collect();
+            all.extend(label_of(window, id));
+            all.join(" ")
+        })
+        .expect("window is open")
+}
+
+/// The switch takes rho-ui and each ticked machine, and each saves its
+/// choice only then: not one left out, one whose package manager has only
+/// Stable, or one too old to know of it. Their rows say what to do.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_switch_takes_what_is_ticked_and_can() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let workstation = daemon("3.46.0", UpdateMethod::Script, BETA);
+    let laptop = daemon("3.46.0", UpdateMethod::Pacman, BETA);
+    let server = FakeDaemon::start(Script::default());
+    server.run_version("3.45.0");
+    let machines = [
+        ("workstation", &workstation),
+        ("laptop", &laptop),
+        ("server", &server),
+    ];
+    let local = daemon("3.46.0", UpdateMethod::Script, BETA);
+    let (mut ui, app_ends) = open("switch", dir.path(), local, &machines, Some(APP_BETA));
+    for machine in ["workstation", "laptop", "server"] {
+        connected(&mut ui, &MachineId::remote(machine));
+    }
+    show_about(&mut ui);
+    for percent in [150, 100] {
+        set_ui_scale(&mut ui, percent);
+        ui.cx.advance_clock(Duration::from_secs(1));
+        shots(&mut ui, &format!("setting-{percent}"));
+        ui.click("about-releases");
+        shots(&mut ui, &format!("menu-{percent}"));
+        ui.act(|window, cx| window.press("escape", cx));
+        ask(&mut ui, "4.0 beta");
+        shots(&mut ui, &format!("dialog-{percent}"));
+        ui.click("switch-cancel");
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+    }
+
+    for percent in [150, 100] {
+        set_ui_scale(&mut ui, percent);
+        ask(&mut ui, "4.0 beta");
+        ui.click("update-check-workstation");
+        shots(&mut ui, &format!("left-out-{percent}"));
+        if percent == 150 {
+            ui.click("switch-cancel");
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.frame();
+        }
+    }
+    ui.act(|window, _| {
+        assert!(is_visible(window, "updates-note"), "some stay behind");
+        assert!(is_visible(window, "update-how-laptop"), "how to switch");
+        assert!(is_visible(window, "update-why-server"), "too old");
+        assert!(!is_visible(window, "update-check-laptop"));
+        assert!(!is_visible(window, "update-check-server"));
+        assert!(!is_visible(window, "update-why-workstation"), "its choice");
+    });
+    ui.click("switch-confirm");
+    ui.wait_for_daemon("this machine's switch", |daemon| {
+        daemon.switches() == [ReleaseChannel::Beta]
+    });
+    assert_eq!(
+        followed(&mut ui),
+        ReleaseChannel::Stable,
+        "still installing"
+    );
+    shots(&mut ui, "switching");
+    app_ends.unbounded_send(Ok(())).expect("the install");
+    ui.wait_until("rho-ui's choice", |_, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Beta
+    });
+    for left in [&workstation, &laptop, &server] {
+        assert_eq!((left.updates(), left.switches()), (0, Vec::new()));
+    }
+}
+
+/// With nothing newer out, the switch saves every choice at once and is
+/// over: nothing installs or restarts.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_switch_with_nothing_newer_only_saves_the_choice() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon("3.46.0", UpdateMethod::Script, "3.46.0");
+    local.answer_updates(FakeUpdate::default());
+    let (mut ui, _app_ends) = open("switch-none", dir.path(), local, &[], None);
+    show_about(&mut ui);
+    ask(&mut ui, "4.0 beta");
+    shots(&mut ui, "asked");
+    assert_eq!(says(&mut ui, "update-state-app"), "No newer beta yet");
+    let restarts = ui.fake().restarts();
+    ui.click("switch-confirm");
+    // Past the dialog's exit transition.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the choice, and the dialog closed", |window, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Beta
+            && !is_visible(window, "updates-dialog")
+    });
+    ui.wait_for_daemon("this machine's choice", |daemon| {
+        daemon.switches() == [ReleaseChannel::Beta]
+    });
+    assert_eq!(ui.fake().restarts(), restarts);
+}
+
+/// A switch that fails saves nothing, and Retry switches again rather than
+/// update within the releases followed.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_failed_switch_saves_nothing_and_retries_the_switch() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon("3.46.0", UpdateMethod::Script, BETA);
+    local.answer_updates(FakeUpdate::fails("the download broke", &[]));
+    let (mut ui, app_ends) = open("switch-fails", dir.path(), local, &[], Some(APP_BETA));
+    show_about(&mut ui);
+    ask(&mut ui, "4.0 beta");
+    ui.act(|window, _| assert!(!is_visible(window, "updates-note"), "all switch"));
+    ui.click("switch-confirm");
+    app_ends
+        .unbounded_send(Err("the download broke".into()))
+        .expect("the install");
+    ui.wait_until("both failed", |window, _, _| {
+        is_visible(window, "update-retry-app") && is_visible(window, "update-retry-local")
+    });
+    assert_eq!(followed(&mut ui), ReleaseChannel::Stable);
+
+    // The hourly check finds nothing newer in Stable, and another switch
+    // may be asked for.
+    app_update(&mut ui, |update, cx| {
+        update.checked(ReleaseChannel::Stable, Ok(None), cx);
+    });
+    close_dialogs(&mut ui);
+    show_about(&mut ui);
+    ask(&mut ui, "Stable");
+    close_dialogs(&mut ui);
+    show_about(&mut ui);
+    ui.click("about-updates");
+    ui.wait_until("the failed switch", |window, _, _| {
+        is_usable(window, "update-retry-app") && is_usable(window, "update-retry-local")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+
+    ui.fake().answer_updates(FakeUpdate::installs(BETA, &[]));
+    ui.click("update-retry-local");
+    ui.wait_for_daemon("the switch again", |daemon| {
+        daemon.switches() == [ReleaseChannel::Beta; 2]
+    });
+    ui.click("update-retry-app");
+    app_ends.unbounded_send(Ok(())).expect("the install");
+    ui.wait_until("rho-ui's choice", |_, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Beta
+    });
+}
+
+/// A machine left on the beta, whose newer daemon refuses this rho-ui, goes
+/// back to an older Stable over the connection it refused, and connects.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_newer_daemon_that_refused_rho_ui_switches_back() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon("4.0.0-beta.2", UpdateMethod::Script, "3.46.0");
+    local.speak_newer_protocol();
+    let (mut ui, _app_ends) = open("switch-refused", dir.path(), local, &[], None);
+    let here = MachineId::local();
+    ui.wait_until("the refusal", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::local(), cx),
+            Some(MachineStatus::NewerDaemon)
+        )
+    });
+    show_about(&mut ui);
+    ask(&mut ui, "Stable");
+    shots(&mut ui, "asked");
+    ui.click("switch-confirm");
+    connected(&mut ui, &here);
+    ui.wait_for_daemon("the switch", |daemon| {
+        daemon.switches() == [ReleaseChannel::Stable]
+    });
+    shots(&mut ui, "back");
+}
+
+/// Back to Stable, a machine is done first, and its older daemon refuses
+/// the beta Rho UI that still runs: that holds no restart, which ends it.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_machine_back_on_stable_first_holds_no_restart() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon(BETA, UpdateMethod::Script, "3.46.0");
+    let (mut ui, app_ends) = open("switch-back", dir.path(), local, &[], Some("0.99.0"));
+    show_about(&mut ui);
+    ask(&mut ui, "Stable");
+    ui.click("switch-confirm");
+    let here = MachineId::local();
+    ui.wait_until("this machine on Stable", {
+        let here = here.clone();
+        move |_, cx, app| {
+            matches!(app.machine_status(&here, cx),
+                Some(MachineStatus::Ready { version, .. }) if version == "3.46.0")
+        }
+    });
+    let cost = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    ui.fake()
+        .speak_older_protocol(cost, &dir.path().join("never"));
+    ui.fake().restart();
+    ui.wait_until("the refusal", move |_, cx, app| {
+        matches!(
+            app.machine_status(&here, cx),
+            Some(MachineStatus::OlderDaemon { .. })
+        )
+    });
+    app_ends.unbounded_send(Ok(())).expect("the install");
+    ui.wait_until("the countdown", |window, _, _| {
+        is_visible(window, "updates-not-now")
+    });
+}
+
+/// A beta installed, but not restarted into, goes too: a switch compares
+/// with what is on disk, not with what still runs.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_beta_not_restarted_into_switches_back() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let running = env!("CARGO_PKG_VERSION");
+    let local = daemon("3.46.0", UpdateMethod::Script, "3.46.0");
+    local.answer_updates(FakeUpdate::default());
+    let (mut ui, app_ends) = open("switch-put-off", dir.path(), local, &[], Some(running));
+    app_update(&mut ui, |update, cx| {
+        update.offer_switch(newer(APP_BETA), ReleaseChannel::Beta);
+        update.install(cx);
+    });
+    app_ends.unbounded_send(Ok(())).expect("the beta");
+    ui.wait_until("the beta installed", |_, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Beta
+    });
+    show_about(&mut ui);
+    ask(&mut ui, "Stable");
+    ui.click("switch-confirm");
+    app_ends.unbounded_send(Ok(())).expect("Stable");
+    ui.wait_until("Stable on disk", |_, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Stable
+    });
+    assert_eq!(offered(&mut ui).as_deref(), Some(running));
+}
+
+/// Once rho-ui follows Stable, a beta is no longer on offer, and a check
+/// that was under way puts none back.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_beta_on_offer_goes_with_the_choice() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let local = daemon("3.46.0", UpdateMethod::Script, "3.46.0");
+    local.answer_updates(FakeUpdate::default());
+    let (mut ui, _app_ends) = open("switch-offer", dir.path(), local, &[], None);
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.releases = ReleaseChannel::Beta);
+    });
+    let found = |update: &mut AppUpdate, cx: &mut gpui_kit::Context<'_, AppUpdate>| {
+        update.checked(ReleaseChannel::Beta, Ok(Some(newer(APP_BETA))), cx);
+    };
+    app_update(&mut ui, found);
+    assert_eq!(offered(&mut ui).as_deref(), Some(APP_BETA));
+    show_about(&mut ui);
+    ask(&mut ui, "Stable");
+    ui.click("switch-confirm");
+    ui.wait_until("the choice", |_, cx, _| {
+        cx.global::<Settings>().releases == ReleaseChannel::Stable
+    });
+    assert_eq!(offered(&mut ui), None);
+    app_update(&mut ui, found);
+    assert_eq!(offered(&mut ui), None, "a late check");
+}
