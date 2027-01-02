@@ -53,9 +53,6 @@ pub enum ListedModels {
     /// The ones rho runs that this client's credentials reach, and Claude
     /// Code's.
     Listed(ModelList),
-    /// A rho older than `rho/model/list`, whose terminal UI changes a
-    /// model setting.
-    Unsupported,
     /// The daemon couldn't list them: its reason, for people.
     Failed(String),
 }
@@ -130,7 +127,7 @@ impl AgentSettings {
                 .iter()
                 .map(crate::ModelChoice::from_wire)
                 .collect(),
-            ListedModels::Unsupported | ListedModels::Failed(_) => Vec::new(),
+            ListedModels::Failed(_) => Vec::new(),
         }
     }
 
@@ -406,7 +403,7 @@ mod tests {
             errors: Vec::new(),
         };
         let answer = ConfigSchemaAnswer::new(schema, Vec::new());
-        AgentSettings::new(answer, read, ListedModels::Unsupported)
+        AgentSettings::new(answer, read, ListedModels::Failed("offline".to_owned()))
     }
 
     /// Another machine can't rename a setting or its choices, or a person

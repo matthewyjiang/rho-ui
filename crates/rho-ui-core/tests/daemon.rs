@@ -9,9 +9,9 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon,
-        NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, Started, TreeChange, TuiJob,
-        BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, Answers, Delivered, DeviceMethods, FakeDaemon, NextHandoff, Pose,
+        Script, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH,
+        LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
     surface::{Node, SurfaceStore},
@@ -758,24 +758,14 @@ fn cancel_withdraws_the_approval_and_ends_the_turn() {
     });
 }
 
-/// A daemon from before pull requests reads as one that serves none, not
-/// as a failure to retry, and text that names no pull request as the
-/// daemon's reason, for a person; a link the daemon takes names its pull
+/// Text that names no pull request reads as the daemon's reason, for a person; a link the daemon takes names its pull
 /// request and comes back in the session's links.
 #[test]
 fn pull_request_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        pull_requests: PullRequestMethods::Unserved,
-        ..Script::default()
-    });
     let served = FakeDaemon::start(Script::default());
     let s1 = SessionId::from("s1");
     let widgets = PullRequestId::new("github.com", "acme", "widgets", 12);
     block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        let unserved = daemon.list_pull_requests(&[SessionId::from("s1")]).await;
-        assert_eq!(unserved, Err(PullRequestError::Unserved));
-
         let (daemon, _events) = connect(&served).await;
         let refused = daemon.link_pull_request(&s1, "widgets").await;
         assert!(
@@ -854,17 +844,9 @@ fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
 
 /// Each agent refusal reads as what it is, so Settings → Agents can say
 /// it plainly: text that defines no valid agent, a file changed since it
-/// was read, an agent without a file, and an override rho won't clear;
-/// and a daemon from before agents as one that lists none.
+/// was read, an agent without a file, and an override rho won't clear.
 #[test]
 fn agent_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        agents: AgentMethods::Missing,
-        ..Script::default()
-    });
-    let listed = block_on(async { connect(&older).await.0.agents(None).await });
-    assert_eq!(listed, Ok(None), "a daemon from before agents lists none");
-
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
@@ -903,25 +885,12 @@ fn agent_refusals_read_as_what_they_are() {
 }
 
 /// A session's reports come between turns, typed: a turn under way reads
-/// as busy, a session the daemon hasn't loaded as such, and a daemon from
-/// before typed reports as one that serves none, so the app can say each
-/// plainly rather than fail. A rho that would reload the session's hooks
-/// to report them isn't asked for that report.
+/// as busy, and a session the daemon hasn't loaded as such, so the app can
+/// say each plainly rather than fail.
 #[test]
 fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        reports: ReportMethod::Unserved,
-        ..Script::default()
-    });
     let served = FakeDaemon::start(Script::default());
     block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        let session = new_session(&daemon).await;
-        let unserved = daemon
-            .session_report::<SessionContextReport>(session.id())
-            .await;
-        assert_eq!(unserved, Err(ReportError::Unserved));
-
         let (daemon, mut events) = connect(&served).await;
         let unloaded = daemon
             .session_report::<SessionContextReport>(&SessionId::from("s1"))
@@ -957,20 +926,6 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
         assert!(hooks.is_ok(), "{hooks:?}");
         let compaction = daemon.session_report::<SessionCompactionReport>(id).await;
         assert!(compaction.is_ok(), "{compaction:?}");
-
-        // A rho before 3.8 reloads the session's hooks to report them, so
-        // it isn't asked; it reports the rest.
-        served.set_version("3.7.2");
-        let (daemon, _events) = connect(&served).await;
-        let session = new_session(&daemon).await;
-        let hooks = daemon
-            .session_report::<SessionHooksReport>(session.id())
-            .await;
-        assert_eq!(hooks, Err(ReportError::Unserved));
-        let context = daemon
-            .session_report::<SessionContextReport>(session.id())
-            .await;
-        assert!(context.is_ok(), "{context:?}");
     });
 }
 
@@ -2392,11 +2347,7 @@ fn a_move_never_leaves_a_key_beside_another_address() {
                 .set_mcp_secret("docs", "KEY", "old key")
                 .await
                 .expect("it stores");
-            let read = daemon
-                .mcp_config()
-                .await
-                .expect("it reads")
-                .expect("it serves");
+            let read = daemon.mcp_config().await.expect("it reads");
             let mut draft = McpServerDraft::from_entry(&read.servers[0]);
             assert_eq!(draft.runs, McpRuns::Url);
             NEW.0.clone_into(&mut draft.url);
@@ -2459,7 +2410,7 @@ fn a_save_again_deletes_what_the_last_one_could_not() {
             stored.expect("it stores");
         }
         let read = daemon.mcp_config().await.expect("it reads");
-        let mut draft = McpServerDraft::from_entry(&read.expect("it serves").servers[0]);
+        let mut draft = McpServerDraft::from_entry(&read.servers[0]);
         draft.values = vec![typed("A"), typed("B")];
         fake.fail_mcp_write(1, McpFault::Lost);
         let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
@@ -2541,11 +2492,7 @@ fn a_save_deletes_no_key_it_need_not() {
             .set_mcp_secret("docs", "KEY", "old key")
             .await
             .expect("it stores");
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("it serves");
+        let read = daemon.mcp_config().await.expect("it reads");
         let mut draft = McpServerDraft::from_entry(&read.servers[0]);
         draft.values[0].source = DraftSource::Secret(Some("new key".to_owned()));
         // The entry is written as it was, then the key.
@@ -2581,11 +2528,7 @@ fn an_edit_keeps_a_hand_edit_made_since_its_read() {
     fake.edit_mcp_server("tidy", Some((stdio, &[])));
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("it serves");
+        let read = daemon.mcp_config().await.expect("it reads");
         let entry = read
             .servers
             .iter()
@@ -2636,11 +2579,7 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
         ] {
             daemon.probe_mcp_draft(&draft).await.expect("it tests");
         }
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("rho reads entries");
+        let read = daemon.mcp_config().await.expect("it reads");
         let notes = read
             .servers
             .iter()
@@ -2679,8 +2618,7 @@ fn a_hook_edit_keeps_a_hand_edit_made_since_its_read() {
         let read = daemon
             .hooks_config(&HooksConfigScope::User)
             .await
-            .expect("it reads")
-            .expect("it serves");
+            .expect("it reads");
         let mut draft = HookDraft::from_entry(&read.hooks[0]);
         draft.timeout = "9".to_owned();
         fake.edit_hooks_file(Some(HAND_EDITED_HOOKS));

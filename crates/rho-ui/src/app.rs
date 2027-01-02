@@ -2415,13 +2415,10 @@ impl RhoApp {
         }
         // It may be on screen by now.
         self.sync_following(window, cx);
-        if !daemon.says_missing_hooks() {
-            return;
-        }
         let (daemon, cwd) = (daemon.clone(), view.read(cx).cwd().path.clone());
         let token = Rc::clone(&attempt.token);
         cx.spawn(async move |this, cx| {
-            let Ok(Some(list)) = daemon.configured_hooks(Some(&cwd)).await else {
+            let Ok(list) = daemon.configured_hooks(Some(&cwd)).await else {
                 return;
             };
             if !(missing_hooks::listed(list).iter()).any(|hook| hook.may_block) {

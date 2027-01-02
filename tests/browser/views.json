@@ -42,7 +42,7 @@
 
   "session-row-menu": { "from": "start", "open": [], "menu": "session-local-tally", "shows": "popup-menu" },
   "commands": { "from": "start", "open": ["show-commands"], "shows": "command" },
-  "limits": { "from": "start", "open": ["open-limits"], "shows": "Limits not supported" },
+  "limits": { "from": "start", "open": ["open-limits"], "shows": "Sign in to a plan like Claude, Codex or Antigravity to see its limits" },
   "new": { "from": "start", "open": ["new"], "shows": "popup-menu" },
   "new-bot": { "from": "new", "open": ["Bot"], "shows": "bot-name" },
   "new-lead": { "from": "new", "open": ["Lead"], "shows": "config-panel" },

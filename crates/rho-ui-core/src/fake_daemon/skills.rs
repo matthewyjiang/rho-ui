@@ -27,17 +27,7 @@ use rho_protocol::{
     SkillsFileSetResponse, SkillsListParams, SkillsListResponse,
 };
 
-use super::{configured::in_workspace, configured::rho_home, FakeDaemon, Script};
-
-/// Whether the fake daemon serves `rho/skills/*`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SkillMethods {
-    /// It serves them.
-    #[default]
-    Served,
-    /// As a daemon from before them: each answers `MethodNotFound`.
-    Missing,
-}
+use super::{configured::in_workspace, configured::rho_home, FakeDaemon};
 
 /// What a test makes of the folder of one of the user's skills.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +61,6 @@ struct Skill {
 /// The fake daemon's skills.
 #[derive(Debug)]
 pub(super) struct FakeSkills {
-    methods: SkillMethods,
     /// All but a project's, highest precedence first.
     skills: Vec<Skill>,
     /// Whether the next delete stops halfway.
@@ -345,23 +334,11 @@ fn seeded() -> Vec<Skill> {
 }
 
 impl FakeSkills {
-    pub(super) fn new(script: &Script) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            methods: script.skills,
             skills: seeded(),
             stops_halfway: false,
         }
-    }
-
-    /// Refuses `method` as a daemon from before skills would.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        if self.methods == SkillMethods::Missing {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            ));
-        }
-        Ok(())
     }
 
     /// Every skill a session in `workspace` would find, highest precedence
@@ -382,11 +359,10 @@ impl FakeSkills {
     }
 
     /// Answers `rho/skills/list`.
-    pub(super) fn list(&self, params: &SkillsListParams) -> Result<SkillsListResponse, RpcError> {
-        self.served(rho_protocol::SKILLS_LIST)?;
+    pub(super) fn list(&self, params: &SkillsListParams) -> SkillsListResponse {
         let found = self.found(params.workspace.as_deref());
         let skills = found.iter().map(|skill| skill.info(&found)).collect();
-        Ok(SkillsListResponse::new(skills))
+        SkillsListResponse::new(skills)
     }
 
     /// Answers `rho/skills/file/get`.
@@ -394,7 +370,6 @@ impl FakeSkills {
         &self,
         params: &SkillsFileGetParams,
     ) -> Result<SkillsFileGetResponse, RpcError> {
-        self.served(rho_protocol::SKILLS_FILE_GET)?;
         let skill = self
             .found(params.workspace.as_deref())
             .into_iter()
@@ -424,7 +399,6 @@ impl FakeSkills {
         &mut self,
         params: SkillsFileSetParams,
     ) -> Result<SkillsFileSetResponse, RpcError> {
-        self.served(rho_protocol::SKILLS_FILE_SET)?;
         let SkillsFileSetParams {
             folder,
             name,
@@ -476,7 +450,6 @@ impl FakeSkills {
         &mut self,
         params: &SkillsDeleteParams,
     ) -> Result<SkillsDeleteResponse, RpcError> {
-        self.served(rho_protocol::SKILLS_DELETE)?;
         let SkillsDeleteParams {
             folder,
             name,

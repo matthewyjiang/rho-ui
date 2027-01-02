@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use rho_protocol::{methods, ErrorCode, SessionSearchParams};
+use rho_protocol::{methods, SessionSearchParams};
 
 use super::{Daemon, DaemonError, SessionSummary};
 
@@ -131,19 +131,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon is from before session search, refuses the
-    /// query, or the connection is gone.
+    /// Fails if the daemon refuses the query, or the connection is gone.
     pub async fn search_sessions(&self, query: &str) -> Result<SearchPage, DaemonError> {
         let params = SessionSearchParams::new(query.to_owned(), None, None, None);
-        let page = match self.client.request::<methods::SessionSearch>(&params).await {
-            Ok(page) => page,
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                return Err(DaemonError::Refused(
-                    "its machine's Rho is too old to search conversations".to_owned(),
-                ));
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let page = self
+            .client
+            .request::<methods::SessionSearch>(&params)
+            .await?;
         let hits = page.sessions.into_iter().map(|hit| SearchHit {
             session: SessionSummary::from_wire(hit.session),
             matching_messages: hit.matching_messages,

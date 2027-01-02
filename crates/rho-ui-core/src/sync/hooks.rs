@@ -19,7 +19,6 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
     let from = match &source.hooks {
         Part::Read(from) => from.text.as_ref(),
         Part::Failed(why) => return vec![Row::unread(GroupKind::Hooks, ID, LABEL, source, why)],
-        Part::Lacks => return Vec::new(),
     };
     let to = target.take(&target.hooks);
     let there = to.as_ref().ok().and_then(|hooks| hooks.text.as_ref());

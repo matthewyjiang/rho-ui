@@ -87,7 +87,7 @@ impl PullRequestSurface {
     ) -> impl IntoElement {
         let pr = match reading.seen {
             Seen::Pr(pr) => Some(pr),
-            Seen::Disconnected(_) | Seen::Unserved(_) | Seen::Looking | Seen::Nothing(_) => None,
+            Seen::Disconnected(_) | Seen::Looking | Seen::Nothing(_) => None,
         };
         let linked = match which {
             Which::Branch | Which::Repo(_) => None,

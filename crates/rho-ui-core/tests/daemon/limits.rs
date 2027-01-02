@@ -80,10 +80,6 @@ fn provider_limits_only_remove_on_an_empty_reply() {
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
-        assert_eq!(
-            daemon.provider_limits().await.unwrap_err(),
-            LimitsError::Unsupported
-        );
         let mut one = LimitsSection::new(LimitsSectionId::new("one".into()), "Example".into());
         one.refreshable = true;
         fake.answer_limits(vec![one.clone(), one.clone()]);

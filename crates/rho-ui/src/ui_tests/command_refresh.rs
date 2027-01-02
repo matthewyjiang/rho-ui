@@ -83,30 +83,6 @@ fn a_failed_read_of_the_commands_shows_why() {
     assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
-/// A daemon from before the read keeps the session's list, and a command
-/// it lacks goes as typed, for the daemon to run.
-#[test]
-fn an_older_daemon_keeps_the_list_and_sends_as_typed() {
-    let script = Script {
-        command_refresh: CommandRefresh::Missing,
-        ..Script::default()
-    };
-    let mut ui = open_session("command-refresh-older", script);
-    ui.type_in("/");
-    ui.wait_for_daemon("the read", |fake| fake.command_reads() == 1);
-    ui.frame();
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "completion-prompt:review"),
-            "the list stays"
-        );
-    });
-    ui.type_in("prompt:ship");
-    ui.act(|window, cx| window.press("enter", cx));
-    wait_for_message(&mut ui, "/prompt:ship");
-    assert_eq!(ui.fake().command_reads(), 1, "it is asked once");
-}
-
 /// rho lists no commands of an agent on another runtime, so a session on
 /// one sends a namespaced command as typed, for its agent to run.
 #[test]

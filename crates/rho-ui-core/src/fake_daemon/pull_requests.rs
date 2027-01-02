@@ -24,23 +24,10 @@ use rho_protocol::{
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionPullRequests,
-    SESSION_PULL_REQUEST_LINK, SESSION_PULL_REQUEST_LIST, SESSION_PULL_REQUEST_SHOW,
-    SESSION_PULL_REQUEST_UNLINK,
 };
 
 use super::{host::failed, FakeDaemon, State, UiSessionId};
 use crate::{found_pr, set_prs};
-
-/// Whether the fake daemon serves pull requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PullRequestMethods {
-    /// It serves the four `rho/session/pull_request/*` methods.
-    #[default]
-    Served,
-    /// As a daemon from before pull requests: each `list` and `show` is
-    /// counted, then all four answer `MethodNotFound`.
-    Unserved,
-}
 
 /// The description of the pull request [`FakeDaemon::open_pull_request`]
 /// opens, with a diagram.
@@ -59,20 +46,19 @@ const ORIGIN: (&str, &str) = ("acme", "widgets");
 const LINKED_AT: u64 = 1_767_312_000;
 
 /// The fake's pull requests, and what clients asked of them.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct FakePullRequests {
-    methods: PullRequestMethods,
     /// Each session's set, once a test or a link changed it.
     sets: BTreeMap<String, SessionPullRequests>,
     /// Each pull request's detail, which a `show` answers with.
     details: HashMap<PullRequestId, PullRequestDetail>,
-    /// How many `list` requests clients sent, the unserved ones too.
+    /// How many `list` requests clients sent.
     lists: usize,
     /// How many of them asked for each session.
     listed: HashMap<String, usize>,
     /// The sessions deleted, which a `list` leaves out.
     deleted: BTreeSet<String>,
-    /// Each `show` clients sent, the unserved ones too: its session and
+    /// Each `show` clients sent: its session and
     /// how it read.
     shows: Vec<(String, PullRequestRead)>,
     /// The pull request each `show` it answered was of, by its session:
@@ -85,32 +71,6 @@ pub(super) struct FakePullRequests {
 }
 
 impl FakePullRequests {
-    pub(super) fn new(methods: PullRequestMethods) -> Self {
-        Self {
-            methods,
-            sets: BTreeMap::new(),
-            details: HashMap::new(),
-            lists: 0,
-            listed: HashMap::new(),
-            deleted: BTreeSet::new(),
-            shows: Vec::new(),
-            shown: Vec::new(),
-            read: Vec::new(),
-            links: 0,
-        }
-    }
-
-    /// `MethodNotFound` for `method` while the fake plays an older daemon.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        match self.methods {
-            PullRequestMethods::Served => Ok(()),
-            PullRequestMethods::Unserved => Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("this rho daemon does not serve {method}"),
-            )),
-        }
-    }
-
     /// `session`'s set: by default, a workspace in no git repository that
     /// links nothing.
     fn set(&self, session: &str) -> SessionPullRequests {
@@ -248,13 +208,12 @@ impl State {
     pub(super) fn list_pull_requests(
         &mut self,
         params: &SessionPullRequestListParams,
-    ) -> Result<SessionPullRequestListResponse, RpcError> {
+    ) -> SessionPullRequestListResponse {
         self.pull_requests.lists += 1;
         for id in &params.sessions {
             let listed = &mut self.pull_requests.listed;
             *listed.entry(id.as_str().to_owned()).or_default() += 1;
         }
-        self.pull_requests.served(SESSION_PULL_REQUEST_LIST)?;
         let sessions = params
             .sessions
             .iter()
@@ -264,7 +223,7 @@ impl State {
                 ListedSessionPullRequests::new(id.clone(), self.pull_requests.set(id.as_str()))
             })
             .collect();
-        Ok(SessionPullRequestListResponse::new(sessions))
+        SessionPullRequestListResponse::new(sessions)
     }
 
     /// `rho/session/pull_request/show`: the session's set and its target's
@@ -278,7 +237,6 @@ impl State {
         self.pull_requests
             .shows
             .push((session.to_owned(), params.read));
-        self.pull_requests.served(SESSION_PULL_REQUEST_SHOW)?;
         self.session(&params.session)?;
         if self.pull_requests.deleted.contains(session) {
             let missing = format!("no session {session}");
@@ -328,7 +286,6 @@ impl State {
         &mut self,
         params: &SessionPullRequestLinkParams,
     ) -> Result<SessionPullRequestLinkResponse, RpcError> {
-        self.pull_requests.served(SESSION_PULL_REQUEST_LINK)?;
         self.session(&params.session)?;
         let id = linkable(&params.pull_request)?;
         let session = params.session.as_str();
@@ -346,7 +303,6 @@ impl State {
         &mut self,
         params: &SessionPullRequestUnlinkParams,
     ) -> Result<SessionPullRequestUnlinkResponse, RpcError> {
-        self.pull_requests.served(SESSION_PULL_REQUEST_UNLINK)?;
         self.session(&params.session)?;
         let id = linkable(&params.pull_request)?;
         let session = params.session.as_str();
@@ -496,8 +452,7 @@ impl FakeDaemon {
         self.service.lock().pull_requests.set(session.as_str())
     }
 
-    /// How many `rho/session/pull_request/list` requests clients sent,
-    /// those answered `MethodNotFound` too.
+    /// How many `rho/session/pull_request/list` requests clients sent.
     pub fn pull_request_lists(&self) -> usize {
         self.service.lock().pull_requests.lists
     }
@@ -518,7 +473,7 @@ impl FakeDaemon {
     }
 
     /// How each `rho/session/pull_request/show` for `session` read, oldest
-    /// first, those answered `MethodNotFound` too.
+    /// first.
     pub fn pull_request_shows(&self, session: &UiSessionId) -> Vec<PullRequestRead> {
         self.service
             .lock()

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use rho_protocol::{
-    methods, ConfigRevision, ErrorCode, InstructionsFileGetParams, InstructionsFileGetResponse,
+    methods, ConfigRevision, InstructionsFileGetParams, InstructionsFileGetResponse,
     InstructionsFileSetParams, ModelPromptFile, ModelPromptMode, ModelPromptsFileDeleteParams,
     ModelPromptsFileSetParams, ModelPromptsListParams, ModelPromptsListResponse,
     PromptTemplateFile, PromptTemplatesFileDeleteParams, PromptTemplatesFileSetParams,
@@ -23,25 +23,18 @@ use crate::ModelRef;
 
 impl Daemon {
     /// The global instructions, whose text is absent when there is no file.
-    /// `None` from a daemon that predates reading them.
     ///
     /// # Errors
     ///
     /// Fails if the file isn't UTF-8 text or can't be read, or the
     /// connection is gone.
-    pub async fn instructions_file(
-        &self,
-    ) -> Result<Option<InstructionsFileGetResponse>, DaemonError> {
+    pub async fn instructions_file(&self) -> Result<InstructionsFileGetResponse, DaemonError> {
         let params = InstructionsFileGetParams::new();
         let read = self
             .client
             .request::<methods::InstructionsFileGet>(&params)
             .await;
-        match read {
-            Ok(read) => Ok(Some(read)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(read?)
     }
 
     /// Replaces the global instructions with `text`, or deletes the file
@@ -66,7 +59,7 @@ impl Daemon {
 
     /// The global prompt templates, files and `config.toml`'s, those rho
     /// skips included, each with whether a new session in `workspace`, or in
-    /// no project, uses it. `None` from a daemon that predates the listing.
+    /// no project, uses it.
     ///
     /// # Errors
     ///
@@ -75,17 +68,13 @@ impl Daemon {
     pub async fn prompt_templates(
         &self,
         workspace: Option<&Path>,
-    ) -> Result<Option<PromptTemplatesListResponse>, DaemonError> {
+    ) -> Result<PromptTemplatesListResponse, DaemonError> {
         let params = PromptTemplatesListParams::new(workspace.map(Path::to_path_buf));
         let listed = self
             .client
             .request::<methods::PromptTemplatesList>(&params)
             .await;
-        match listed {
-            Ok(listed) => Ok(Some(listed)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(listed?)
     }
 
     /// Writes `text` as the global prompt template `name`: over the file
@@ -131,23 +120,18 @@ impl Daemon {
     }
 
     /// The per-model prompts, those rho can't use included, each with
-    /// whether its model's sessions use it. `None` from a daemon that
-    /// predates the listing.
+    /// whether its model's sessions use it.
     ///
     /// # Errors
     ///
     /// Fails if the daemon can't read the folder, or the connection is gone.
-    pub async fn model_prompts(&self) -> Result<Option<ModelPromptsListResponse>, DaemonError> {
+    pub async fn model_prompts(&self) -> Result<ModelPromptsListResponse, DaemonError> {
         let params = ModelPromptsListParams::new();
         let listed = self
             .client
             .request::<methods::ModelPromptsList>(&params)
             .await;
-        match listed {
-            Ok(listed) => Ok(Some(listed)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(listed?)
     }
 
     /// Writes `text` as `model`'s prompt, joined to rho's own as `mode`

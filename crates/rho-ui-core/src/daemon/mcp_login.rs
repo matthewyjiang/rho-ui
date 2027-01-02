@@ -11,9 +11,7 @@
 //! A page can't listen, so it names an address `rho-ui serve` may answer
 //! ([`McpReturn::Address`]) and hands over what comes back to it itself.
 
-use rho_protocol::{
-    methods, ClientEnvironment, ErrorCode, LoginId, McpLoginCompleteParams, McpLoginParams,
-};
+use rho_protocol::{methods, ClientEnvironment, LoginId, McpLoginCompleteParams, McpLoginParams};
 
 use super::{Daemon, DaemonError};
 
@@ -33,11 +31,8 @@ pub enum McpReturn {
 /// Why a sign-in didn't start.
 #[derive(Debug, thiserror::Error)]
 pub enum McpLoginError {
-    /// The daemon predates signing a server in (`rho/mcp/login`).
-    #[error("Rho on that machine is too old to sign a server in. Update it there.")]
-    TooOld,
-    /// No port on this machine could take the browser's return.
-    #[cfg(not(target_family = "wasm"))]
+    /// No port on this machine could take the browser's return. A page
+    /// listens on none, so it never fails so.
     #[error("could not listen for the browser's return on this machine: {0}")]
     Listen(#[source] std::io::Error),
     /// The daemon refused it, as for a server that doesn't sign in or one
@@ -62,8 +57,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if no loopback port is free, the daemon predates sign-ins,
-    /// refuses this one, or the connection is gone.
+    /// Fails if no loopback port is free, the daemon refuses it, or the connection is gone.
     pub async fn mcp_login(
         &self,
         identity: &str,
@@ -90,17 +84,12 @@ impl Daemon {
             McpReturn::Address(address) => address,
         };
         let params = params.with_redirect_uri(address);
-        match self.client.request::<methods::McpLogin>(&params).await {
-            Ok(started) => Ok(McpLogin {
-                login: started.login,
-                #[cfg(not(target_family = "wasm"))]
-                redirects,
-            }),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                Err(McpLoginError::TooOld)
-            }
-            Err(error) => Err(DaemonError::from(error).into()),
-        }
+        let started = self.client.request::<methods::McpLogin>(&params).await;
+        Ok(McpLogin {
+            login: started.map_err(DaemonError::from)?.login,
+            #[cfg(not(target_family = "wasm"))]
+            redirects,
+        })
     }
 
     /// Hands login `login` the URL its browser came back to.

@@ -337,10 +337,7 @@
 //!   its followers as a `pull_requests` event. A link takes a github.com
 //!   pull URL, `owner/name#12` or `#12`, and refuses other text as
 //!   `InvalidParams`. [`FakeDaemon::pull_request_lists`] and
-//!   [`FakeDaemon::pull_request_shows`] say what clients asked. With
-//!   [`Script::pull_requests`] [`PullRequestMethods::Unserved`], the
-//!   daemon is from before pull requests: every pull request method
-//!   answers `MethodNotFound`.
+//!   [`FakeDaemon::pull_request_shows`] say what clients asked.
 //! - `rho/model/refresh` answers one list for provider `fake` while a
 //!   profile is signed in, and the models.dev catalog, until
 //!   [`FakeDaemon::answer_model_refresh`] says otherwise; the models
@@ -467,7 +464,7 @@ mod sessions;
 mod shared;
 mod shell;
 mod skills;
-pub use skills::{SkillMethods, SkillPlace};
+pub use skills::SkillPlace;
 mod queue;
 mod started;
 mod steers;
@@ -480,7 +477,6 @@ mod update;
 mod uploads;
 mod worktrees;
 
-pub use agents::AgentMethods;
 use auth::FakeAuth;
 pub use auth::{
     KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, OTHER_KEY_AUTH, REFUSED_KEY, SAVED_KEY,
@@ -496,8 +492,7 @@ pub use config::{AgentCap, Compaction, PermissionClassifier, PERMISSION_CLASSIFI
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
 pub use configured::{
-    ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, INVALID_HOOKS_WORKSPACE,
-    MCP_NOTES_SECRET,
+    ConfiguredList, ConfiguredRead, McpConfigSeed, INVALID_HOOKS_WORKSPACE, MCP_NOTES_SECRET,
 };
 pub use deferral::ToolOutputs;
 pub use devices::DeviceMethods;
@@ -528,10 +523,9 @@ pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 pub use poses::{FakeControl, Pose};
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
-pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
+pub use pull_requests::{PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
-pub use reports::ReportMethod;
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};
@@ -789,15 +783,8 @@ pub struct Script {
     /// Whether [`KEY_AUTH`], which every session runs on, starts signed
     /// out, so a session opens only with `sign_in: later`.
     pub signed_out: bool,
-    /// Whether the daemon serves pull requests, or is from before them.
-    pub pull_requests: PullRequestMethods,
-    /// Whether the daemon serves session reports, or is from before them.
-    pub reports: ReportMethod,
     /// Whether the sessions' MCP servers are still starting.
     pub mcp: McpStartup,
-    /// Whether the daemon lists its configured MCP servers and hooks, or
-    /// is from before that.
-    pub configured: ConfiguredMethods,
     /// Which MCP servers its `config.toml` starts with.
     pub mcp_config: McpConfigSeed,
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
@@ -843,17 +830,11 @@ pub struct Script {
     pub failed_job_reads: usize,
     /// Whether push is set up for the daemon's paired devices.
     pub devices: DeviceMethods,
-    /// Whether the daemon lists agents and edits their files, or is from
-    /// before that.
-    pub agents: AgentMethods,
     /// Which global instructions, prompt templates and per-model prompts the
-    /// user has, or whether the daemon is from before it served them.
+    /// user has.
     pub global_files: GlobalFiles,
-    /// Whether the daemon lists skills and changes the user's, or is from
-    /// before that.
-    pub skills: SkillMethods,
-    /// Whether the daemon reads a session's commands again, or is from
-    /// before that, or fails each read.
+    /// Whether the daemon reads a session's commands again, or fails each
+    /// read.
     pub command_refresh: CommandRefresh,
     /// Whether the daemon can read its triggers.
     pub triggers: TriggerMethods,
@@ -4916,23 +4897,23 @@ impl State {
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             global_files: global_files::FakeGlobalFiles::new(&script),
-            skills: skills::FakeSkills::new(&script),
+            skills: skills::FakeSkills::new(),
             secrets: FakeSecrets::new(script.mcp_config),
             models: watch::Sender::new(Arc::new(first_models(script.conversation_model))),
             model_refresh: models::FakeModelRefresh::default(),
             limits: limits::Limits::default(),
             usage: usage::History::default(),
             auth: FakeAuth::new(&script),
-            pull_requests: FakePullRequests::new(script.pull_requests),
+            pull_requests: FakePullRequests::default(),
             browsers: browser::FakeBrowsers::default(),
             host: host::FakeHost::new(&script),
-            reports: FakeReports::new(script.reports),
+            reports: FakeReports::default(),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),
             on_demand: OnDemand::default(),
-            configured: FakeConfigured::new(&script),
+            configured: FakeConfigured::default(),
             extensions: extensions::FakeExtensions::default(),
-            plugins: FakePlugins::new(&script),
+            plugins: FakePlugins::new(),
             agents: agents::FakeAgents::new(&script),
             commands: commands::FakeCommands::new(&script),
             devices: devices::FakeDevices::new(script.devices),

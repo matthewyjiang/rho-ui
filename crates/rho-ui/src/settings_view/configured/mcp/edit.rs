@@ -516,7 +516,7 @@ impl ServerForm {
                         this.blocked = keys;
                         Test::Idle
                     }
-                    answer => Test::Said(Tested::of(&answer, &this.target.machine, &place)),
+                    answer => Test::Said(Tested::of(&answer, &place)),
                 };
                 cx.notify();
             });

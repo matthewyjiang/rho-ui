@@ -775,30 +775,6 @@ fn a_prompt_that_would_replace_or_remove_one_starts_unchecked() {
     });
 }
 
-/// Prompts can't go to a rho too old to take them, which says so, and one
-/// too old to read them offers none.
-#[test]
-fn prompts_need_a_rho_that_has_them_on_both_sides() {
-    block_on(async {
-        let old = FakeDaemon::start(Script {
-            global_files: GlobalFiles::Unserved,
-            ..Script::default()
-        });
-        let laptop = with_prompts(&[("AGENTS.md", b"a"), ("review.md", b"a")]);
-        let (from, _from_events) = connect(&laptop).await;
-        let (to, _to_events) = connect(&old).await;
-        assert_eq!(
-            prompt_rows(&diffed(&from, &to).await),
-            [
-                ("instructions", Action::Add, None),
-                ("template:review", Action::Add, None)
-            ],
-            "an older rho there"
-        );
-        assert_eq!(prompt_rows(&diffed(&to, &from).await), [], "and here");
-    });
-}
-
 /// Each prompt is written on its own: one the target changed since the read
 /// fails alone and is left as it is, by Retry too, and the rest land. Revert
 /// then puts back what was replaced or removed, and deletes what was added,

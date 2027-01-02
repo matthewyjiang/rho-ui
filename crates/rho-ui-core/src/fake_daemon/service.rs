@@ -2589,7 +2589,7 @@ impl Service for Fake {
         &self,
         params: SessionPullRequestListParams,
     ) -> Result<SessionPullRequestListResponse, RpcError> {
-        self.lock().list_pull_requests(&params)
+        Ok(self.lock().list_pull_requests(&params))
     }
 
     async fn show_session_pull_request(
@@ -3157,7 +3157,7 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::PromptTemplatesListParams,
     ) -> Result<rho_protocol::PromptTemplatesListResponse, RpcError> {
-        self.lock().global_files.list_templates(&params)
+        Ok(self.lock().global_files.list_templates(&params))
     }
 
     async fn write_prompt_template_file(
@@ -3180,7 +3180,7 @@ impl SettingsService for Fake {
         &self,
         _: rho_protocol::ModelPromptsListParams,
     ) -> Result<rho_protocol::ModelPromptsListResponse, RpcError> {
-        self.lock().global_files.list_model_prompts()
+        Ok(self.lock().global_files.list_model_prompts())
     }
 
     async fn write_model_prompt_file(
@@ -3203,7 +3203,7 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::SkillsListParams,
     ) -> Result<rho_protocol::SkillsListResponse, RpcError> {
-        self.lock().skills.list(&params)
+        Ok(self.lock().skills.list(&params))
     }
 
     async fn read_skill_file(
@@ -3257,18 +3257,18 @@ impl SettingsService for Fake {
     }
 
     async fn list_mcp_servers(&self, params: McpListParams) -> Result<McpListResponse, RpcError> {
-        self.lock().configured_mcp(&params)
+        Ok(self.lock().configured_mcp(&params))
     }
 
     async fn list_hooks(&self, params: HooksListParams) -> Result<HooksListResponse, RpcError> {
-        self.lock().configured_hooks(&params)
+        Ok(self.lock().configured_hooks(&params))
     }
 
     async fn list_agents(
         &self,
         params: rho_protocol::AgentsListParams,
     ) -> Result<rho_protocol::AgentsListResponse, RpcError> {
-        self.lock().agents_list(&params)
+        Ok(self.lock().agents_list(&params))
     }
 
     async fn set_agent_model(
@@ -3309,7 +3309,7 @@ impl SettingsService for Fake {
             .of(Answers::ExtensionLists)
             .arrive();
         hold::released(wait).await?;
-        self.lock().extensions_list(&params)
+        Ok(self.lock().extensions_list(&params))
     }
 
     async fn prepare_extension(
@@ -3346,7 +3346,7 @@ impl SettingsService for Fake {
         &self,
         params: PluginsListParams,
     ) -> Result<PluginsListResponse, RpcError> {
-        self.lock().plugins_list(&params)
+        Ok(self.lock().plugins_list(&params))
     }
 
     async fn install_plugin(

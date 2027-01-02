@@ -27,7 +27,6 @@ use super::{
     },
     *,
 };
-use crate::pull_requests::Serving;
 
 /// What a fold's lines and a tree's rows are drawn from.
 struct Drawn<'a> {
@@ -294,8 +293,7 @@ impl PullRequestSurface {
     }
 
     /// A line that says what of `tree` isn't listed, `gone` being its
-    /// deleted sessions, over a way to update each Rho too old to list its
-    /// own.
+    /// deleted sessions.
     fn missing(
         &self,
         tree: &PrTree,
@@ -304,33 +302,25 @@ impl PullRequestSurface {
     ) -> Option<AnyElement> {
         let prs = self.prs.read(cx);
         // The machines whose sessions aren't listed, and how many.
-        let mut away: Vec<(SharedString, &'static str, usize)> = Vec::new();
-        let mut outdated: Vec<&MachineId> = Vec::new();
+        let mut away: Vec<(SharedString, usize)> = Vec::new();
         for member in tree.members.iter().skip(1) {
             let machine = &member.id.machine;
-            let why = match prs.serving(machine) {
-                None => "not connected",
-                Some(Serving::Unserved) => {
-                    if !outdated.contains(&machine) {
-                        outdated.push(machine);
-                    }
-                    "its Rho is too old"
-                }
-                Some(Serving::Asking | Serving::Served) => continue,
-            };
+            if prs.is_connected(machine) {
+                continue;
+            }
             let name: SharedString = match &member.listed {
                 Listing::Heard(name) => name.to_string().into(),
                 Listing::Row | Listing::Job => pull_requests::on(machine).into(),
             };
-            match away.iter_mut().find(|(known, ..)| *known == name) {
-                Some((.., count)) => *count += 1,
-                None => away.push((name, why, 1)),
+            match away.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, count)) => *count += 1,
+                None => away.push((name, 1)),
             }
         }
         let sessions = |count: usize| if count == 1 { "session" } else { "sessions" };
         let mut parts: Vec<String> = away
             .iter()
-            .map(|(name, why, count)| format!("{count} {} on {name} ({why})", sessions(*count)))
+            .map(|(name, count)| format!("{count} {} on {name} (not connected)", sessions(*count)))
             .collect();
         if !gone.is_empty() {
             parts.push(format!("{} deleted {}", gone.len(), sessions(gone.len())));
@@ -353,17 +343,12 @@ impl PullRequestSurface {
             .test_support()
             .aria_label(text.clone())
             .child(quiet(text, cx));
-        let updates = outdated.into_iter().map(|machine| {
-            let key = format!("pr-missing-{machine}");
-            h_flex().child(UpdateRho::new(&key, machine))
-        });
         Some(
             v_flex()
                 .px(self.inset(cx))
                 .pb_3()
                 .gap(space::SIBLING)
                 .child(line)
-                .children(updates)
                 .into_any_element(),
         )
     }

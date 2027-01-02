@@ -16,8 +16,6 @@ use crate::machines::MachineId;
 pub(crate) enum HookSwitch {
     /// Its settings aren't read, or can't be.
     Unread,
-    /// Its rho is from before the setting.
-    TooOld,
     /// Nobody chose yet, so sessions don't trust them.
     Unset,
     /// As someone chose.
@@ -33,7 +31,7 @@ impl HookSwitch {
     pub(crate) fn trust(self) -> Option<HookTrust> {
         match self {
             Self::Unread => None,
-            Self::TooOld | Self::Unset => Some(HookTrust::Untrusted),
+            Self::Unset => Some(HookTrust::Untrusted),
             Self::Chosen(trust) | Self::ByEnvironment(trust) => Some(trust),
         }
     }
@@ -52,9 +50,6 @@ impl RhoSettings {
             return HookSwitch::Unread;
         };
         let key = SettingKey::new(HookTrust::SETTING);
-        if settings.spec(&key).is_none() {
-            return HookSwitch::TooOld;
-        }
         match settings.value(&key) {
             None => HookSwitch::Unset,
             Some(value) => HookSwitch::Chosen((*value == SettingValue::Bool(true)).into()),

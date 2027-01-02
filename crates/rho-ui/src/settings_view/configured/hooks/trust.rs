@@ -17,7 +17,7 @@ use crate::{
     design::problem_line,
     machines::MachineId,
     rho_settings::{HookSwitch, RhoSettings},
-    settings_view::{outdated_item, space},
+    settings_view::space,
 };
 
 /// The row's ID, which Settings reveals it by.
@@ -33,10 +33,6 @@ pub(in crate::settings_view) fn item(
     let place = shown.place();
     let (trust, held) = match settings.read(cx).hook_switch(machine) {
         HookSwitch::Unread => return None,
-        HookSwitch::TooOld => {
-            let text = format!("Update Rho on {place} to trust projects' hooks.");
-            return Some(outdated_item("hook-trust-too-old", text, machine).id(ROW));
-        }
         HookSwitch::Unset => (HookTrust::Untrusted, false),
         HookSwitch::Chosen(trust) => (trust, false),
         HookSwitch::ByEnvironment(trust) => (trust, true),

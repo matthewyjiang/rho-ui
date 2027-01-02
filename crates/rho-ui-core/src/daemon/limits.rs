@@ -15,9 +15,6 @@ use crate::Runtime;
 /// previous readings on all but [`Self::Unavailable`]: the access changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LimitsError {
-    /// The daemon predates limits.
-    #[error("Rho there does not support limits.")]
-    Unsupported,
     /// This connection cannot read limits.
     #[error("Access to limits was denied.")]
     Denied,
@@ -29,7 +26,6 @@ pub enum LimitsError {
 impl From<ClientError> for LimitsError {
     fn from(error: ClientError) -> Self {
         match error.error_code() {
-            Some(ErrorCode::MethodNotFound) => Self::Unsupported,
             Some(
                 ErrorCode::CapabilityRequired
                 | ErrorCode::LocalOnly

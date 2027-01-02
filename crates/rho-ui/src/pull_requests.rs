@@ -110,17 +110,6 @@ pub(crate) struct Shown {
     pub(crate) which: Which,
 }
 
-/// Whether a machine's daemon serves pull requests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Serving {
-    /// Not answered since it connected.
-    Asking,
-    Served,
-    /// It is from before pull requests (`MethodNotFound`): nothing more is
-    /// asked of it until it connects again.
-    Unserved,
-}
-
 /// Whether the window has the focus: requests wait while it doesn't, so
 /// the daemon's leases lapse and it stops reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,12 +265,6 @@ pub(crate) fn on(machine: &MachineId) -> String {
     }
 }
 
-/// What is said of a machine whose daemon serves no pull requests.
-fn unserved(machine: &MachineId) -> SharedString {
-    let on = on(machine);
-    format!("Update Rho on {on} to see its pull requests here.").into()
-}
-
 /// The identity stays pinned even if the workspace changes branches.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
@@ -341,7 +324,6 @@ struct MachinePrs {
     /// earlier one is dropped.
     connection: u64,
     daemon: Daemon,
-    serving: Serving,
     /// Each session's set, replaced whole by every event and by each answer
     /// no event of its session came after ([`Self::answered`]), never
     /// merged.
@@ -514,36 +496,25 @@ impl MachinePrs {
         self.store(session, set)
     }
 
-    /// Takes `answer` to a request to `machine`'s daemon. An answer means
+    /// Takes `answer` to a request to the daemon. An answer means
     /// the daemon serves pull requests and whatever failed before is over;
     /// a refusal comes back as people read it, noted first as
     /// [`Self::refused`] says.
-    fn take<T>(
-        &mut self,
-        machine: &MachineId,
-        answer: Result<T, PullRequestError>,
-    ) -> Result<T, SharedString> {
+    fn take<T>(&mut self, answer: Result<T, PullRequestError>) -> Result<T, SharedString> {
         match answer {
             Ok(value) => {
-                self.serving = Serving::Served;
                 self.failed = None;
                 Ok(value)
             }
-            Err(error) => Err(self.refused(machine, error)),
+            Err(error) => Err(self.refused(error)),
         }
     }
 
-    /// What `error` says of `machine`, as people read it: a daemon from
-    /// before pull requests is [`Serving::Unserved`] from now on, and a
-    /// failure of the daemon itself is [`Self::failed`]; what it refused
+    /// What `error` says, as people read it: a failure of the daemon itself is [`Self::failed`]; what it refused
     /// of the request alone (`Invalid`, or its session is deleted) is only
     /// the caller's.
-    fn refused(&mut self, machine: &MachineId, error: PullRequestError) -> SharedString {
+    fn refused(&mut self, error: PullRequestError) -> SharedString {
         match error {
-            PullRequestError::Unserved => {
-                self.serving = Serving::Unserved;
-                unserved(machine)
-            }
             PullRequestError::Invalid(message)
             | PullRequestError::Daemon(DaemonError::SessionMissing(message)) => message.into(),
             PullRequestError::Daemon(error) => {
@@ -553,12 +524,6 @@ impl MachinePrs {
             }
         }
     }
-
-    /// Whether the daemon serves pull requests, and why it last failed: to
-    /// tell whether an answer changed them.
-    fn health(&self) -> (Serving, Option<SharedString>) {
-        (self.serving, self.failed.clone())
-    }
 }
 
 /// Each session's pull requests, as each machine's daemon serves them.
@@ -567,8 +532,7 @@ impl MachinePrs {
 /// [`rho_ui_core::PULL_REQUESTS_EVERY`], and `show` for the Pull request surface, every
 /// [`SHOW_EVERY`]. Each runs one request at a time: a request asked for
 /// while one is in flight is folded into one more after it. Neither runs
-/// while the window is unfocused, for a machine that isn't connected, or
-/// for one whose daemon is [`Serving::Unserved`].
+/// while the window is unfocused, or for a machine that isn't connected.
 pub(crate) struct PullRequests {
     /// Whose account acts, and what signs in to fetch pictures.
     forges: Entity<Forges>,
@@ -651,7 +615,6 @@ impl PullRequests {
             MachinePrs {
                 connection: self.connections,
                 daemon,
-                serving: Serving::Asking,
                 sessions: HashMap::new(),
                 details: HashMap::new(),
                 artifacts: HashMap::new(),
@@ -735,9 +698,6 @@ impl PullRequests {
         };
         // An event answers no request, so it leaves `failed` alone: only
         // an answer says the daemon is over what kept it from answering.
-        if entry.serving == Serving::Asking {
-            entry.serving = Serving::Served;
-        }
         if !entry.evented(&session.id, set) {
             return;
         }
@@ -883,10 +843,9 @@ impl PullRequests {
         self.show_fresh(cx);
     }
 
-    /// Whether `machine`'s daemon serves pull requests; `None` while the
-    /// machine isn't connected.
-    pub(crate) fn serving(&self, machine: &MachineId) -> Option<Serving> {
-        self.machines.get(machine).map(|entry| entry.serving)
+    /// Whether `machine` is connected.
+    pub(crate) fn is_connected(&self, machine: &MachineId) -> bool {
+        self.machines.contains_key(machine)
     }
 
     /// Whether a show is on its way, or waits for the one on its way.
@@ -926,7 +885,7 @@ impl PullRequests {
     pub(crate) fn summary(&self, shown: &Shown) -> Option<&PullRequestSummary> {
         match self.reading(shown).seen {
             Seen::Pr(summary) => Some(summary),
-            Seen::Disconnected(_) | Seen::Unserved(_) | Seen::Looking | Seen::Nothing(_) => None,
+            Seen::Disconnected(_) | Seen::Looking | Seen::Nothing(_) => None,
         }
     }
 
@@ -1095,7 +1054,7 @@ impl PullRequests {
                 let Some(entry) = this.current(&session.machine, asked) else {
                     return Err(not_connected(&session.machine));
                 };
-                let linked = entry.take(&session.machine, answer).map(|response| {
+                let linked = entry.take(answer).map(|response| {
                     entry.answered(&session.id, response.pull_requests, asked);
                     response.pull_request
                 });
@@ -1132,7 +1091,7 @@ impl PullRequests {
                 let Some(entry) = this.current(&session.machine, asked) else {
                     return Err(not_connected(&session.machine));
                 };
-                let unlinked = entry.take(&session.machine, answer).map(|set| {
+                let unlinked = entry.take(answer).map(|set| {
                     entry.answered(&session.id, set, asked);
                 });
                 cx.notify();
@@ -1256,17 +1215,10 @@ impl PullRequests {
         })
     }
 
-    /// `machine`'s state, if it is connected and its daemon may serve pull
-    /// requests; else what to say instead.
+    /// `machine`'s state, if it is connected; else what to say instead.
     fn served(&self, machine: &MachineId) -> Result<&MachinePrs, SharedString> {
-        let entry = self
-            .machines
-            .get(machine)
-            .ok_or_else(|| not_connected(machine))?;
-        if entry.serving == Serving::Unserved {
-            return Err(unserved(machine));
-        }
-        Ok(entry)
+        let entry = self.machines.get(machine);
+        entry.ok_or_else(|| not_connected(machine))
     }
 
     /// `machine`'s state, while it is still on the connection a request
@@ -1301,9 +1253,6 @@ impl PullRequests {
         let Some(shown) = &self.shown else {
             return;
         };
-        if self.serving(&shown.session.machine) == Some(Serving::Unserved) {
-            return;
-        }
         if arm(&mut self.show, shown, SHOW_EVERY, Self::show_now, cx) == Due::Now {
             self.show_now(cx);
         }
@@ -1366,11 +1315,11 @@ impl PullRequests {
         if missing {
             return self.deleted(&shown.session, cx);
         }
-        let before = entry.health();
+        let before = entry.failed.clone();
         let mut stored = false;
         let mut read = None;
         let mut detailed = None;
-        let refused = match entry.take(machine, answer) {
+        let refused = match entry.take(answer) {
             Ok((set, detail)) => {
                 stored = set.is_some_and(|set| entry.answered(&shown.session.id, set, asked));
                 if let Some(detail) = detail {
@@ -1385,7 +1334,7 @@ impl PullRequests {
             }
             Err(why) => Some(why),
         };
-        let mut changed = stored || entry.health() != before;
+        let mut changed = stored || entry.failed != before;
         let was_refused = match refused {
             Some(why) => self.show_refused.insert(shown.clone(), why.clone()) != Some(why),
             None => self.show_refused.remove(shown).is_some(),
@@ -1430,15 +1379,12 @@ impl PullRequests {
     }
 
     /// Lists `machine`'s listed sessions now if they are due, else once
-    /// they are; not for a daemon from before pull requests.
+    /// they are.
     fn list_when_due(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let period = self.list_period(machine);
         let Some(entry) = self.machines.get_mut(machine) else {
             return;
         };
-        if entry.serving == Serving::Unserved {
-            return;
-        }
         let then = machine.clone();
         let list = arm(
             &mut entry.list,
@@ -1465,7 +1411,7 @@ impl PullRequests {
         let Some(entry) = self.machines.get_mut(machine) else {
             return;
         };
-        if entry.list.again() || entry.serving == Serving::Unserved {
+        if entry.list.again() {
             return;
         }
         let now = cx.background_executor().now();
@@ -1515,10 +1461,10 @@ impl PullRequests {
         let Some(entry) = self.current(machine, asked) else {
             return;
         };
-        let before = entry.health();
+        let before = entry.failed.clone();
         // What the daemon refused of the list alone has no one to tell: the
         // next list asks again.
-        let answered = entry.take(machine, answer);
+        let answered = entry.take(answer);
         let mut gone = false;
         if let Ok(sets) = &answered {
             let told: HashSet<&SessionId> = sets.iter().map(|(session, _)| session).collect();
@@ -1536,7 +1482,7 @@ impl PullRequests {
                 stored.push(session);
             }
         }
-        let changed = gone || !stored.is_empty() || entry.health() != before;
+        let changed = gone || !stored.is_empty() || entry.failed != before;
         let heard = entry.failed.is_none();
         let again = entry.list.finish();
         let changed = (heard && self.left.remove(machine).is_some()) || changed;

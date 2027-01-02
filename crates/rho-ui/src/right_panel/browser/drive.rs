@@ -164,8 +164,6 @@ enum Sizing {
         asked: Option<BrowserViewport>,
         asking: Option<Task<()>>,
     },
-    /// A rho before 3.11, which keeps the tabs' size.
-    Unsupported,
 }
 
 /// The person's input to the tab on screen, on the connection it was made
@@ -325,7 +323,7 @@ impl BrowserSurface {
                     asking: None,
                 };
             }
-            sizing => self.driving.sizing = sizing,
+            sizing @ Sizing::Driving { .. } => self.driving.sizing = sizing,
         }
     }
 
@@ -357,8 +355,6 @@ impl BrowserSurface {
                     Ok(BrowserSizing::Applied) => this.size_tabs(cx),
                     // Handed back meanwhile: the next browser event says so.
                     Ok(BrowserSizing::NotDriver) => {}
-                    // The frames show scaled to fit.
-                    Ok(BrowserSizing::Unsupported) => this.driving.sizing = Sizing::Unsupported,
                     Err(error) => this.refuse(&error, cx),
                 }
             });

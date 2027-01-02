@@ -38,8 +38,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, navigation::refresh_button, outdated_item, status_mark,
-    unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, navigation::refresh_button, status_mark, unreachable_section, value,
+    Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -88,7 +88,7 @@ impl Head<'_> {
 
     /// The page of a rho that couldn't list `what` (`unread`), saying why.
     pub(super) fn unlisted<T>(self, unread: &Answer<T>, what: &str) -> Destination {
-        let status = unlisted(unread, what, &self.shown());
+        let status = unlisted(unread, what);
         self.page([Section::named("Status").items(status)])
     }
 }
@@ -341,15 +341,6 @@ impl SettingsView {
             }
         };
         let reading = head.reading;
-        if let Reading {
-            mcp: Answer::TooOld,
-            hooks: Answer::TooOld,
-            ..
-        } = reading
-        {
-            let status = too_old(&head.shown(), "its MCP servers and hooks");
-            return head.page([Section::named("Status").item(status)]);
-        }
         let machine = &head.spot.machine;
         let shown = head.shown();
         let fields = &self.configured;
@@ -393,12 +384,6 @@ impl SettingsView {
                 .map(|group| group.when(is_reading, Section::reading)),
         )
     }
-}
-
-/// The quiet line of a rho too old to list `what`, and what updates it.
-pub(super) fn too_old(shown: &Shown<'_>, what: &str) -> SettingItem {
-    let text = format!("Rho on {} is too old to list {what}.", shown.label);
-    outdated_item("configured-too-old", text, shown.machine)
 }
 
 #[derive(Clone, PartialEq)]
@@ -578,16 +563,11 @@ fn status_item(
         .item()
 }
 
-/// A section that couldn't be read: `failed`'s reason, or that the rho is
-/// too old for it, as `what` names it.
-pub(super) fn unlisted<T>(
-    listed: &Answer<T>,
-    what: &str,
-    shown: &Shown<'_>,
-) -> Option<SettingItem> {
+/// A section that couldn't be read, as `what` names it: the daemon's
+/// reason.
+pub(super) fn unlisted<T>(listed: &Answer<T>, what: &str) -> Option<SettingItem> {
     match listed {
         Answer::Listed(_) => None,
-        Answer::TooOld => Some(too_old(shown, what)),
         Answer::Failed(why) => Some(status_item(
             format!("configured-failed-{what}"),
             format!("Couldn't list {what}"),

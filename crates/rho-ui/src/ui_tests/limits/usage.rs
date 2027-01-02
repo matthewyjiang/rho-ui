@@ -268,8 +268,8 @@ fn a_partial_series_is_drawn() {
 fn gaps_and_drift() {
     let (mut ui, remote) = open("usage-gap", 2);
     tab(&mut ui, "monitor", 1);
-    ui.wait_until("old daemons", |w, _, _| {
-        is_visible(w, "usage-unsupported-local")
+    ui.wait_until("failed reads", |w, _, _| {
+        is_visible(w, "usage-unavailable-local")
     });
     let earlier = now() - chrono::TimeDelta::hours(1);
     ui.fake().answer_usage(Some(Snapshot::empty(

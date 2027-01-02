@@ -11,7 +11,7 @@ use rho_ui_core::{
     SkillFolder, SkillInfo, SkillSource, SkillsFileGetResponse,
 };
 
-use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Unsaved};
+use super::{ChangeState, Changes, Configured, MachineConfig, Unsaved};
 use crate::machines::MachineId;
 
 /// A skill, as listed for a workspace, `None` for the daemon's home.
@@ -175,7 +175,7 @@ async fn deletable(
     let Some(read) = daemon.skill_file(source, name, None).await? else {
         return Ok(None);
     };
-    let listed = daemon.skills(None).await?.ok_or_else(too_old)?;
+    let listed = daemon.skills(None).await?;
     let mut skills = listed.skills.into_iter();
     let skill = skills.find(|skill| skill.source == *source && skill.name == name);
     let Some(skill) = skill else {

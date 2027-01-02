@@ -409,6 +409,10 @@ impl From<ClientError> for DaemonError {
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::LoginBusy) => Self::LoginBusy(error.message),
+                // A method a later Rho added: the daemon's message names it.
+                Some(ErrorCode::MethodNotFound) => {
+                    Self::Refused("Rho needs an update for this.".to_owned())
+                }
                 Some(ErrorCode::ProjectTrustMismatch) => {
                     Self::Refused(hook_trust::OTHER_TRUST.to_owned())
                 }
@@ -1855,7 +1859,7 @@ impl Daemon {
     /// Fails if the daemon can't list its agents or the connection is gone.
     pub async fn leads_run_on_claude_code(&self) -> Result<bool, DaemonError> {
         let listed = self.agents(None).await?;
-        Ok((listed.iter().flat_map(|listed| &listed.agents))
+        Ok((listed.agents.iter())
             .find(|agent| agent.id == LEAD_AGENT)
             .is_some_and(|lead| lead.runtimes.contains(&Runtime::ClaudeCode.to_wire())))
     }
@@ -1878,11 +1882,14 @@ impl Daemon {
             .model
             .filter(|_| with.runtime == Runtime::Rho)
             .map(|model| SetupModel::new(model.into_wire()));
-        let mut params = SessionNewParams::new(cwd.to_path_buf(), self.session_environment())
-            .agent(agent.map(str::to_owned))
-            .setup(setup)
-            .worktree(checkout == Checkout::NewWorktree)
-            .runtime(with.runtime.external().map(Runtime::to_wire));
+        let mut params = SessionNewParams::new(
+            cwd.to_path_buf(),
+            ClientEnvironment::clone(&self.environment),
+        )
+        .agent(agent.map(str::to_owned))
+        .setup(setup)
+        .worktree(checkout == Checkout::NewWorktree)
+        .runtime(with.runtime.external().map(Runtime::to_wire));
         params.permission_mode = with.mode.map(PermissionMode::to_wire);
         if with.runtime.external().is_some() {
             params.runtime_options = with.runtime_options;
@@ -1910,12 +1917,11 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if `id` has saved nothing yet, is a fork itself or a
-    /// subagent's session, another process has it open, the daemon is
-    /// older than forks (`MethodNotFound`), or the connection is gone.
+    /// subagent's session, another process has it open, or the connection is gone.
     pub async fn fork_session(&self, id: &SessionId) -> Result<SessionSetup, DaemonError> {
         let params = SessionForkParams {
             session: id.to_wire(),
-            environment: self.session_environment(),
+            environment: ClientEnvironment::clone(&self.environment),
             setup: session_setup(),
         };
         let response = self.client.request::<methods::SessionFork>(&params).await?;
@@ -1973,11 +1979,12 @@ impl Daemon {
         attendance: Attendance,
     ) -> Result<Attached, DaemonError> {
         let (after, entry, known) = Cursor::parts(after);
-        let mut query = SessionAttachParams::new(id.to_wire(), self.session_environment())
-            .with_after(after)
-            .with_setup(session_setup())
-            .with_window(window())
-            .with_known_surfaces(known.iter().cloned());
+        let mut query =
+            SessionAttachParams::new(id.to_wire(), ClientEnvironment::clone(&self.environment))
+                .with_after(after)
+                .with_setup(session_setup())
+                .with_window(window())
+                .with_known_surfaces(known.iter().cloned());
         if attendance == Attendance::Nobody {
             query = query.unattended();
         }
@@ -2609,9 +2616,6 @@ impl Daemon {
             .await
         {
             Ok(models) => Ok(ListedModels::Listed(models)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                Ok(ListedModels::Unsupported)
-            }
             Err(error) => match DaemonError::from(error) {
                 DaemonError::Closed => Err(DaemonError::Closed),
                 error => Ok(ListedModels::Failed(error.to_string())),

@@ -17,7 +17,6 @@ impl Daemon {
             .request::<UsageHistoryRead>(&params)
             .await
             .map_err(|error| match error.error_code() {
-                Some(ErrorCode::MethodNotFound) => UsageError::Unsupported,
                 Some(
                     ErrorCode::CapabilityRequired
                     | ErrorCode::LocalOnly

@@ -36,10 +36,10 @@ use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
         report, write_program, Acted, Answers, FakeCheck, FakeDaemon, FakeUpdate, LongReplies,
-        Pose, PullRequestMethods, Script, Started, TuiJob, COMPACTED, FIVE_LEVELS, KEY_AUTH,
-        LOGIN_AUTH, OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH,
-        REFUSED_KEY, SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION,
-        UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
+        Pose, Script, Started, TuiJob, COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH,
+        OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY,
+        SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY,
+        WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -64,7 +64,7 @@ use crate::{
     },
     machines::{MachineId, MachineStatus, Place, RemoteMachine, SessionKey, Targets},
     projects::Projects,
-    pull_requests::{Serving, Shown, Which},
+    pull_requests::{Shown, Which},
     rho_install::Offer,
     right_panel::{PanelLayout, Surface, TerminalView, SYMBOLS_FONT},
     settings::{Appearance, SendKey, Settings, SmoothScroll, UiScale},
@@ -8583,51 +8583,6 @@ fn a_turn_end_reads_the_pr_afresh_and_refresh_lists_forges() {
         lists + 1,
         "only Refresh listed them again"
     );
-}
-
-/// A daemon from before pull requests is asked once a connection: its
-/// rows have no marks and its panel says to update rho, and it is asked
-/// again only once it reconnects.
-#[test]
-fn an_older_daemon_serves_no_pull_requests() {
-    let script = Script {
-        pull_requests: PullRequestMethods::Unserved,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("pull-request-unserved", script);
-    let local = MachineId::local();
-    ui.wait_until("the daemon's refusal", |_, cx, app| {
-        app.pull_requests().read(cx).serving(&local) == Some(Serving::Unserved)
-    });
-    assert_eq!(ui.fake().pull_request_lists(), 1);
-
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
-    ui.click("session-local-old");
-    ui.wait_for_session("old", |_| true);
-    ui.toggle_panel_key();
-    ui.click("open-surface-pull-request");
-    ui.wait_until("the advice to update rho", |window, _, _| {
-        is_visible(window, "pull-request-unserved")
-    });
-    ui.act(|window, _| assert!(!is_visible(window, "session-local-old-pr")));
-    ui.shot("panel");
-
-    ui.cx.advance_clock(Duration::from_mins(3));
-    ui.frame();
-    let old = SessionKey::local("old");
-    assert_eq!(ui.fake().pull_request_lists(), 1, "asked once");
-    assert_eq!(
-        shows(&ui, &old),
-        Vec::<PullRequestRead>::new(),
-        "and never to show"
-    );
-
-    ui.fake().restart();
-    ui.wait_for_daemon("a list on the next connection", |fake| {
-        fake.pull_request_lists() == 2
-    });
 }
 
 /// The Diff surface shows the uncommitted changes where the session on

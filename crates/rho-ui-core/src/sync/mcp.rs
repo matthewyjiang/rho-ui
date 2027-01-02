@@ -44,7 +44,6 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
                 why,
             )];
         }
-        Part::Lacks => return Vec::new(),
     };
     let to = target.take(&target.mcp);
     let theirs = |identity: &str| {
@@ -250,14 +249,13 @@ pub(super) fn value(side: &Side, identity: &str) -> Result<Option<McpServer>, St
         .map(McpServer::of))
 }
 
-/// Writes the servers `items` change to `target`, the machine `label`, in
+/// Writes the servers `items` change to `target` in
 /// one request against `revision`, journaled under `sync`; the secrets it
 /// doesn't keep, and the stored ones it copies, are sealed from `source`,
 /// while its servers are as they were read if any reads a stored one.
 pub(super) async fn write(
     source: Option<&Daemon>,
     target: &Daemon,
-    label: &str,
     revision: ConfigRevision,
     items: &[Planned],
     sync: &SyncId,
@@ -315,7 +313,7 @@ pub(super) async fn write(
         let source = source.ok_or_else(|| {
             DaemonError::Refused("Its secrets come from the source, which isn't here".to_owned())
         })?;
-        let export = match secrets::seal(source, target, sealed, read_at, label).await {
+        let export = match secrets::seal(source, target, sealed, read_at).await {
             // The source's servers, where a conflict here is the target's.
             Err(DaemonError::Conflict(_)) => {
                 let why =

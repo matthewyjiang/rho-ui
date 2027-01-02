@@ -576,8 +576,9 @@ impl TriggerForm {
             let _ = this.update_in(cx, |this, window, cx| {
                 match read {
                     Ok(listed) => {
-                        let listed = listed.into_iter().flat_map(|listed| listed.agents);
                         let ids = listed
+                            .agents
+                            .into_iter()
                             .filter(|agent| !agent.runtimes.is_empty())
                             .map(|agent| agent.id);
                         let base = this.base.as_ref().and_then(|base| base.agent.as_ref());

@@ -17,8 +17,7 @@ use super::{Daemon, DaemonError};
 
 impl Daemon {
     /// Every skill a session in `workspace`, or in no project, would find,
-    /// those it doesn't use included, each with why. `None` from a daemon
-    /// that predates the listing.
+    /// those it doesn't use included, each with why.
     ///
     /// # Errors
     ///
@@ -27,16 +26,12 @@ impl Daemon {
     pub async fn skills(
         &self,
         workspace: Option<&Path>,
-    ) -> Result<Option<SkillsListResponse>, DaemonError> {
+    ) -> Result<SkillsListResponse, DaemonError> {
         let params = SkillsListParams::new(
             workspace.map(Path::to_path_buf),
             ClientEnvironment::clone(&self.environment),
         );
-        match self.client.request::<methods::SkillsList>(&params).await {
-            Ok(listed) => Ok(Some(listed)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(self.client.request::<methods::SkillsList>(&params).await?)
     }
 
     /// The `SKILL.md` of the skill [`Self::skills`] lists for `workspace` as

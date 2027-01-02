@@ -3,15 +3,13 @@
 //! last, and a failure kept to its row; this machine's Rho updated through
 //! its daemon. Each machine's rho is a fake: a POSIX sh script, or on
 //! Windows, where only the tests whose fake rho [`write_updatable_rho`]
-//! writes run, a batch file. Where a test's fake rho stands for `rho
-//! update`, its daemon is from before rho 3.11 ([`older_daemon`]), which
-//! can't update rho, so rho-ui runs that.
+//! writes run, a batch file.
 
 use futures::channel::mpsc::{self, UnboundedSender};
 
 use std::{cell::Cell, rc::Rc};
 
-use rho_ui_core::fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate};
+use rho_ui_core::fake_daemon::{FakeCheck, FakeUpdate};
 
 use crate::{
     app_update::FakeRelease,
@@ -544,69 +542,6 @@ fn the_restart_waits_for_rho_updated_from_settings() {
         },
         Harness::labels_seen,
     );
-}
-
-/// Update… beside a message that Rho there is too old opens the Updates
-/// dialog on that machine: its row first, and back in the run it was left
-/// out of, which then updates it.
-#[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
-fn a_message_that_rho_is_too_old_opens_its_update() {
-    const UPDATE: &str = "configured-too-old-update";
-    let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let daemon = FakeDaemon::start(Script {
-        configured: ConfiguredMethods::Unserved,
-        ..Script::default()
-    });
-    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
-    daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
-    let machines = Machines {
-        rho: Some(write_scoop_rho(dir.path())),
-        ..Machines::default()
-    };
-    let mut ui = Harness::open_with("update-rho", daemon.target(), Some(daemon), machines);
-    let _installs = offer_app_update(&mut ui, None);
-    let local = UpdateItem::Rho(MachineId::local());
-    ui.wait_until("both updates out", |_, cx, app| {
-        entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
-    });
-    open_updates(&mut ui);
-    ui.click("update-check-local");
-    ui.click("updates-later");
-    close_dialogs(&mut ui);
-
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Tools");
-    ui.wait_until("Update…", |window, _, _| is_usable(window, UPDATE));
-    ui.shot("message");
-    ui.click(UPDATE);
-    ui.wait_until("the Updates dialog", |window, _, _| {
-        is_visible(window, "updates-dialog")
-    });
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.frame();
-    ui.shot("dialog");
-    ui.act(|window, _| {
-        assert_eq!(
-            window.find("update-check-local").checked(),
-            Some(true),
-            "back in the run"
-        );
-    });
-    let (rho, rho_ui) = (
-        ui.bounds_of("update-row-local"),
-        ui.bounds_of("update-row-app"),
-    );
-    assert!(rho.top() < rho_ui.top(), "the machine asked about is first");
-
-    ui.click("updates-update");
-    ui.wait_for_daemon("its update", |daemon| daemon.updates() == 1);
-    ui.wait_until("its row gone from what is out", move |_, cx, app| {
-        row_state(app, &local, cx) != Some(RowState::Available)
-    });
-    ui.wait_until("nothing more to do beside the message", |window, _, _| {
-        is_visible(window, "configured-too-old") && !is_visible(window, UPDATE)
-    });
 }
 
 /// A machine whose Rho is too old to connect, where `rho update` can't

@@ -19,7 +19,6 @@ pub(super) fn rows(table: Table, source: &Side, target: &Side) -> Vec<Row> {
             let name = table.name();
             return vec![Row::unread(group(table), name, name, source, why)];
         }
-        Part::Lacks => return Vec::new(),
     };
     let to = match target.take(target.table(table)) {
         Ok(to) => to,

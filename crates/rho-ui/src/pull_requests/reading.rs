@@ -8,7 +8,7 @@ use rho_ui_core::{
     PullRequestId, PullRequestSummary, PullRequestTrouble,
 };
 
-use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
+use super::{not_connected, on, PullRequests, Shown, Which};
 use crate::{
     forge,
     machines::{MachineId, SessionKey},
@@ -19,8 +19,6 @@ use crate::{
 pub(crate) enum Seen<'a> {
     /// The session's machine isn't connected, as the sentence says.
     Disconnected(SharedString),
-    /// Its daemon is from before pull requests, as the sentence says.
-    Unserved(SharedString),
     /// Not answered yet, or still looking.
     Looking,
     /// There is no PR to show, and why, as a person reads it.
@@ -29,11 +27,10 @@ pub(crate) enum Seen<'a> {
 }
 
 impl Seen<'_> {
-    /// Whether the daemon can be asked about it: its machine is connected,
-    /// and the daemon isn't from before pull requests.
+    /// Whether the daemon can be asked about it: its machine is connected.
     pub(crate) fn asks(&self) -> bool {
         match self {
-            Seen::Disconnected(_) | Seen::Unserved(_) => false,
+            Seen::Disconnected(_) => false,
             Seen::Looking | Seen::Nothing(_) | Seen::Pr(_) => true,
         }
     }
@@ -62,9 +59,6 @@ impl PullRequests {
         let Some(entry) = self.machines.get(machine) else {
             return only(Seen::Disconnected(not_connected(machine)));
         };
-        if entry.serving == Serving::Unserved {
-            return only(Seen::Unserved(unserved(machine)));
-        }
         let refused = self
             .show_refused
             .get(shown)

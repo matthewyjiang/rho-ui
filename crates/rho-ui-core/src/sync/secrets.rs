@@ -157,7 +157,7 @@ async fn compared(
     if items.is_empty() {
         return Ok(HashMap::new());
     }
-    let export = seal(source, target, items, mcp_revision, label).await?;
+    let export = seal(source, target, items, mcp_revision).await?;
     let mut held: HashMap<SecretItem, Held> = export
         .missing
         .into_iter()
@@ -181,8 +181,8 @@ async fn compared(
     Ok(held)
 }
 
-/// Seals `source`'s values of `items` to a fresh one-time key of `target`,
-/// the machine `label`; one key opens one bundle. Stored secrets need
+/// Seals `source`'s values of `items` to a fresh one-time key of `target`;
+/// one key opens one bundle. Stored secrets need
 /// `mcp_revision`, which the source's servers were read at: once they
 /// changed, it fails with [`DaemonError::Conflict`].
 pub(super) async fn seal(
@@ -190,11 +190,7 @@ pub(super) async fn seal(
     target: &Daemon,
     items: Vec<SecretItem>,
     mcp_revision: Option<ConfigRevision>,
-    label: &str,
 ) -> Result<SyncExportResponse, DaemonError> {
-    let recipient = target
-        .sync_recipient()
-        .await?
-        .ok_or_else(|| DaemonError::Refused(format!("Rho on {label} is too old to take this")))?;
+    let recipient = target.sync_recipient().await?;
     source.sync_export(recipient, items, mcp_revision).await
 }

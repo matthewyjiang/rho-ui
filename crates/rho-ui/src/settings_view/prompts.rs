@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    configured::{too_old, unlisted, Shown},
+    configured::{unlisted, Shown},
     controls::{Controls, Opens},
     detailed::DetailedRow,
     navigation::add_button,
@@ -60,12 +60,6 @@ impl SettingsView {
             Err(page) => return *page,
         };
         let shown = head.shown();
-        if let (Answer::TooOld, _) | (_, Answer::TooOld) =
-            (&head.reading.instructions, &head.reading.prompts)
-        {
-            let status = too_old(&shown, "its global instructions and prompt templates");
-            return head.page([Section::new().item(status)]);
-        }
         let project = head.spot.workspace.as_deref().map(folder_name);
         let rows = Rows {
             configured: head.configured,
@@ -79,8 +73,8 @@ impl SettingsView {
             .item(rows.instructions(&head.reading.instructions));
         let (templates, skipped) = match &head.reading.prompts {
             Answer::Listed(listed) => rows.templates(listed),
-            unread => {
-                let status = unlisted(unread, "prompt templates", &shown);
+            unread @ Answer::Failed(_) => {
+                let status = unlisted(unread, "prompt templates");
                 (Section::named("Prompt templates").items(status), None)
             }
         };
@@ -89,7 +83,7 @@ impl SettingsView {
             Answer::Listed(listed) => models
                 .action(&["Add a prompt"], rows.add_model_prompt())
                 .items(rows.model_prompts(listed)),
-            unread => models.items(unlisted(unread, "per-model prompts", &shown)),
+            unread @ Answer::Failed(_) => models.items(unlisted(unread, "per-model prompts")),
         };
         head.page([instructions, templates, models].into_iter().chain(skipped))
     }
@@ -127,7 +121,6 @@ impl Rows<'_> {
         let details = "instructions/details";
         let read = match read {
             Answer::Listed(read) => read,
-            Answer::TooOld => return too_old(self.shown, "its global instructions"),
             Answer::Failed(why) => {
                 let status = |_: &RenderOptions, _: &mut Window, cx: &mut App| {
                     let label = format!("{INSTRUCTIONS}: Not read");

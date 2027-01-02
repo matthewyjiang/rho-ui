@@ -79,9 +79,7 @@ use crate::{
         SessionDeleted, Shown, Which,
     },
     settings_view::AddForge,
-    time,
-    updates::UpdateRho,
-    web_link, wide_tables,
+    time, web_link, wide_tables,
     workspaces::Workspaces,
 };
 
@@ -1007,7 +1005,7 @@ impl Render for PullRequestSurface {
         // Why what shows may be stale: what this surface was just refused
         // first, then what the reading says.
         let trouble = match &reading.seen {
-            Seen::Disconnected(_) | Seen::Unserved(_) => None,
+            Seen::Disconnected(_) => None,
             Seen::Looking | Seen::Nothing(_) | Seen::Pr(_) => self
                 .pr()
                 .and_then(|pr| pr.unlinking.refusal())
@@ -1017,19 +1015,6 @@ impl Render for PullRequestSurface {
         let mut head = None;
         let content = match &reading.seen {
             Seen::Disconnected(text) => Some(message_with_action(text.clone(), None, None)),
-            Seen::Unserved(text) => Some(
-                div()
-                    .id("pull-request-unserved")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .h_full()
-                    .child(message_with_action(
-                        text.clone(),
-                        None,
-                        Some(UpdateRho::new("pull-request", &self.at().machine).into_any_element()),
-                    ))
-                    .into_any_element(),
-            ),
             // The trouble says why there is nothing yet.
             Seen::Looking if trouble.is_some() => None,
             Seen::Looking => Some(message_with_action(

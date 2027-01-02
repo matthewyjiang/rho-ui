@@ -22,8 +22,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects the request, as a rho too old to sign
-    /// in through, or the connection is gone.
+    /// Fails if the daemon rejects the request, or the connection is gone.
     pub async fn auths(&self) -> Result<Vec<AuthSummary>, DaemonError> {
         let params = AuthListParams {
             environment: ClientEnvironment::clone(&self.environment),
