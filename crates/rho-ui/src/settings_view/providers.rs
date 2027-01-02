@@ -1,8 +1,8 @@
-//! The Providers page: Add provider and any sign-ins in progress, then
-//! the profiles already connected to this machine's Rho, each with Sign out.
-//! One picked there joins the list to be signed in (see
-//! [`crate::sign_in`]), and leaves it again if removed first; a profile
-//! signed out goes back to the menu. Below, Refresh models fetches the
+//! The Providers page: Add provider, then what is connected to this
+//! machine's Rho, each with Edit, where it has settings, and Sign out.
+//! Add provider and Edit open rho's own form for it in a dialog
+//! ([`crate::provider_form`]); a login started elsewhere, as from a session,
+//! shows here too until it ends. Below, Refresh models fetches the
 //! model lists again (`providers/models.rs`), and the credential store Rho
 //! keeps sign-ins in can be changed unless `RHO_CREDENTIAL_STORE` chooses
 //! it.
@@ -15,7 +15,7 @@
 mod limits;
 mod models;
 
-pub(crate) mod wizard;
+pub(crate) mod monitor;
 
 use std::collections::BTreeMap;
 
@@ -25,111 +25,42 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, InputState},
     setting::{SettingField, SettingItem},
     v_flex, Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
-    Window,
+    App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{
     is_aws_login, AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
-    Daemon, StoreSelectedBy,
+    ProviderEntry, SetupInput, SetupMethod, StoreSelectedBy,
 };
 
 use super::{
-    outdated_item, reverting,
     rho::choices::{self, Choice},
     status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
-    auths::{Auths, Login, Profiles},
-    bedrock_form::{asks_region, BedrockForm, FormState},
+    auths::{Auths, Login, Profiles, Providers},
     confirm::{Confirmation, Stakes},
     design::space,
     machines::{MachineId, Machines},
     model_refresh::ModelRefresh,
-    sign_in,
+    provider_form, sign_in,
 };
 
-/// The page's own state: the profiles being added.
+/// The page's own state.
 pub(super) struct ProvidersFields {
     /// Every machine's sign-ins, which Tools → MCP signs servers in with
     /// too.
     pub(super) auths: Entity<Auths>,
-    adding: BTreeMap<MachineId, Vec<Adding>>,
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     quota: Option<limits::Quota>,
-
-    wizard: Option<wizard::Wizard>,
-    load: Option<wizard::Load>,
+    monitor: Option<monitor::Monitor>,
     _subscriptions: [Subscription; 3],
-}
-
-/// A signed-out profile listed to be signed in: one picked from Add
-/// provider, or with a login under way. It stays until it is signed in or
-/// removed.
-struct Adding {
-    auth: String,
-    draft: Option<Draft>,
-}
-
-struct Draft {
-    daemon: Daemon,
-    provider: String,
-    kind: AuthKind,
-    input: InputDraft,
-}
-
-enum InputDraft {
-    Key(KeyInput),
-    Bedrock(Entity<FormState>),
-}
-
-/// The key box of one API-key profile.
-struct KeyInput {
-    state: Entity<InputState>,
-    _subscription: Subscription,
-}
-
-impl KeyInput {
-    /// A key box for `auth` on `machine`, which Enter saves.
-    fn new(
-        machine: &MachineId,
-        profile: &AuthSummary,
-        window: &mut Window,
-        cx: &mut Context<'_, SettingsView>,
-    ) -> Self {
-        let state = sign_in::key_box("API key", window, cx);
-        let (saved_machine, saved_auth) = (machine.clone(), profile.auth.clone());
-        let subscription = cx.subscribe_in(
-            &state,
-            window,
-            move |this, key, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let auths = this.providers.auths.clone();
-                    // The row's Save, greyed while empty or busy, says why.
-                    let _ = sign_in::save_key(
-                        &auths,
-                        &saved_machine,
-                        &saved_auth,
-                        key,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-            },
-        );
-        Self {
-            state,
-            _subscription: subscription,
-        }
-    }
 }
 
 impl ProvidersFields {
@@ -147,126 +78,20 @@ impl ProvidersFields {
         ];
         Self {
             auths,
-            adding: BTreeMap::new(),
             model_refreshes: BTreeMap::new(),
             quota: None,
-
-            wizard: None,
-            load: None,
+            monitor: None,
             _subscriptions: subscriptions,
         }
     }
 }
 
 impl SettingsView {
-    /// Keeps the profiles being added those of `machine` that are still
-    /// signed out, with any whose login is under way, as one started from
-    /// a session is.
-    fn sync_adding(&mut self, machine: &MachineId, cx: &App) {
-        let fields = &mut self.providers;
-        let auths = fields.auths.read(cx);
-        // A draft belongs to one profile on one connection. Never offer it
-        // to a replacement machine that inherited the same sidebar name.
-        fields.adding.retain(|id, rows| {
-            let Some(daemon) = auths.daemon(id) else {
-                return false;
-            };
-            if matches!(auths.profiles(id), Some(Profiles::Ready(_))) {
-                rows.retain(|row| {
-                    auths.profile(id, &row.auth).is_some_and(|profile| {
-                        profile.status != AuthStatus::SignedIn
-                            && row.draft.as_ref().is_none_or(|draft| {
-                                draft.daemon.is_same_connection(&daemon)
-                                    && draft.provider == profile.provider
-                                    && draft.kind == profile.kind
-                                    && asks_region(profile)
-                                        == matches!(draft.input, InputDraft::Bedrock(_))
-                            })
-                    })
-                });
-            }
-            !rows.is_empty()
-        });
-        if let Some(auth) = auths.login(machine).and_then(Login::auth) {
-            let rows = fields.adding.entry(machine.clone()).or_default();
-            if !rows.iter().any(|adding| adding.auth == auth)
-                && auths
-                    .profile(machine, auth)
-                    .is_some_and(|p| p.status != AuthStatus::SignedIn)
-            {
-                rows.push(Adding {
-                    auth: auth.to_owned(),
-                    draft: None,
-                });
-            }
-        }
-    }
-
-    /// Lists `profile` of `machine`, picked from Add provider, to be signed
-    /// in: an API key's box takes the keyboard, and a login starts, unless it
-    /// asks for a region first.
-    fn add_provider(
-        &mut self,
-        machine: &MachineId,
-        profile: &AuthSummary,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let draft = if asks_region(profile) || profile.kind == AuthKind::ApiKey {
-            let auths = &self.providers.auths;
-            let Some(daemon) = auths.read(cx).daemon(machine) else {
-                return;
-            };
-            let input = if asks_region(profile) {
-                InputDraft::Bedrock(
-                    cx.new(|cx| BedrockForm::state(auths, machine, profile, window, cx)),
-                )
-            } else {
-                let key = KeyInput::new(machine, profile, window, cx);
-                key.state.update(cx, |input, cx| input.focus(window, cx));
-                InputDraft::Key(key)
-            };
-            Some(Draft {
-                daemon,
-                provider: profile.provider.clone(),
-                kind: profile.kind,
-                input,
-            })
-        } else {
-            self.providers.auths.update(cx, |auths, cx| {
-                auths.login_to(machine, &profile.auth, None, cx);
-            });
-            None
-        };
-        self.providers
-            .adding
-            .entry(machine.clone())
-            .or_default()
-            .push(Adding {
-                auth: profile.auth.clone(),
-                draft,
-            });
-        cx.notify();
-    }
-
-    /// Takes `auth`, not signed in after all, back off the list, with what
-    /// came of its last try.
-    fn remove_provider(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
-        if let Some(rows) = self.providers.adding.get_mut(machine) {
-            rows.retain(|adding| adding.auth != auth);
-        }
-        self.providers
-            .auths
-            .update(cx, |auths, cx| auths.dismiss(machine, auth, cx));
-        cx.notify();
-    }
-
     /// Reconcile requests even when All machines replaces the provider page.
     pub(super) fn sync_providers(&mut self, cx: &mut Context<'_, Self>) {
         let machine = self.machine(cx);
         self.sync_quota(&machine, cx);
-        self.sync_wizard(&machine, cx);
-        self.sync_adding(&machine, cx);
+        self.sync_monitor(&machine, cx);
     }
 
     pub(super) fn providers_page(
@@ -304,78 +129,67 @@ impl SettingsView {
             }
         };
 
-        let wizard = self.providers.wizard.as_ref();
-
-        let loading = self
-            .providers
-            .load
-            .as_ref()
-            .is_some_and(wizard::Load::reading);
-        let profiles = profiles
+        let entries = match auths.providers(&machine) {
+            Some(Providers::Ready(entries)) => &entries[..],
+            _ => &[],
+        };
+        let logging_in = auths.login(&machine).and_then(Login::auth);
+        let connected: Vec<_> = profiles
             .iter()
-            .filter(|profile| (!loading && wizard.is_none()) || profile.provider != "cliproxyapi");
-        let adding = self
-            .providers
-            .adding
-            .get(&machine)
-            .map_or(&[][..], Vec::as_slice);
-        let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
-        let offered: Vec<AuthSummary> = profiles
-            .clone()
-            .filter(|profile| profile.status != AuthStatus::SignedIn && !is_adding(profile))
-            .filter(|profile| matches!(profile.kind, AuthKind::ApiKey | AuthKind::Login))
-            .cloned()
-            .collect();
-        let mut setup = Vec::new();
-        setup.extend(add_item(&machine, offered, view.clone(), wizard));
-        // Newest first, directly below the picker that focused its input.
-        setup.extend(adding.iter().rev().filter_map(|adding| {
-            let profile = profiles
-                .clone()
-                .find(|profile| profile.auth == adding.auth)?;
-            Some(self.profile_item(&machine, profile, &view, cx))
-        }));
-
-        let editor = wizard.and_then(|w| w.section(&view));
-        let connected: Vec<_> = wizard
-            .and_then(|w| w.connected(&view, auths))
-            .into_iter()
+            .filter(|profile| {
+                profile.status == AuthStatus::SignedIn || logging_in == Some(profile.auth.as_str())
+            })
+            .map(|profile| {
+                let edit = edit_of(entries, &profile.provider);
+                self.profile_item(&machine, profile, edit, &view, cx)
+            })
+            // A server that needs no key has no profile to show it.
             .chain(
-                profiles
-                    .filter(|profile| profile.status == AuthStatus::SignedIn)
-                    .map(|profile| self.profile_item(&machine, profile, &view, cx)),
+                edits(entries)
+                    .filter(|(_, method)| {
+                        !profiles.iter().any(|profile| {
+                            profile.status == AuthStatus::SignedIn
+                                && method.provider.as_ref() == Some(&profile.provider)
+                        })
+                    })
+                    .map(|edit| self.server_item(&machine, edit, &view, cx)),
             )
             .collect();
-        if setup.is_empty() && connected.is_empty() && editor.is_none() {
-            page = page.group(status(format!("Rho on {label} has no providers.")));
+        let setup = add_item(
+            &machine,
+            entries,
+            profiles,
+            &self.providers.auths,
+            view.clone(),
+        );
+        if setup.is_none() && connected.is_empty() {
+            page = match auths.providers(&machine) {
+                None | Some(Providers::Reading) => {
+                    page.group(status(format!("Loading providers on {label}…")).reading())
+                }
+                Some(Providers::Failed(why)) => {
+                    page.group(status(format!("Couldn't load providers on {label}: {why}")))
+                }
+                Some(Providers::Ready(_)) => {
+                    page.group(status(format!("Rho on {label} has no providers.")))
+                }
+            };
         }
-        page = page.groups(editor);
+        let monitor = self.providers.monitor.as_ref();
+        page = page.groups(monitor.and_then(|monitor| monitor.section(&view)));
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
         }
-        if !setup.is_empty() {
-            page = page.group(Section::new().items(setup));
+        if let Some(setup) = setup {
+            page = page.group(Section::new().item(setup));
         }
 
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
         let store = Section::new().items(store);
-        page = page
-            .groups(quota)
-            .group(store.when(self.is_reading_proxy(), Section::reading));
-        if let Some(load) = &self.providers.load {
-            if let Some(problem) = load.problem {
-                let text = format!("CLIProxyAPI: {}", problem.words());
-                page = page.group(match problem {
-                    wizard::Problem::OlderRho => {
-                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
-                    }
-                    wizard::Problem::Said(_) => status(text),
-                });
-            }
-        }
-        page
+        page.groups(quota)
+            .group(store.when(self.is_reading_proxy(), Section::reading))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other
@@ -404,11 +218,10 @@ impl SettingsView {
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);
-        let changeable = !self.providers.auths.read(cx).changing_profile(machine)
-            && matches!(
-                store.selected_by,
-                StoreSelectedBy::Default | StoreSelectedBy::Config
-            );
+        let changeable = matches!(
+            store.selected_by,
+            StoreSelectedBy::Default | StoreSelectedBy::Config
+        );
         let mut axis = Axis::Horizontal;
         let field = match known {
             Some(&(_, current, name)) if changeable => {
@@ -420,10 +233,7 @@ impl SettingsView {
                 } else {
                     current.into()
                 };
-                let choices = STORES.map(|(_, value, name)| Choice {
-                    value: value.into(),
-                    label: name.into(),
-                });
+                let choices = STORES.map(|(_, value, name)| Choice::new(value, name));
                 let layout = choices::layout(&choices, window, cx);
                 if layout == choices::Layout::Stacked {
                     axis = Axis::Vertical;
@@ -431,7 +241,6 @@ impl SettingsView {
                 let auths = self.providers.auths.clone();
                 let target = machine.clone();
 
-                let view = cx.entity().downgrade();
                 choices::field(
                     "providers-store".into(),
                     "Credential store".into(),
@@ -445,12 +254,6 @@ impl SettingsView {
                         else {
                             return;
                         };
-
-                        let _ = view.update(cx, |this, _| {
-                            if let Some(wizard) = &mut this.providers.wizard {
-                                wizard.review_store();
-                            }
-                        });
                         auths.update(cx, |auths, cx| auths.choose_store(&target, kind, cx));
                     },
                 )
@@ -466,135 +269,199 @@ impl SettingsView {
         )
     }
 
-    fn profile_inputs(
-        &self,
-        machine: &MachineId,
-        profile: &AuthSummary,
-    ) -> (Option<Entity<InputState>>, Option<Entity<FormState>>) {
-        let draft = self
-            .providers
-            .adding
-            .get(machine)
-            .into_iter()
-            .flatten()
-            .find(|adding| adding.auth == profile.auth)
-            .and_then(|adding| adding.draft.as_ref());
-        match draft.map(|draft| &draft.input) {
-            Some(InputDraft::Key(key)) => (Some(key.state.clone()), None),
-            Some(InputDraft::Bedrock(form)) => (None, Some(form.clone())),
-            None => (None, None),
-        }
-    }
-
-    /// One listed profile: its label, provider and how it signs in, with
-    /// Sign out once signed in, else the controls that sign it in and a
-    /// button that takes it off the list. A login under way takes the
-    /// row's whole width, for its page and code.
+    /// One connected profile: its label, provider and how it signs in, with
+    /// Edit if its provider has settings (`edit`), and Sign out. A login
+    /// under way takes the row's whole width, for its page and code.
     fn profile_item(
         &self,
         machine: &MachineId,
         profile: &AuthSummary,
+        edit: Option<Offered<'_>>,
         view: &WeakEntity<Self>,
         cx: &App,
     ) -> SettingItem {
         let auths = &self.providers.auths;
         let ids = format!("providers-{}", profile.auth);
-        let state = auths.read(cx);
-        let note = state.note(machine, &profile.auth).cloned();
-        let logging_in = state
-            .login(machine)
-            .is_some_and(|login| login.auth() == Some(profile.auth.as_str()));
-        let action = if profile.status == AuthStatus::SignedIn {
-            "sign out"
-        } else {
-            "sign in"
-        };
-        let keyword = profile_keyword(profile);
+        let note = auths.read(cx).note(machine, &profile.auth).cloned();
+        let logging_in = auths.read(cx).login(machine).and_then(Login::auth);
+        let logging_in = logging_in == Some(profile.auth.as_str());
         let description = if names_method(profile) {
             profile.provider.clone()
         } else {
             format!("{} · {}", profile.provider, how(profile.kind))
         };
-        let title = SharedString::from(profile.label.clone());
-        let (key, bedrock) = self.profile_inputs(machine, profile);
-        let full_width = logging_in || key.is_some() || asks_region(profile);
-        // Sign in again beside Sign out takes more.
-        let width = if is_aws_login(profile) {
-            CONTROL_REMS + 4.
-        } else {
-            CONTROL_REMS
+        let item = {
+            let title = SharedString::from(profile.label.clone());
+            let keywords = [
+                profile_keyword(profile),
+                "sign-ins".into(),
+                "sign out".into(),
+            ];
+            let buttons = edit.map(|edit| self.server_buttons(machine, edit, view, cx));
+            let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
+            let field = SettingField::render(move |options, _, cx| {
+                let size = options.size();
+                let controls = sign_in::login_under_way(&ids, &auths, &machine, &profile, size, cx)
+                    .unwrap_or_else(|| {
+                        signed_in(&ids, &auths, &machine, &profile, buttons.as_ref(), size, cx)
+                    });
+                v_flex()
+                    .id(SharedString::from(ids.clone()))
+                    .test_support()
+                    .gap_1()
+                    .max_w_full()
+                    .child(controls)
+                    .when_some(note.as_ref(), |this, note| {
+                        this.child(sign_in::note_line(&ids, note, cx))
+                    })
+            });
+            SettingItem::new(title, field)
+                .description(description)
+                .keywords(keywords)
         };
-        let (auths, machine, profile, view) = (
-            auths.clone(),
-            machine.clone(),
-            profile.clone(),
-            view.clone(),
-        );
-        let field = SettingField::render(move |options, _, cx| {
-            let size = options.size();
-            let controls = if profile.status == AuthStatus::SignedIn && !logging_in {
-                signed_in(&ids, &auths, &machine, &profile, size, cx)
-            } else {
-                let controls = if let Some(state) = &bedrock {
-                    BedrockForm {
-                        ids: ids.clone().into(),
-                        auths: auths.clone(),
-                        machine: machine.clone(),
-                        profile: profile.clone(),
-                        size,
-                    }
-                    .controls(state, cx)
-                } else {
-                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx)
-                };
-                let controls = match &key {
-                    Some(key) => reverting(key, |_| SharedString::default(), controls),
-                    None => div().child(controls),
-                };
-                // Cancel ends a login; only then can the row go.
-                let remove = (!logging_in).then(|| {
-                    let busy = auths.read(cx).is_busy(&machine, &profile.auth);
-                    let (view, machine, auth) =
-                        (view.clone(), machine.clone(), profile.auth.clone());
-                    Button::new(SharedString::from(format!("{ids}-remove")))
-                        .ghost()
-                        .with_size(size)
-                        .icon(Lucide::Close)
-                        .tooltip("Remove from list")
-                        .accessibility_label("Remove")
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.remove_provider(&machine, &auth, cx);
-                            });
-                        })
-                });
-                h_flex()
-                    .gap(space::SIBLING)
-                    // Beside the boxes, not between them and their names.
-                    .when(asks_region(&profile), gpui_kit::Styled::items_end)
-                    .child(controls.flex_1().min_w_0())
-                    .children(remove)
-                    .into_any_element()
-            };
-            v_flex()
-                .id(SharedString::from(ids.clone()))
-                .test_support()
-                .gap_1()
-                .when(!full_width, |this| this.w(rems(width)).max_w_full())
-                .child(controls)
-                .when_some(note.as_ref(), |this, note| {
-                    this.child(sign_in::note_line(&ids, note, cx))
-                })
-        });
-        let item = SettingItem::new(title, field)
-            .description(description)
-            .keywords([keyword, "sign-ins".into(), action.into()]);
-        if full_width {
+        if logging_in {
             item.layout(Axis::Vertical)
         } else {
             item
         }
+    }
+
+    /// A server that is set up without a key: its name and address, with
+    /// Edit.
+    fn server_item(
+        &self,
+        machine: &MachineId,
+        edit: Offered<'_>,
+        view: &WeakEntity<Self>,
+        cx: &App,
+    ) -> SettingItem {
+        let (entry, method) = edit;
+        let buttons = self.server_buttons(machine, edit, view, cx);
+        let field = SettingField::render(move |options, _, _| {
+            h_flex()
+                .gap(space::SIBLING)
+                .justify_end()
+                .children(buttons.draw(options.size()))
+        });
+        let item = SettingItem::new(SharedString::from(entry.name.clone()), field)
+            .keywords([SharedString::from(entry.id.clone()), "edit".into()]);
+        match address_of(method) {
+            Some(address) => item.description(address.to_owned()),
+            None => item,
+        }
+    }
+
+    /// Edit, and Set up quotas where `CLIProxyAPI`'s can be.
+    fn server_buttons(
+        &self,
+        machine: &MachineId,
+        (entry, method): Offered<'_>,
+        view: &WeakEntity<Self>,
+        cx: &App,
+    ) -> ServerButtons {
+        let auths = &self.providers.auths;
+        let local = machine.is_local()
+            && auths
+                .read(cx)
+                .daemon(machine)
+                .is_some_and(|daemon| daemon.can_setup_monitor());
+        let quotas = (local && method.provider.as_deref() == Some("cliproxyapi"))
+            .then(|| address_of(method))
+            .flatten()
+            .map(|base| {
+                (
+                    view.clone(),
+                    base.to_owned(),
+                    self.providers.monitor.is_some(),
+                )
+            });
+        ServerButtons {
+            auths: auths.clone(),
+            machine: machine.clone(),
+            entry: entry.clone(),
+            method: method.clone(),
+            quotas,
+        }
+    }
+}
+
+/// A provider, and one of its forms.
+type Offered<'a> = (&'a ProviderEntry, &'a SetupMethod);
+
+/// The forms that change a server already set up.
+fn edits(entries: &[ProviderEntry]) -> impl Iterator<Item = Offered<'_>> {
+    entries.iter().flat_map(|entry| {
+        (entry.setup.methods.iter())
+            .filter(|method| method.edit && provider_form::draws(method))
+            .map(move |method| (entry, method))
+    })
+}
+
+/// The form that changes rho provider `provider`, if it is such a server.
+fn edit_of<'a>(entries: &'a [ProviderEntry], provider: &str) -> Option<Offered<'a>> {
+    let reaches = |(_, method): &Offered<'_>| {
+        method.provider.as_deref() == Some(provider)
+            && (method.edit || address_of(method).is_some())
+            && provider_form::draws(method)
+    };
+    entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .setup
+                .methods
+                .iter()
+                .map(move |method| (entry, method))
+        })
+        .find(reaches)
+}
+
+/// The address `method`'s form opens with.
+fn address_of(method: &SetupMethod) -> Option<&str> {
+    method.fields.iter().find_map(|field| match &field.input {
+        SetupInput::Address { default, .. } => default.as_deref(),
+        _ => None,
+    })
+}
+
+/// What a connected server's row has beside Sign out.
+struct ServerButtons {
+    auths: Entity<Auths>,
+    machine: MachineId,
+    entry: ProviderEntry,
+    method: SetupMethod,
+    /// The address quotas can be set up for, and whether that is under way.
+    quotas: Option<(WeakEntity<SettingsView>, String, bool)>,
+}
+
+impl ServerButtons {
+    fn draw(&self, size: Size) -> Vec<Button> {
+        let id = |what| SharedString::from(format!("providers-{}-{what}", self.method.id));
+        let (auths, machine) = (self.auths.clone(), self.machine.clone());
+        let (entry, method) = (self.entry.clone(), self.method.clone());
+        let edit = Button::new(id("edit"))
+            .outline()
+            .with_size(size)
+            .label("Edit…")
+            .accessibility_label(method.label.clone())
+            .on_click(move |_, window, cx| {
+                provider_form::open(&auths, &machine, &entry, &method, window, cx);
+            });
+        let quotas = self.quotas.clone().map(|(view, base, busy)| {
+            let machine = self.machine.clone();
+            Button::new(id("quotas"))
+                .outline()
+                .with_size(size)
+                .label("Set up quotas…")
+                .disabled(busy)
+                .on_click(move |_, window, cx| {
+                    let base = base.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.set_up_monitor(&machine, base, window, cx);
+                    });
+                })
+        });
+        std::iter::once(edit).chain(quotas).collect()
     }
 }
 
@@ -614,63 +481,87 @@ fn names_method(profile: &AuthSummary) -> bool {
         .contains(&how(profile.kind).to_lowercase())
 }
 
-/// Add provider: a menu of `offered`, the profiles of `machine` neither
-/// signed in nor being added, accounts first, then API keys. The page's
-/// search finds it by any of them.
+/// Add provider: a menu of every way to connect one of `entries` that isn't
+/// signed in, by name and a server of your own last, which opens its form.
+/// Rho's own order, popular first, is for a setup without a search. The
+/// page's search finds it by any of them.
 fn add_item(
     machine: &MachineId,
-    mut offered: Vec<AuthSummary>,
+    entries: &[ProviderEntry],
+    profiles: &[AuthSummary],
+    auths: &Entity<Auths>,
     view: WeakEntity<SettingsView>,
-    wizard: Option<&wizard::Wizard>,
 ) -> Option<SettingItem> {
-    let keywords: Vec<_> = offered
-        .iter()
-        .flat_map(|profile| [profile_keyword(profile), profile.label.clone().into()])
-        .collect();
-
-    offered.sort_by_key(|profile| profile.kind != AuthKind::Login);
-    let items: Vec<_> = offered
-        .into_iter()
-        .map(|profile| Choice {
-            label: if names_method(&profile) {
-                profile.label.into()
-            } else {
-                format!("{} · {}", profile.label, how(profile.kind)).into()
-            },
-            value: profile.auth.into(),
+    let signed_in = |method: &SetupMethod| {
+        profiles.iter().any(|profile| {
+            profile.status == AuthStatus::SignedIn && method.auth.as_ref() == Some(&profile.auth)
         })
+    };
+    let offered: Vec<Offered<'_>> = entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .setup
+                .methods
+                .iter()
+                .map(move |method| (entry, method))
+        })
+        .filter(|(_, method)| !method.edit && provider_form::draws(method) && !signed_in(method))
         .collect();
-
-    let (items, keywords, open) = wizard::offer(wizard, items, keywords, &view);
-    if items.is_empty() {
+    if offered.is_empty() {
         return None;
     }
-    let target = machine.clone();
+    let keywords: Vec<SharedString> = offered
+        .iter()
+        .flat_map(|(entry, method)| {
+            [
+                entry.name.clone().into(),
+                entry.id.clone().into(),
+                method.label.clone().into(),
+            ]
+        })
+        .collect();
+    let mut items: Vec<_> = offered
+        .iter()
+        .map(|(entry, method)| {
+            let label = if entry.setup.methods.len() > 1 {
+                format!("{} · {}", entry.name, method.label)
+            } else {
+                entry.name.clone()
+            };
+            let choice = Choice::new(method.id.clone(), label);
+            // Only adding a server has no provider yet.
+            if method.provider.is_none() {
+                choice.last()
+            } else {
+                choice
+            }
+        })
+        .collect();
+    items.sort_by_cached_key(|item| item.label.to_lowercase());
+    let (target, auths) = (machine.clone(), auths.clone());
     let field = choices::field(
         "providers-add".into(),
         "Add provider".into(),
         machine,
         items,
         None,
-        move |auth, window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if let Some(open) = &open {
-                    if open.pick(auth, this, window, cx) {
-                        return;
-                    }
-                }
-                let profile = this
-                    .providers
-                    .auths
-                    .read(cx)
-                    .profile(&target, auth)
-                    .cloned();
-                if let Some(profile) = profile.filter(|p| p.status != AuthStatus::SignedIn) {
+        move |picked, window, cx| {
+            let Some(Providers::Ready(entries)) = auths.read(cx).providers(&target) else {
+                return;
+            };
+            let found = entries.iter().find_map(|entry| {
+                let method = (entry.setup.methods.iter()).find(|it| it.id == picked.as_ref())?;
+                Some((entry.clone(), method.clone()))
+            });
+            if let Some((entry, method)) = found {
+                // The provider added would be hidden by what found this menu.
+                let _ = view.update(cx, |this, cx| {
                     this.panel
                         .update(cx, |panel, cx| panel.set_query("", window, cx));
-                    this.add_provider(&target, &profile, window, cx);
-                }
-            });
+                });
+                provider_form::open(&auths, &target, &entry, &method, window, cx);
+            }
         },
     );
     Some(
@@ -688,12 +579,13 @@ fn profile_keyword(profile: &AuthSummary) -> SharedString {
 }
 
 /// A signed-in profile's row: that it is, Sign in again for an AWS login,
-/// and Sign out, at `size`, which asks before it deletes an API key: a login is easy to redo.
+/// `edit` for a server, and Sign out, at `size`, which asks before it deletes an API key: a login is easy to redo.
 fn signed_in(
     ids: &str,
     auths: &Entity<Auths>,
     machine: &MachineId,
     profile: &AuthSummary,
+    edit: Option<&ServerButtons>,
     size: Size,
     cx: &App,
 ) -> gpui_kit::AnyElement {
@@ -719,6 +611,7 @@ fn signed_in(
             cx,
         ))
         .children(again)
+        .children(edit.into_iter().flat_map(|edit| edit.draw(size)))
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
                 .outline()

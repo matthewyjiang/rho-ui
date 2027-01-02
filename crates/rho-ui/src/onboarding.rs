@@ -20,35 +20,33 @@ pub(crate) mod view;
 
 use std::collections::BTreeSet;
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, SharedString,
-    Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription,
+    Task, Window,
 };
 use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, BedrockSetup, Daemon, DaemonError, ModelRef, PermissionMode, Runtime,
-    RuntimeInfo, RuntimeSignInState, CONVERSATION_MODEL,
+    AuthStatus, Daemon, ModelRef, PermissionMode, Runtime, RuntimeInfo, RuntimeSignInState,
+    CONVERSATION_MODEL,
 };
 
 use crate::agent_sign_in::{AgentSignIn, Over};
 use crate::auths::agents::asks_freely;
-use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
-use crate::bedrock_form::AwsFields;
+use crate::auths::{Auths, AuthsEvent, Profiles, Providers};
 use crate::experimental;
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
+use crate::provider_form::{self, FormEvent, ProviderForm};
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, Model, RhoSettings};
 use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::settings::Settings;
-use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, KnownSignIn, Method,
-    MethodKind, Models, Place, Presence, Provider, Rho, Scope, Step,
+    Agent, Effect, Event, Facts, Journey, KnownSignIn, Method, Models, Place, Presence, Provider,
+    Rho, Scope, Step,
 };
 
 /// The agents a draft can start on besides rho's own loop.
@@ -74,18 +72,13 @@ struct Under {
     journey: Journey,
     /// The failed draft the user opened it from, if one.
     reopened: Option<Stuck>,
-    /// The key box, emptied whenever a step leaves it.
-    key: Entity<InputState>,
-    /// A server's address: rho's own when it first shows, then what the
-    /// user typed.
-    address: Entity<InputState>,
-    /// Bedrock's region and profile.
-    aws: Entity<AwsFields>,
+    /// The form of the way to sign in picked, until its step is left, which
+    /// stops its login.
+    form: Option<(Entity<ProviderForm>, Subscription)>,
     /// The sign-in of an agent while its step shows, which going stops.
     agent_sign_in: Option<(Entity<AgentSignIn>, Subscription)>,
-    /// What it waits on: its model's write, or a server's connect.
+    /// What it waits on: its model's write.
     task: Task<()>,
-    _enter: [Subscription; 4],
 }
 
 /// Asked of [`crate::app::RhoApp`].
@@ -267,7 +260,7 @@ impl Onboarding {
         let reopen = found.reopen.take();
         if reopen.is_some() && self.under(machine).is_none() {
             if let Some(journey) = machine::reopen(&self.facts_for(machine, reopen, cx)) {
-                self.begin(machine.clone(), journey, reopen, window, cx);
+                self.begin(machine.clone(), journey, reopen, cx);
             }
         }
         self.sync(window, cx);
@@ -322,19 +315,10 @@ impl Onboarding {
         self.under(machine).map(|under| &under.journey)
     }
 
-    /// `machine`'s key box.
-    pub(crate) fn key(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
-        self.under(machine).map(|under| &under.key)
-    }
-
-    /// `machine`'s address box.
-    pub(crate) fn address(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
-        self.under(machine).map(|under| &under.address)
-    }
-
-    /// `machine`'s boxes for Bedrock's region and profile.
-    pub(crate) fn aws(&self, machine: &MachineId) -> Option<&Entity<AwsFields>> {
-        self.under(machine).map(|under| &under.aws)
+    /// The form at `machine`'s sign-in step.
+    pub(crate) fn form(&self, machine: &MachineId) -> Option<&Entity<ProviderForm>> {
+        let (form, _) = self.under(machine)?.form.as_ref()?;
+        Some(form)
     }
 
     /// The sign-in of an agent at `machine`'s step for it.
@@ -523,9 +507,8 @@ impl Onboarding {
     }
 
     /// The providers `machine`'s provider step lists, as rho offers them:
-    /// popular first, each with its ways to sign in that take a credential
-    /// or an address. A provider with none is left out, as is a way to sign
-    /// in that takes neither, or a login to a server.
+    /// popular first, each with the forms this version can draw. A provider
+    /// with none is left out.
     pub(crate) fn providers(&self, machine: &MachineId, cx: &App) -> Listing<Choice> {
         let entries = match self.auths.read(cx).providers(machine) {
             None | Some(Providers::Reading) => return Listing::Reading,
@@ -533,25 +516,13 @@ impl Onboarding {
             Some(Providers::Ready(entries)) => entries,
         };
         let choices = entries.iter().filter_map(|entry| {
-            let mut methods = entry.methods.iter().filter_map(|method| {
-                let default = method.default_endpoint.clone();
-                let kind = match (method.kind, method.needs_endpoint) {
-                    (AuthKind::ApiKey, false) => MethodKind::Key,
-                    (AuthKind::Login, false) => MethodKind::Login,
-                    (AuthKind::ApiKey, true) => MethodKind::Endpoint { key: true, default },
-                    (AuthKind::Keyless, true) => MethodKind::Endpoint {
-                        key: false,
-                        default,
-                    },
-                    _ => return None,
-                };
-                Some(Method {
-                    auth: method.auth.clone(),
-                    provider: method.provider.clone(),
-                    label: method.label.clone(),
-                    kind,
-                })
-            });
+            let mut methods = entry
+                .setup
+                .methods
+                .iter()
+                .filter(|method| provider_form::draws(method))
+                .cloned()
+                .map(Method::new);
             let method = methods.next()?;
             Some(Choice {
                 provider: Provider {
@@ -643,7 +614,7 @@ impl Onboarding {
             let Some(journey) = machine::start(&self.facts(&machine, cx)) else {
                 continue;
             };
-            self.begin(machine, journey, None, window, cx);
+            self.begin(machine, journey, None, cx);
         }
         if self.journeys.len() != before {
             cx.notify();
@@ -657,35 +628,16 @@ impl Onboarding {
         machine: MachineId,
         journey: Journey,
         reopened: Option<Stuck>,
-        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let key = key_box("API key", window, cx);
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Address"));
-        let aws = cx.new(|cx| AwsFields::new(&self.auths, &machine, window, cx));
-        let AwsFields {
-            region, profile, ..
-        } = aws.read(cx);
-        let (region, profile) = (region.clone(), profile.clone());
-        let enter = [&key, &address, &region, &profile].map(|input| {
-            let entered = machine.clone();
-            cx.subscribe_in(input, window, move |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send(&entered, Event::Continue, window, cx);
-                }
-            })
-        });
         let begun = machine.clone();
         self.journeys.push(Under {
             machine,
             journey,
             reopened,
-            key,
-            address,
-            aws,
+            form: None,
             agent_sign_in: None,
             task: Task::ready(()),
-            _enter: enter,
         });
         self.check_sign_ins(&begun, cx);
     }
@@ -694,44 +646,8 @@ impl Onboarding {
     fn auths_event(&mut self, event: &AuthsEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (machine, event) = match event.clone() {
             AuthsEvent::StoreReady { machine } => (machine, Event::StoreReady),
-            AuthsEvent::KeyAnswered {
-                machine,
-                auth,
-                answer: Err(DaemonError::StoreUnavailable(_)),
-            } => (machine, Event::StoreRefused { auth }),
-            AuthsEvent::KeyAnswered {
-                machine,
-                auth,
-                answer,
-            } => (
-                machine,
-                Event::KeyAnswered {
-                    auth,
-                    answer: answer.map_err(|error| error.to_string()),
-                },
-            ),
-            AuthsEvent::LoginPrompted {
-                machine,
-                auth,
-                prompt,
-            } => (machine, Event::LoginPrompted { auth, prompt }),
-            AuthsEvent::LoginEnded {
-                machine,
-                of: LoginOf::Provider(auth),
-                ended,
-            } => (
-                machine,
-                Event::LoginEnded {
-                    auth,
-                    ended: ended.map_err(|ended| ended.message().into()),
-                },
-            ),
-            // The onboarding signs no MCP server in, and an agent's view
-            // says how its sign-in goes.
-            AuthsEvent::LoginEnded {
-                of: LoginOf::McpServer(_) | LoginOf::Agent(_),
-                ..
-            } => return,
+            // The form, or an agent's view, says how its sign-in goes.
+            AuthsEvent::LoginEnded { .. } => return,
             AuthsEvent::Disconnected { machine } => {
                 if let Some((journey, reopened)) = self.under(&machine).and_then(|under| {
                     under
@@ -742,7 +658,7 @@ impl Onboarding {
                     self.journeys.retain(|under| under.machine != machine);
                     // A takeover installs the new connection in the same update as forget.
                     if self.auths.read(cx).daemon(&machine).is_some() {
-                        self.begin(machine, journey, reopened, window, cx);
+                        self.begin(machine, journey, reopened, cx);
                     }
                     cx.notify();
                 }
@@ -771,39 +687,11 @@ impl Onboarding {
         let (journey, effect) = under.journey.clone().apply(event, &facts);
         if let Some(journey) = journey {
             if journey != under.journey {
-                // The key box takes the keys as it shows, and is emptied as
-                // it goes, so no key lingers for another provider.
-                let (was, is) = (under.journey.step().key_for(), journey.step().key_for());
-                // A server's address box takes the keys first as it shows,
-                // with rho's address for it until the user types another.
-                let address = journey.step().address_for();
-                let first = if let (None, Some(default)) =
-                    (under.journey.step().address_for(), address)
-                {
-                    if under.address.read(cx).value().is_empty() {
-                        under.address.update(cx, |address, cx| {
-                            address.set_value(default.to_owned(), window, cx);
-                        });
-                    }
-                    Some(under.address.read(cx).focus_handle(cx))
-                } else if is.is_some() && was.is_none() {
-                    Some(under.key.read(cx).focus_handle(cx))
-                } else if journey.step().asks_aws_login() && !under.journey.step().asks_aws_login()
-                {
-                    Some(under.aws.read(cx).region.focus_handle(cx))
-                } else {
-                    None
-                };
+                under.journey = journey;
+                let first = self.show_form(ix, window, cx);
                 if let Some(first) = first.filter(|_| !arrowed) {
                     first.focus(window, cx);
                 }
-                // Left, or now for another profile.
-                if was.is_some() && was != is {
-                    under
-                        .key
-                        .update(cx, |key, cx| key.set_value("", window, cx));
-                }
-                under.journey = journey;
                 self.show_agent_sign_in(ix, window, cx);
                 cx.notify();
             }
@@ -828,6 +716,66 @@ impl Onboarding {
     ) {
         self.send(machine, Event::Continue, window, cx);
         cx.emit(OnboardingEvent::AddMachine);
+    }
+
+    /// Makes the form of the way to sign in journey `ix` has picked, as rho
+    /// offers it now, and drops it as the step is left. It takes the keyboard
+    /// unless an arrow is going through the ways.
+    fn show_form(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<FocusHandle> {
+        let under = &mut self.journeys[ix];
+        let Some(method) = under.journey.step().form().cloned() else {
+            under.form = None;
+            return None;
+        };
+        // A new server's form turns into its Edit once it has its name.
+        let adds = method.form.provider.is_none();
+        let shown = under.form.as_ref().is_some_and(|(form, _)| {
+            let shown = form.read(cx).method();
+            shown.id == method.form.id || (adds && shown.edit)
+        });
+        if shown {
+            return None;
+        }
+        // Its login, if one runs, stops before another starts.
+        under.form = None;
+        let machine = under.machine.clone();
+        let Some(Providers::Ready(entries)) = self.auths.read(cx).providers(&machine) else {
+            return None;
+        };
+        // A server just added is changed now, not added again.
+        let all = || {
+            entries
+                .iter()
+                .flat_map(|entry| entry.setup.methods.iter().map(move |it| (entry, it)))
+        };
+        let found = all()
+            .find(|(_, it)| adds && it.edit && it.provider.as_ref() == Some(&method.provider))
+            .or_else(|| all().find(|(_, it)| it.id == method.form.id));
+        let (entry, now) = found.map(|(entry, now)| (entry.clone(), now.clone()))?;
+        let form = ProviderForm::new(&self.auths, &machine, &entry, &now, window, cx)?;
+        let first = form.read(cx).first_focus(cx);
+        let on = machine.clone();
+        let said = cx.subscribe_in(
+            &form,
+            window,
+            move |this, _, event: &FormEvent, window, cx| {
+                let event = match event {
+                    FormEvent::Connected(connected) => Event::Connected {
+                        provider: connected.provider.clone(),
+                        auth: connected.auth.clone(),
+                    },
+                    FormEvent::StoreUnavailable => Event::StoreRefused,
+                };
+                this.send(&on, event, window, cx);
+            },
+        );
+        self.journeys[ix].form = Some((form, said));
+        first
     }
 
     /// Makes the agent's sign-in as journey `ix` comes to its step, and
@@ -872,32 +820,6 @@ impl Onboarding {
                 self.installs
                     .update(cx, |installs, cx| installs.install(machine, cx));
             }
-            Effect::SaveKey { auth } => {
-                let Some(key) = self.key(machine).cloned() else {
-                    return;
-                };
-                let saved = self.setup(machine, AuthKind::ApiKey, cx).and_then(|setup| {
-                    save_key(&self.auths, machine, &auth, &key, setup, window, cx)
-                });
-                if let Err(why) = saved {
-                    let answer = Err(why.to_owned());
-                    self.send(machine, Event::KeyAnswered { auth, answer }, window, cx);
-                }
-            }
-            Effect::StartLogin { auth } => match self.setup(machine, AuthKind::Login, cx) {
-                Ok(setup) => self
-                    .auths
-                    .update(cx, |auths, cx| auths.login_to(machine, &auth, setup, cx)),
-                Err(why) => {
-                    let ended = Err(why.to_owned());
-                    self.send(machine, Event::LoginEnded { auth, ended }, window, cx);
-                }
-            },
-            Effect::CancelLogin => {
-                self.auths
-                    .update(cx, |auths, cx| auths.cancel_login(machine, cx));
-            }
-            Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
             Effect::ReadModels => {
                 self.rho_settings
                     .update(cx, |settings, cx| settings.list_models_again(machine, cx));
@@ -917,117 +839,6 @@ impl Onboarding {
                 SetupAgents::set(machine, Some(agent), cx);
                 cx.emit(OnboardingEvent::AgentChosen(machine.clone()));
             }
-        }
-    }
-
-    /// What signing in at `machine`'s step, with a credential of `kind`,
-    /// sets first: Bedrock's region and profile, or why it can't.
-    fn setup(
-        &self,
-        machine: &MachineId,
-        kind: AuthKind,
-        cx: &App,
-    ) -> Result<Option<BedrockSetup>, &'static str> {
-        let Some(under) = self.under(machine) else {
-            return Ok(None);
-        };
-        match under.journey.step() {
-            Step::SignIn { method, .. } if method.asks_region() => {
-                let setup = under.aws.read(cx).setup(kind, cx);
-                setup.map(Some).ok_or("Enter a region.")
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Reaches the server on `machine`, as [`EndpointSetup`] says.
-    fn set_endpoint(
-        &mut self,
-        machine: &MachineId,
-        setup: EndpointSetup,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let EndpointSetup {
-            provider,
-            auth,
-            key,
-        } = setup;
-        let Some(under) = self.under(machine) else {
-            return;
-        };
-        let address = under.address.read(cx).value().trim().to_owned();
-        let typed = key.then(|| under.key.read(cx).value().trim().to_owned());
-        let auths = self.auths.read(cx);
-        let other = |why: &str| ConnectFailed::Other(why.to_owned());
-        let daemon = match (auths.daemon(machine), address.is_empty(), typed.as_deref()) {
-            (None, ..) => Err(other("Rho isn't connected.")),
-            (_, true, _) => Err(ConnectFailed::Address(
-                "Enter the server's address.".to_owned(),
-            )),
-            (_, _, Some("")) => Err(other("Enter a key.")),
-            _ if auths.is_busy(machine, &auth) => {
-                Err(other("A sign-in to this provider is under way. Try again."))
-            }
-            (Some(daemon), ..) => Ok(daemon),
-        };
-        let daemon = match daemon {
-            Ok(daemon) => daemon,
-            Err(failed) => {
-                self.send(machine, Event::EndpointAnswered(Err(failed)), window, cx);
-                return;
-            }
-        };
-        if key {
-            under
-                .key
-                .update(cx, |key, cx| key.set_value("", window, cx));
-        }
-        let id = machine.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            // The address is to blame if rho refuses it or nothing answers
-            // there; a key refused is the key's.
-            let at_address = |error: DaemonError| ConnectFailed::Address(error.to_string());
-            let event = async {
-                daemon
-                    .set_provider_endpoint(&provider, &address)
-                    .await
-                    .map_err(at_address)?;
-                if let Some(typed) = &typed {
-                    match daemon.save_key(&auth, typed).await {
-                        Err(DaemonError::StoreUnavailable(_)) => {
-                            return Ok(Event::StoreRefused { auth })
-                        }
-                        Err(error) => return Err(ConnectFailed::Other(error.to_string())),
-                        Ok(_) => {}
-                    }
-                }
-                Ok(Event::EndpointAnswered(
-                    daemon
-                        .refresh_provider_models(&provider, &auth)
-                        .await
-                        .map_err(at_address),
-                ))
-            }
-            .await
-            .unwrap_or_else(|why| Event::EndpointAnswered(Err(why)));
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this
-                    .auths
-                    .read(cx)
-                    .daemon(&id)
-                    .is_some_and(|current| current.is_same_connection(&daemon))
-                {
-                    return;
-                }
-                if typed.is_some() {
-                    this.auths.update(cx, |auths, cx| auths.refresh(&id, cx));
-                }
-                this.send(&id, event, window, cx);
-            });
-        });
-        if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {
-            under.task = task;
         }
     }
 

@@ -586,7 +586,7 @@ fn retry_button(id: &str, model: ModelRef, retry: &HandoffRetry) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{AuthKind, SignInMethod};
+    use rho_ui_core::{ProviderOffer, SetupKind, SetupMethod, SetupPurpose};
 
     use super::*;
 
@@ -595,8 +595,10 @@ mod tests {
     /// glyph's, rather than another's.
     #[test]
     fn a_side_is_marked_by_what_serves_it() {
-        let method = SignInMethod::new("mistral", "mistral-eu", "API key", AuthKind::ApiKey);
-        let providers = [ProviderEntry::new("mistral", "Mistral AI", vec![method])];
+        let mut method = SetupMethod::new("mistral:eu", "API key", SetupKind::Form, Vec::new());
+        method.provider = Some("mistral-eu".to_owned());
+        let offer = ProviderOffer::new(SetupPurpose::Conversation, vec![method]);
+        let providers = [ProviderEntry::new("mistral", "Mistral AI", offer)];
         let labels = ModelLabels::new(None, &[], &providers, Previews::default());
         let model = |provider: &str| Some(ModelRef::new(provider, "m"));
         let cases = [

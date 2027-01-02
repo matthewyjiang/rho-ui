@@ -1840,7 +1840,7 @@ impl RhoApp {
                 refreshed,
             } => {
                 self.auths.update(cx, |auths, cx| {
-                    auths.login_finished(machine, login, outcome, &refreshed, cx);
+                    auths.login_finished(machine, &login, outcome, &refreshed, cx);
                 });
             }
             DaemonEvent::TriggersChanged(list) => self

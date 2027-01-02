@@ -24,13 +24,13 @@ use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{is_aws_login, AuthKind, AuthStatus, AuthSummary, BedrockSetup, LoginPrompt};
+use rho_ui_core::{is_aws_login, AuthKind, AuthStatus, AuthSummary, LoginPrompt, BEDROCK};
 
 use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
-    auths::{login_page, opens_in_browser, Auths, AwsSignIns, Note},
-    bedrock_form::{asks_region, BedrockForm},
+    auths::{login_page, opens_in_browser, Auths, AwsSignIns, Note, Providers},
     machines::MachineId,
+    provider_form,
     view_focus::guard_secret,
     workspaces,
 };
@@ -53,14 +53,12 @@ pub(crate) fn key_box(
 
 /// Saves the key in `key` for `auth` on `machine`, and empties the box;
 /// unless the box is empty, or a request for `auth` is on its way, which
-/// leaves the box as it is and says why. `setup` is what a Bedrock key's
-/// sets first.
+/// leaves the box as it is and says why.
 pub(crate) fn save_key(
     auths: &Entity<Auths>,
     machine: &MachineId,
     auth: &str,
     key: &Entity<InputState>,
-    setup: Option<BedrockSetup>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), &'static str> {
@@ -74,16 +72,16 @@ pub(crate) fn save_key(
     }
     key.update(cx, |key, cx| key.set_value("", window, cx));
     auths.update(cx, |auths, cx| {
-        auths.save_key(machine, auth, text, setup, cx);
+        auths.save_key(machine, auth, text, cx);
     });
     Ok(())
 }
 
 /// The controls that sign `profile` in on `machine`, by its kind: `key`
 /// and Save for an API key, or Sign in for a login, which gives way to
-/// the login's page and code while it waits. A Bedrock profile's come with
-/// its region ([`BedrockForm`]), and with a key box of their own; its login
-/// that may have expired has Sign in again. `ids` starts each element's
+/// the login's page and code while it waits. One that asks for more
+/// has a button that opens its form ([`provider_form`]); an AWS login that
+/// may have expired has Sign in again. `ids` starts each element's
 /// ID, so two places that show one profile tell theirs apart. They take
 /// `size`: a Settings page's, or the sign-in card's.
 pub(crate) fn controls(
@@ -96,14 +94,7 @@ pub(crate) fn controls(
     cx: &App,
 ) -> AnyElement {
     if asks_region(profile) {
-        return BedrockForm {
-            ids: ids.to_owned().into(),
-            auths: auths.clone(),
-            machine: machine.clone(),
-            profile: profile.clone(),
-            size,
-        }
-        .into_any_element();
+        return form_button(ids, auths, machine, &profile.auth, size, cx);
     }
     let state = auths.read(cx);
     let busy = state.is_busy(machine, &profile.auth);
@@ -130,7 +121,7 @@ pub(crate) fn controls(
                         .loading(busy)
                         .on_click(move |_, window, cx| {
                             // The disabled button and the empty box say why.
-                            let _ = save_key(&auths, &machine, &auth, &key_state, None, window, cx);
+                            let _ = save_key(&auths, &machine, &auth, &key_state, window, cx);
                         }),
                 )
                 .into_any_element()
@@ -144,6 +135,63 @@ pub(crate) fn controls(
             }),
         _ => gpui_kit::Empty.into_any_element(),
     }
+}
+
+/// The button that opens the form of profile `auth`. The form comes with
+/// `machine`'s providers, so the button waits for them, and one that
+/// couldn't be read has why, and Retry.
+fn form_button(
+    ids: &str,
+    auths: &Entity<Auths>,
+    machine: &MachineId,
+    auth: &str,
+    size: Size,
+    cx: &App,
+) -> AnyElement {
+    let providers = auths.read(cx).providers(machine);
+    let reading = matches!(providers, None | Some(Providers::Reading));
+    let failed = match providers {
+        Some(Providers::Failed(why)) => Some(why.clone()),
+        None | Some(Providers::Reading | Providers::Ready(_)) => None,
+    };
+    let (auths, machine, auth) = (auths.clone(), machine.clone(), auth.to_owned());
+    let Some(why) = failed else {
+        return h_flex()
+            .child(
+                Button::new(SharedString::from(format!("{ids}-form")))
+                    .primary()
+                    .with_size(size)
+                    .label("Sign in…")
+                    .loading(reading)
+                    .disabled(reading)
+                    .on_click(move |_, window, cx| {
+                        provider_form::open_for(&auths, &machine, &auth, window, cx);
+                    }),
+            )
+            .into_any_element();
+    };
+    let why = Note::Failed(format!("Couldn't load providers: {why}").into());
+    v_flex()
+        .gap(space::PART)
+        .child(note_line(&format!("{ids}-providers"), &why, cx))
+        .child(
+            h_flex().child(
+                Button::new(SharedString::from(format!("{ids}-retry")))
+                    .outline()
+                    .with_size(size)
+                    .label("Retry")
+                    .on_click(move |_, _, cx| {
+                        auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
+                    }),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Whether signing `profile` in asks for the AWS region first. An AWS login
+/// that expired doesn't: it signs in again to what is set.
+pub(crate) fn asks_region(profile: &AuthSummary) -> bool {
+    profile.provider == BEDROCK && profile.status != AuthStatus::SignedIn
 }
 
 /// The button that starts `profile`'s login on `machine`.
@@ -165,7 +213,7 @@ pub(crate) fn login_button(
         // One login at a time per machine.
         .disabled(another)
         .on_click(move |_, _, cx| {
-            auths.update(cx, |auths, cx| auths.login_to(&machine, &auth, None, cx));
+            auths.update(cx, |auths, cx| auths.login_to(&machine, &auth, cx));
         })
 }
 
@@ -409,8 +457,7 @@ impl SignInSlot {
                 move |view, key, event: &InputEvent, window, cx| {
                     if let (InputEvent::PressEnter { .. }, Some(auth)) = (event, auth(view)) {
                         let auth = auth.to_owned();
-                        let _ =
-                            save_key(&saved_auths, &saved_machine, &auth, key, None, window, cx);
+                        let _ = save_key(&saved_auths, &saved_machine, &auth, key, window, cx);
                     }
                 },
             ),
