@@ -9,7 +9,7 @@ What shows things in a [panel's view](./panel-view). What takes a press or text 
 This is [the gallery](https://github.com/matthewyjiang/rho-ui/tree/main/examples/panels/gallery), an example that uses them all. The examples here use this data:
 
 ```tsx
-import { act, Button, data, Footer, List, MenuItem, Notice, Panel, Row, signal, Text, Toolbar } from "rho-ui";
+import { act, Button, data, Footer, List, Markdown, MenuItem, Notice, Panel, Row, signal, Text, Toolbar } from "rho-ui";
 
 type Job = { id: string; name: string; branch: string; log: string; minutes: number; failed: boolean };
 
@@ -40,6 +40,16 @@ const saved = signal(false);
 ```tsx
 <Text strong>Nightly</Text>
 ```
+
+## Markdown
+
+Renders `text` as GitHub-flavored Markdown: headings, lists, tables, quotes and code, with syntax highlighting for languages Rho UI knows. The text can be selected and copied. Links open as with [`openLink`](./panel-view#links-sessions-and-the-clipboard). Images don't load and show their alt text instead.
+
+```tsx
+<Markdown text={jobs()[0].log} />
+```
+
+Very long text can freeze the page while rendering (about half a second for 100 KB, two seconds for 500 KB), so show an excerpt or split it up.
 
 ## List
 

@@ -31,7 +31,7 @@ pub struct PanelConfig {
     /// there is room.
     #[serde(rename = "showInOpenedSession", default = "yes")]
     pub show_in_opened_session: bool,
-    /// The version of Rho UI's components it is made for, now 1.
+    /// The version of Rho UI's components it is made for: 1, or 2 if it uses `Markdown`.
     #[serde(default = "first")]
     pub components: u64,
 }

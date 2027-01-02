@@ -2,7 +2,7 @@
 title: A panel's view
 ---
 
-`view.tsx` draws a [custom panel](./custom-panels). Its default export is a component, and it imports only from `rho-ui`. Rho UI compiles it: no build step, and a saved edit shows at once.
+`view.tsx` draws a [custom panel](./custom-panels). Its default export is a component. It can only import from `rho-ui`, not packages or local files. No build step: a saved edit shows at once.
 
 ## Data
 

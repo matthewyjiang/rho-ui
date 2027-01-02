@@ -1,6 +1,6 @@
 // Every component of `rho-ui`, in one small panel that works.
 import {
-  act, Button, Checkbox, computed, copy, data, Dialog, Field, Footer, List, Menu, MenuItem, MenuLine, Notice, now, openLink, Panel, Row,
+  act, Button, Checkbox, computed, copy, data, Dialog, Field, Footer, List, Markdown, Menu, MenuItem, MenuLine, Notice, now, openLink, Panel, Row,
   saved, Search, Segmented, Select, signal, Switch, Tabs, Text, Toolbar,
 } from "rho-ui";
 
@@ -39,6 +39,12 @@ const LOOK = {
   failed: { icon: "circle-x", tone: "danger", state: "Failed" },
   waiting: { icon: "circle-dashed", tone: "warning", state: "Waiting" },
 } as const;
+
+const REPORT = {
+  passed: "All tests passed.",
+  failed: '**One test failed:** `remembers_the_user`\n\n```rust\nassert!(page.says("Welcome back"));\n```',
+  waiting: "Nothing ran yet.",
+};
 
 async function add() {
   await act("add", { title: title() });
@@ -86,7 +92,7 @@ const Builds = () => (
             </>
           }
         >
-          <Text tone="muted">{build().state === "passed" ? "All tests passed." : build().state === "failed" ? "One test failed." : "Nothing ran yet."}</Text>
+          <Markdown text={REPORT[build().state]} />
           <Field
             label="Note"
             lines={2}

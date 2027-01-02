@@ -60,7 +60,16 @@ enum Heard {
 /// The names of a [`Call`].
 #[cfg(not(target_family = "wasm"))]
 const CALLS: &[&str] = &[
-    "act", "read", "save", "icon", "open", "copy", "session", "failed", "drawn",
+    "act",
+    "read",
+    "save",
+    "highlight",
+    "icon",
+    "open",
+    "copy",
+    "session",
+    "failed",
+    "drawn",
 ];
 
 /// A `host.call` of the code's, or a `host.post`.
@@ -73,6 +82,8 @@ enum Call {
     Read { name: String, args: Value },
     /// Keeps `args` as what the user chose for `name`.
     Save { name: String, args: Value },
+    /// The colors of `code`.
+    Highlight { language: String, code: String },
     /// The drawing of an icon.
     Icon(String),
     /// Opens a link. A page does this and the next itself (`web/panels.js`).
@@ -110,6 +121,7 @@ struct Look {
     /// How much larger than at the default text size all is drawn.
     scale: f32,
     font: SharedString,
+    mono: SharedString,
     /// What the code's "theme" event says.
     theme: Value,
 }
@@ -285,6 +297,12 @@ impl PanelSurface {
             Call::Save { name, args } => {
                 self.keep(&name, &args, cx);
                 Ok(Value::Null)
+            }
+            Call::Highlight { language, code } => {
+                Ok(crate::highlight::pieces(&language, &code, cx)
+                    .into_iter()
+                    .map(|(text, color)| json!([text, color.map(css)]))
+                    .collect())
             }
             Call::Icon(name) => drawing(&name, cx).map(Value::String),
             Call::Open(url) => {
@@ -624,6 +642,8 @@ fn look(window: &Window, cx: &App) -> Look {
         ("info", theme.info),
         ("border", theme.border),
         ("input", theme.input),
+        ("link", theme.link),
+        ("code", theme.muted),
         ("ring", theme.ring),
         ("focus", theme.ring.alpha(0.5)),
         ("caret", theme.caret),
@@ -661,6 +681,7 @@ fn look(window: &Window, cx: &App) -> Look {
                 // A phone's browser zooms in on a field with smaller text.
                 "field-text": if touch { fixed(16.) } else { "0.875rem".to_owned() },
                 "font-sans": format!("\"{}\"", theme.font_family),
+                "font-mono": format!("\"{}\"", theme.mono_font_family),
             },
             "light": colors, "dark": colors,
         } },
@@ -669,6 +690,7 @@ fn look(window: &Window, cx: &App) -> Look {
         dark,
         scale,
         font: theme.font_family.clone(),
+        mono: theme.mono_font_family.clone(),
         theme: event,
     }
 }

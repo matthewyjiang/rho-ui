@@ -23,7 +23,7 @@ use super::{editor, Panels};
 pub(crate) const NAME: &str = "panels";
 
 /// The version of the components a panel can be made for.
-const COMPONENTS: u64 = 1;
+const COMPONENTS: u64 = 2;
 
 /// Where the panels are, if there is a config folder.
 pub(crate) fn path() -> Option<PathBuf> {
