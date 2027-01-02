@@ -24,11 +24,6 @@ pub enum ReportError {
     /// one no client follows.
     #[error("Rho has not loaded the session")]
     NotLoaded,
-    /// The daemon is from before typed reports (`MethodNotFound`): it
-    /// serves none until its rho is updated. For the hooks report and a
-    /// hooks reload, from before rho 3.8.
-    #[error("its machine's Rho is too old to serve it")]
-    Unserved,
     /// Any other failure: an unknown session, an answer of another report
     /// than asked, or the connection is gone.
     #[error(transparent)]
@@ -40,10 +35,6 @@ pub enum ReportError {
 pub trait Report: Sized + private::Sealed {
     /// Which report to ask for.
     const KIND: SessionReport;
-
-    /// The first rho, as major and minor, whose answer changes nothing:
-    /// [`Daemon::session_report`] doesn't ask an older one.
-    const READ_ONLY_SINCE: (u64, u64) = (0, 0);
 
     /// The report in `data`, if `data` is this kind.
     fn from_data(data: SessionReportData) -> Option<Self>;
@@ -69,9 +60,6 @@ impl Report for SessionContextReport {
 
 impl Report for SessionHooksReport {
     const KIND: SessionReport = SessionReport::Hooks;
-    /// An older rho reloads the session's hooks to answer it, which would
-    /// apply an edit to its files at every read.
-    const READ_ONLY_SINCE: (u64, u64) = (3, 8);
 
     fn from_data(data: SessionReportData) -> Option<Self> {
         match data {
@@ -92,20 +80,12 @@ impl Report for SessionCompactionReport {
     }
 }
 
-/// Whether rho `version` is `since`, as major and minor, or newer. A
-/// version that doesn't parse, as from a build of rho's own, is taken as
-/// new.
-pub(super) fn at_least(version: &str, since: (u64, u64)) -> bool {
-    semver::Version::parse(version).map_or(true, |version| (version.major, version.minor) >= since)
-}
-
 /// Reads the refusals that mean something here from the error code, before
 /// [`DaemonError`] folds every refusal into one.
 fn refusal(error: ClientError) -> ReportError {
     match error.error_code() {
         Some(ErrorCode::SessionBusy) => ReportError::Busy,
         Some(ErrorCode::SessionNotLoaded) => ReportError::NotLoaded,
-        Some(ErrorCode::MethodNotFound) => ReportError::Unserved,
         _ => ReportError::Daemon(error.into()),
     }
 }
@@ -116,14 +96,9 @@ impl Daemon {
     /// # Errors
     ///
     /// [`ReportError::Busy`] while a turn runs, [`ReportError::NotLoaded`]
-    /// for a session the daemon has not loaded, [`ReportError::Unserved`]
-    /// from a daemon from before typed reports or [`Report::READ_ONLY_SINCE`],
-    /// and [`ReportError::Daemon`] for an unknown session or if the
+    /// for a session the daemon has not loaded, and [`ReportError::Daemon`] for an unknown session or if the
     /// connection is gone.
     pub async fn session_report<R: Report>(&self, session: &SessionId) -> Result<R, ReportError> {
-        if !at_least(self.info().version(), R::READ_ONLY_SINCE) {
-            return Err(ReportError::Unserved);
-        }
         let params = SessionReportParams::new(session.to_wire(), R::KIND);
         let response = self
             .client
@@ -144,8 +119,8 @@ impl Daemon {
     /// # Errors
     ///
     /// As [`Self::session_report`]: [`ReportError::Busy`] while a turn
-    /// runs, [`ReportError::NotLoaded`], [`ReportError::Unserved`] from a
-    /// rho older than 3.8, and [`ReportError::Daemon`] otherwise.
+    /// runs, [`ReportError::NotLoaded`], and [`ReportError::Daemon`]
+    /// otherwise.
     pub async fn reload_hooks(
         &self,
         session: &SessionId,
@@ -157,27 +132,5 @@ impl Daemon {
             .await
             .map_err(refusal)?;
         Ok(response.outcome)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::at_least;
-
-    /// A report is asked of the rho it names and newer only, by major and
-    /// minor; a version that doesn't parse is taken as new.
-    #[test]
-    fn a_report_is_asked_of_a_new_enough_rho() {
-        for (version, asked) in [
-            ("3.7.9", false),
-            ("2.12.0", false),
-            ("3.8.0", true),
-            ("3.8.0-rc.1", true),
-            ("3.10.0", true),
-            ("4.0.0", true),
-            ("dev", true),
-        ] {
-            assert_eq!(at_least(version, (3, 8)), asked, "{version}");
-        }
     }
 }

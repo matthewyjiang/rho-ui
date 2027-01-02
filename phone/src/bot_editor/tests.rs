@@ -4,10 +4,7 @@ use nsh_core::Checked;
 use nsh_testing::Headless;
 use rho_mobile_core::FakeMachine;
 
-use crate::{
-    bot_chat::tests::choose,
-    tests::{phone, wait_for_machine},
-};
+use crate::{bot_chat::tests::choose, tests::phone};
 
 fn machine_page(desk: &FakeMachine) -> Result<Headless, String> {
     let mut app = phone(desk, None);
@@ -65,30 +62,6 @@ fn a_new_bot_needs_a_name() -> Result<(), String> {
     // The machine's page lists it once the editor is gone.
     app.wait_for_within("label:Pip", Duration::from_secs(20))?;
     assert_eq!(desk.shells().bots().len(), 3);
-    Ok(())
-}
-
-/// Rho before looks refuses a request that has one.
-#[test]
-fn an_older_rho_takes_a_face_then_a_name() -> Result<(), String> {
-    let desk = FakeMachine::start_with_bot();
-    let mut app = machine_page(&desk)?;
-    app.wait_for("label:Add bot")?;
-    app.press("label:Add bot")?;
-    app.wait_for("label:Bunny")?;
-    app.press("label:Bunny")?;
-    app.type_text("id:bot-name", "Pip")?;
-    app.press("label:Add")?;
-    app.wait_for("label:Pip")?;
-    let bot = desk.shells().bot().unwrap();
-    assert_eq!(bot.face, rho_ui_core::BotFace::Bunny);
-    app.press("label:Pip")?;
-    app.wait_for("text:Rename bot")?;
-    app.type_text("id:bot-name", "py")?;
-    app.press("label:Rename")?;
-    wait_for_machine(&mut app, "the new name", || {
-        desk.shells().bot().is_some_and(|bot| bot.name == "Pippy")
-    });
     Ok(())
 }
 

@@ -5,9 +5,9 @@ use std::{sync::Arc, time::Duration};
 use futures::channel::oneshot;
 use rho_protocol::{
     methods::{SessionExportBegin, SessionExportClose, SessionExportRead},
-    Client, ClientError, DaemonFeature, ErrorCode, SessionExportBeginParams,
-    SessionExportCloseParams, SessionExportId, SessionExportReadParams, SessionWorkspaceDigest,
-    TranscriptBudget, TranscriptFailure, TranscriptFormat,
+    Client, ClientError, ErrorCode, SessionExportBeginParams, SessionExportCloseParams,
+    SessionExportId, SessionExportReadParams, SessionWorkspaceDigest, TranscriptBudget,
+    TranscriptFailure, TranscriptFormat,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -30,17 +30,12 @@ pub struct Includes {
 }
 
 impl Daemon {
-    /// Whether this frontend connection advertises conversation downloads.
-    pub fn supports_export(&self) -> bool {
-        self.info.features.contains(&DaemonFeature::SessionExport)
-    }
-
     /// Download the saved branch for this exact attachment. Run it off the UI
     /// thread where `file` blocks, as a local one does: this writes to it
     /// between requests. Drop to cancel.
     ///
     /// # Errors
-    /// Refuses unsupported, interrupted, corrupt or unsavable downloads. No
+    /// Refuses interrupted, corrupt or unsavable downloads. No
     /// destination is published; check the attachment again before publishing.
     pub async fn export_session<O: Output>(
         &self,
@@ -49,9 +44,6 @@ impl Daemon {
         include: Includes,
         mut file: Download<O>,
     ) -> Result<Verified<O>, SaveError> {
-        if !self.supports_export() {
-            return Err(SaveError::Unsupported);
-        }
         let params = SessionExportBeginParams {
             session: id.to_wire(),
             workspace_sha256: workspace_digest(workspace),
@@ -150,7 +142,6 @@ fn failure(error: ClientError) -> SaveError {
     };
     match error.error_code() {
         Some(ErrorCode::InvalidParams) => SaveError::InvalidRequest,
-        Some(ErrorCode::MethodNotFound) => SaveError::Unsupported,
         Some(ErrorCode::CapabilityRequired | ErrorCode::NotForLinkedMachines) => SaveError::Denied,
         Some(ErrorCode::SessionNotFound) => SaveError::Missing,
         Some(ErrorCode::SessionBusy | ErrorCode::DaemonStopping) => SaveError::Unavailable,
@@ -207,7 +198,6 @@ mod tests {
         let rpc = |code| RpcError::new(code, "private diagnostic");
         for (error, expected) in [
             (rpc(ErrorCode::InvalidParams), SaveError::InvalidRequest),
-            (rpc(ErrorCode::MethodNotFound), SaveError::Unsupported),
             (rpc(ErrorCode::CapabilityRequired), SaveError::Denied),
             (rpc(ErrorCode::SessionExportFailed), SaveError::Failed),
             (TranscriptFailure::Unknown.into(), SaveError::Failed),

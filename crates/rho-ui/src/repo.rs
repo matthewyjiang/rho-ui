@@ -21,8 +21,7 @@ pub(crate) struct Repo {
     /// checkout itself. Outside a git repository, the folder.
     pub(crate) root: PathBuf,
     /// Why its machine's daemon couldn't look at the folder, as one that
-    /// isn't absolute there. `None` too for a folder that is gone, and with
-    /// a rho from before 3.28, which refuses every folder's read for one.
+    /// isn't absolute there. `None` too for a folder that is gone.
     pub(crate) unread: Option<String>,
 }
 

@@ -3,8 +3,8 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, FakeCard, MeshMethods, NextHandoff, Pose, StreamPart, ANSWERED,
-        CARDS, REFUSED_BOT_TOKEN, REMINDED, WORK_STARTED,
+        BotMethods, Delivered, FakeCard, NextHandoff, Pose, StreamPart, ANSWERED, CARDS,
+        REFUSED_BOT_TOKEN, REMINDED, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
     DiscordMessage, HandoffState, Origin, RhoNotice,
@@ -23,9 +23,7 @@ const TOKEN: &str = "a-token";
 /// Settings on its Bot page, on a machine with no bot.
 pub(super) fn open_page(name: &'static str) -> Harness {
     let script = Script {
-        bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
-        mesh: MeshMethods::Served,
         ..Script::default()
     };
     let mut ui = Harness::start(name, script);
@@ -40,12 +38,12 @@ fn open_bot(name: &'static str, channels: &[&str]) -> Harness {
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     put_on_discord(&mut ui, TOKEN);
     ui.wait_until("it on Discord", |window, _, _| {
-        is_visible(window, "bot-add-channel")
+        is_visible(window, "bot-add-channel-local-fake-1")
     });
     for channel in channels {
-        ui.click("bot-add-channel");
+        ui.click("bot-add-channel-local-fake-1");
         pick(&mut ui, channel);
-        let row = SharedString::from(format!("bot-channel-row-{channel}"));
+        let row = SharedString::from(format!("bot-channel-row-{channel}-local-fake-1"));
         ui.wait_until("the channel", |window, _, _| {
             is_visible(window, row.clone())
         });
@@ -62,9 +60,9 @@ pub(super) fn bot_in_rho() -> Bot {
 fn put_on_discord(ui: &mut Harness, token: &str) {
     if ui.label("bot-token").is_none() {
         ui.wait_until("the bot", |window, _, _| {
-            is_usable(window, "bot-add-discord")
+            is_usable(window, "bot-add-discord-local-fake-1")
         });
-        ui.click("bot-add-discord");
+        ui.click("bot-add-discord-local-fake-1");
     }
     ui.wait_until("the token's box", |window, _, _| {
         is_usable(window, "bot-token")
@@ -91,8 +89,10 @@ pub(super) fn open_chat(name: &'static str) -> (Harness, SessionId) {
 /// Its private chat, opened from `ui`, Settings on the Bot page.
 pub(super) fn open_chat_from(mut ui: Harness) -> (Harness, SessionId) {
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
-    ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-open"));
-    ui.click("bot-open");
+    ui.wait_until("the bot", |window, _, _| {
+        is_usable(window, "bot-open-local-fake-1")
+    });
+    ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -161,7 +161,7 @@ fn levels(fake: &FakeDaemon) -> Vec<(String, BotLevel)> {
         .collect()
 }
 
-/// A bot is added with a name and a face alone, and is there at once. Then
+/// A bot is added with a name alone, and is there at once. Then
 /// its token puts it on Discord: one refused says why and leaves its box
 /// empty for another, and the box never says it to a screen reader.
 #[test]
@@ -176,35 +176,35 @@ fn a_bot_is_added_and_then_put_on_discord() {
     ui.wait_until("that it needs a name", |window, _, _| {
         is_visible(window, "bot-name-line")
     });
-    ui.click("bot-face-Cat");
     ui.click("bot-name");
     ui.act(|window, cx| window.input(" helper ", cx));
     ui.click("bot-add-ok");
     ui.wait_until("the bot, and the dialog gone", |window, _, _| {
-        label_of(window, "bot-status").as_deref() == Some("Not on Discord")
+        label_of(window, "bot-status-local-fake-1").as_deref() == Some("Not on Discord")
             && window.try_find("bot-name").is_none()
-            && window.try_find("bot-add-channel").is_none()
+            && window.try_find("bot-add-channel-local-fake-1").is_none()
     });
-    assert_eq!(ui.fake().bot(), Some(bot_in_rho()));
+    let bot = ui.fake().bot().expect("the bot");
+    assert_eq!((bot.name.as_str(), bot.discord), ("helper", None));
 
-    ui.click("bot-add-discord");
+    ui.click("bot-add-discord-local-fake-1");
     ui.wait_until("the terms", |window, _, _| is_visible(window, "bot-duties"));
     put_on_discord(&mut ui, REFUSED_BOT_TOKEN);
     ui.wait_until("why not", |window, _, _| {
         is_visible(window, "bot-token-line") && is_usable(window, "bot-token-save")
     });
-    assert_eq!(ui.fake().bot(), Some(bot_in_rho()));
+    assert_eq!(ui.fake().bot().expect("the bot").discord, None);
     assert!(!ui.labels_seen().contains(REFUSED_BOT_TOKEN));
     // Only the new one is sent, so the box was empty.
     put_on_discord(&mut ui, TOKEN);
     ui.wait_until("it on Discord", |window, _, _| {
-        is_usable(window, "bot-add-channel")
-            && window.try_find("bot-status").is_none()
+        is_usable(window, "bot-add-channel-local-fake-1")
+            && window.try_find("bot-status-local-fake-1").is_none()
             && window.try_find("bot-token").is_none()
     });
     assert_eq!(ui.fake().bot().expect("the bot").name, "helper");
     // Whose terms it runs under was said already.
-    ui.click("bot-menu");
+    ui.click("bot-menu-local-fake-1");
     click_menu_item(&mut ui, "Replace token…");
     ui.wait_until("the token's box", |window, _, _| {
         is_usable(window, "bot-token")
@@ -219,9 +219,9 @@ fn a_bot_is_added_and_then_put_on_discord() {
 fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
     let mut ui = open_bot("bot-levels", &["c-agents"]);
     // The channel was just added, so it is unfolded.
-    ui.click("bot-channel-add-account-c-agents");
+    ui.click("bot-channel-add-account-c-agents-local-fake-1");
     pick(&mut ui, "u-alex-2");
-    let level = "bot-level-c-agents-u-alex-2";
+    let level = "bot-level-c-agents-u-alex-2-local-fake-1";
     ui.wait_until("the second alex", |window, _, _| is_usable(window, level));
     let owner = ("u-matt".to_owned(), BotLevel::Work);
     let alex = |level| ("u-alex-2".to_owned(), level);
@@ -252,7 +252,7 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
         channel.accounts.push(other);
     });
     ui.wait_until("what another client changed", |window, _, _| {
-        is_visible(window, "bot-level-c-agents-u-alex")
+        is_visible(window, "bot-level-c-agents-u-alex-local-fake-1")
     });
     let label = ui.label(level).expect("its label");
     assert!(label.contains("u-alex-2"), "told from the other: {label}");
@@ -280,7 +280,7 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
 #[test]
 fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     let mut ui = open_bot("bot-session", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     // Settings fades out.
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
@@ -309,7 +309,7 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
         Some(ui.session().id().clone().into())
     );
     // Its Agents tab lists the channel, which is never finished.
-    ui.act(|window, cx| window.right_click("bot-local", cx));
+    ui.act(|window, cx| window.right_click("bot-local:fake-1", cx));
     click_menu_item(&mut ui, "Open Agents");
     ui.settle();
     let listed = SharedString::from(format!("agents-item-local-{id}"));
@@ -321,10 +321,10 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
     ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
     ui.wait_until("that the bot needs the person", |window, _, _| {
-        label_of(window, "bot-local-status").as_deref() == Some("1 needs you")
+        label_of(window, "bot-local:fake-1-status").as_deref() == Some("1 needs you")
     });
     ui.act(|window, _| assert!(window.try_find(row.clone()).is_none()));
-    ui.click("bot-local-status");
+    ui.click("bot-local:fake-1-status");
     ui.wait_for_session("the one that asks", |session| *session.id() == id);
     click_label(&mut ui, "Decline");
     ui.wait_for_session("the declined turn", |session| !session.state().is_busy());
@@ -375,9 +375,9 @@ fn a_channel_says_what_the_bot_needs_there() {
         bot.channels[0].lacks = Some("Read Message History".to_owned());
     });
     let needs = "Needs Read Message History";
-    ui.wait_for_label("bot-channel-row-c-agents", needs);
+    ui.wait_for_label("bot-channel-row-c-agents-local-fake-1", needs);
     shots(&mut ui, "folded");
-    ui.click("bot-channel-fold-c-agents");
+    ui.click("bot-channel-fold-c-agents-local-fake-1");
     ui.settle();
     shots(&mut ui, "unfolded");
 }
@@ -388,7 +388,7 @@ fn a_channel_says_what_the_bot_needs_there() {
 fn a_late_channel_leaves_what_was_opened_since() {
     let mut ui = open_bot("bot-late", &["c-agents"]);
     ui.fake().hold(Answers::BotCalls);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.wait_for_daemon("the ask", |fake| fake.waiting(Answers::BotCalls) == 1);
     ui.settle();
     ui.click("session-local-s1");
@@ -409,7 +409,7 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
     edit(ui.fake(), |bot| {
         bot.channels[0].name = "retargeting-".repeat(8);
     });
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -453,7 +453,7 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
 #[test]
 fn a_channels_model_changes_without_a_message_box() {
     let mut ui = open_bot("bot-channel-model", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -607,7 +607,7 @@ fn a_late_channel_never_sends_the_draft() {
 #[test]
 fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
     let mut ui = open_bot("bot-lost", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         is_visible(window, "title-bot")
@@ -642,10 +642,14 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
         open_settings_page(&mut ui, "Bots");
         id
     };
-    let ids = ["bot-channel-open-c-agents", "bot-channel-open-c-papers"].map(&mut asks);
+    let ids = [
+        "bot-channel-open-c-agents-local-fake-1",
+        "bot-channel-open-c-papers-local-fake-1",
+    ]
+    .map(&mut asks);
     close_dialogs(&mut ui);
-    ui.wait_for_label("bot-local-status", "2 need you");
-    ui.click("bot-local-status");
+    ui.wait_for_label("bot-local:fake-1-status", "2 need you");
+    ui.click("bot-local:fake-1-status");
     ui.wait_for_session("the chat", |session| {
         session.id().as_str() != "s1" && !ids.contains(session.id())
     });
@@ -683,18 +687,24 @@ fn the_rows_of_a_channels_lists_are_all_as_tall() {
         ];
     });
     ui.wait_until("the rows", |window, _, _| {
-        window.try_find("bot-folder-/leads/r").is_some()
+        window
+            .try_find("bot-folder-/leads/r-local-fake-1")
+            .is_some()
     });
     let channel = bot(ui.fake()).channels.remove(0);
     let accounts = channel.accounts.iter().map(|account| {
-        let control = (!account.owner).then(|| format!("bot-level-c-agents-{}", account.id));
-        (format!("bot-account-c-agents-{}", account.id), control)
+        let control =
+            (!account.owner).then(|| format!("bot-level-c-agents-{}-local-fake-1", account.id));
+        (
+            format!("bot-account-c-agents-{}-local-fake-1", account.id),
+            control,
+        )
     });
     let folders = channel.can_read.iter().map(|folder| {
         let path = folder.path.display();
         (
-            format!("bot-folder-{path}"),
-            Some(format!("bot-unread-{path}")),
+            format!("bot-folder-{path}-local-fake-1"),
+            Some(format!("bot-unread-{path}-local-fake-1")),
         )
     });
     let rows: Vec<_> = accounts.chain(folders).collect();
@@ -744,7 +754,7 @@ fn from_discord(name: &str, messages: &[(&str, &str, bool)]) -> Origin {
 fn a_turn_from_discord_shows_what_was_read_and_posted() {
     const LIMIT: &str = "Limit reached: 5 messages in one turn.";
     let mut ui = open_bot("bot-turn", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         is_visible(window, "title-bot")
@@ -985,7 +995,7 @@ fn a_reaction_reverses_in_place() {
 #[test]
 fn the_owners_messages_are_on_their_own_side() {
     let mut ui = open_bot("bot-owner", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -1080,7 +1090,6 @@ fn only_the_private_chat_waits_for_the_bot() {
     for (name, bot) in [
         ("bot-start", BotMethods::Served),
         ("bot-start-refused", BotMethods::Refused),
-        ("bot-start-older", BotMethods::Missing),
     ] {
         let daemon = FakeDaemon::start(Script {
             bot,
@@ -1095,13 +1104,13 @@ fn only_the_private_chat_waits_for_the_bot() {
         ui.wait_until("the other session", |window, _, _| {
             is_visible(window, "session-local-s1")
         });
-        let older = bot == BotMethods::Missing;
-        ui.act(|window, _| assert_eq!(is_visible(window, "session-local-chat"), older));
+        ui.act(|window, _| assert!(!is_visible(window, "session-local-chat")));
 
         ui.fake().release(Answers::BotCalls);
         let known = bot == BotMethods::Served;
         ui.wait_until("the chat", |window, _, _| {
-            let rows = ["bot-local", "session-local-chat"].map(|row| is_visible(window, row));
+            let rows =
+                ["bot-local:fake-1", "session-local-chat"].map(|row| is_visible(window, row));
             rows == [known, !known]
         });
     }
@@ -1115,8 +1124,8 @@ fn the_bots_row_opens_its_chat_and_renames_it() {
     let mut ui = open_page("bot-row");
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     close_dialogs(&mut ui);
-    ui.wait_for_label("bot-local-title", "helper");
-    ui.click("bot-local");
+    ui.wait_for_label("bot-local:fake-1-title", "helper");
+    ui.click("bot-local:fake-1");
     ui.wait_for_session("its chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
     ui.settle();
@@ -1125,24 +1134,24 @@ fn the_bots_row_opens_its_chat_and_renames_it() {
         assert!(window.try_find(own).is_none(), "one row alone");
     });
 
-    ui.act(|window, cx| window.right_click("bot-local", cx));
+    ui.act(|window, cx| window.right_click("bot-local:fake-1", cx));
     ui.settle();
     ui.act(|window, _| {
         for offered in ["Pin", "Settle", "Snooze", "Delete…"] {
             assert!(window.find_all_by_label(offered).is_empty(), "{offered}");
         }
     });
-    click_menu_item(&mut ui, "Rename…");
+    click_menu_item(&mut ui, "Edit…");
     ui.settle();
     ui.act(|window, cx| window.input("aide", cx));
     ui.click("bot-add-ok");
-    ui.wait_for_label("bot-local-title", "aide");
+    ui.wait_for_label("bot-local:fake-1-title", "aide");
     ui.click("session-menu");
-    click_menu_item(&mut ui, "Rename…");
+    click_menu_item(&mut ui, "Edit…");
     ui.settle();
     ui.act(|window, cx| window.input("helper", cx));
     ui.click("bot-add-ok");
-    ui.wait_for_label("bot-local-title", "helper");
+    ui.wait_for_label("bot-local:fake-1-title", "helper");
     ui.wait_until("the dialog gone", |window, _, _| {
         window.try_find("bot-add-ok").is_none()
     });
@@ -1155,7 +1164,7 @@ fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
     let mut ui = open_bot("bot-background", &["c-agents"]);
     let mut last = None;
     for (open, step) in [
-        ("bot-channel-open-c-agents", "channel"),
+        ("bot-channel-open-c-agents-local-fake-1", "channel"),
         ("title-back", "chat"),
     ] {
         ui.click(open);
@@ -1263,7 +1272,7 @@ fn a_post_to_a_channel_is_a_line_that_opens_it() {
     const FIXED: &str = "The fix is out in **0.34.1**.";
     const WHY: &str = "Not confirmed. Nothing sent.";
     let mut ui = open_bot("bot-post-to", &["c-agents"]);
-    ui.click("bot-open");
+    ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -1378,7 +1387,7 @@ fn bot_actions_follow_the_chosen_post() {
 #[test]
 fn bot_actions_need_a_private_chat() {
     let mut ui = open_bot("bot-channel-actions", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |s| !s.is_replaying());
     let id = ui.session().id().clone();
@@ -1418,7 +1427,7 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         ["user-0", "post-1", "post-1-text", "post-2", "post-2-text"].map(|id| ui.bounds_of(id))
     };
     let mut ui = open_bot("bot-copy", &["c-agents"]);
-    ui.click("bot-open");
+    ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -1564,8 +1573,8 @@ fn a_turns_ending_stands_clear_of_its_last_messages_menu() {
 fn a_bots_message_draws_its_picture_and_links_its_file() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
-    let plot = home.join("bot/plot.png");
-    std::fs::create_dir(home.join("bot")).expect("make the bot's folder");
+    let plot = home.join("bots/fake-1/plot.png");
+    std::fs::create_dir_all(home.join("bots/fake-1")).expect("make the bot's folder");
     std::fs::write(&plot, crate::attachments::png(640, 320, BLUE)).expect("write the picture");
     // Markdown reads a Windows path's `\.` as an escaped dot.
     let plot = plot.display().to_string().replace('\\', "/");
@@ -1694,7 +1703,7 @@ fn bot_activity() {
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Pending, None));
     ui.wait_for_label("live-line", "Typing");
-    ui.wait_for_label("bot-local", "helper, Rho chat, Typing");
+    ui.wait_for_label("bot-local:fake-1", "helper, Rho chat, Typing");
     ui.shot("typing");
     reconnect_chat(&mut ui, &id);
     ui.settle();
@@ -1718,7 +1727,7 @@ fn bot_activity() {
     assert_eq!(ui.bounds_of("post-3-text"), end);
     ui.click("session-local-s1");
     ui.settle();
-    ui.click("bot-local");
+    ui.click("bot-local:fake-1");
     ui.wait_until("remounted", |w, _, _| is_visible(w, "post-3"));
     ui.shot("remount");
     assert_eq!(ui.bounds_of("post-3-text"), end);
@@ -1802,13 +1811,13 @@ fn a_turns_end_in_the_private_chat_is_told_but_not_counted() {
     let id = id.as_str();
     ui.blur();
     ui.fake().pose(id, Pose::Working);
-    ui.wait_for_label("bot-local", "helper, Rho chat, Working");
+    ui.wait_for_label("bot-local:fake-1", "helper, Rho chat, Working");
     ui.fake().finish(id);
-    ui.wait_for_label("bot-local-status", "Unread");
-    let ended = ("helper".to_owned(), "bot-local".to_owned());
+    ui.wait_for_label("bot-local:fake-1-status", "Unread");
+    let ended = ("helper".to_owned(), "bot-local:fake-1".to_owned());
     assert_eq!(told(&mut ui), (0, vec![ended.clone()]));
     ui.fake().pose(id, Pose::Question("Which one?"));
-    ui.wait_for_label("bot-local-status", "Needs you");
+    ui.wait_for_label("bot-local:fake-1-status", "Needs you");
     assert_eq!(told(&mut ui), (1, vec![ended.clone(), ended]));
 }
 
@@ -1818,8 +1827,11 @@ fn a_turns_end_in_the_private_chat_is_told_but_not_counted() {
 #[test]
 fn a_bots_chats_have_no_turn_ticks_and_ask_for_no_tree() {
     for (name, open) in [
-        ("bot-ticks-chat", "bot-open"),
-        ("bot-ticks-channel", "bot-channel-open-c-agents"),
+        ("bot-ticks-chat", "bot-open-local-fake-1"),
+        (
+            "bot-ticks-channel",
+            "bot-channel-open-c-agents-local-fake-1",
+        ),
     ] {
         let mut ui = open_bot(name, &["c-agents"]);
         ui.fake().hold(Answers::Trees);
@@ -1848,7 +1860,7 @@ fn a_bots_chats_have_no_turn_ticks_and_ask_for_no_tree() {
         });
         assert_eq!(ui.fake().waiting(Answers::Trees), 0, "{open}");
 
-        if open == "bot-open" {
+        if open == "bot-open-local-fake-1" {
             ui = start_on_unsaid(ui, name, &id);
         }
         ui.click("session-local-s1");
@@ -2273,7 +2285,7 @@ fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
 #[test]
 fn a_bot_has_agents_beside_memory() {
     let mut ui = open_bot("bot-agents", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the channel", |w, _, _| is_visible(w, "title-bot"));
     let channel = ui.session().id().clone();
@@ -2416,8 +2428,8 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
     let mut ui = open_bot("bot-memory", &["c-agents"]);
     let home = tempfile::tempdir().expect("Rho's folder");
     ui.fake().set_rho_home(home.path());
-    let memory = home.path().join("bot/MEMORY.md");
-    let folder = home.path().join("bot/agents");
+    let memory = home.path().join("bots/fake-1/MEMORY.md");
+    let folder = home.path().join("bots/fake-1/agents");
     std::fs::create_dir_all(&folder).expect("the channel's folder");
     // Alex is there for the test to see that the change arrived.
     edit(ui.fake(), |bot| {
@@ -2427,7 +2439,8 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         channel.accounts.push(alex);
     });
     ui.wait_until("its folder", |window, _, _| {
-        label_of(window, "bot-channel-row-c-agents").is_some_and(|who| who.contains("alex"))
+        label_of(window, "bot-channel-row-c-agents-local-fake-1")
+            .is_some_and(|who| who.contains("alex"))
     });
     std::fs::write(folder.join("MEMORY.md"), "No memory of Rho's.").expect("a file");
     let noted = "- Name pull requests by number.";
@@ -2442,7 +2455,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         });
         ui.wait_for_label("memory-room", "0.1 of 4 KB");
     };
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     // Settings fades out.
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {
@@ -2465,28 +2478,6 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
     open_memory(&mut ui);
 }
 
-/// A Rho with no bot support offers an update, not bot actions.
-#[test]
-fn a_rho_without_bot_support_offers_an_update() {
-    let mut ui = Harness::start("bot-none", Script::default());
-    ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Bots");
-    ui.wait_until("update instead of adding a bot", |window, _, _| {
-        is_visible(window, "bot-too-old") && !is_visible(window, "bot-add")
-    });
-    close_dialogs(&mut ui);
-    ui.act(|window, _| assert!(window.try_find("bot-local").is_none()));
-    ui.click("session-local-s1");
-    ui.wait_for_session("the session", |session| !session.is_replaying());
-    ui.click("session-menu");
-    ui.settle();
-    ui.act(|window, _| {
-        assert!(window.find_all_by_label("Show details").is_empty());
-        assert!(window.find_all_by_label("Bot settings").is_empty());
-    });
-}
-
 /// Server pictures that don't decode or fail to load fall back to global
 /// pictures. A resize reuses them, and reopening finds them in history.
 #[test]
@@ -2494,7 +2485,7 @@ fn discord_avatars_follow_the_writer() {
     use crate::transcript::AVATAR_RETRY;
     const RECOVERED: [u8; 4] = [0, 255, 255, 255];
     let mut ui = open_bot("discord-avatars", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -2555,7 +2546,7 @@ fn discord_avatars_follow_the_writer() {
     let mut ui = ui.reopen("discord-avatars-history");
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel again", |session| {
         session.id() == &id && !session.is_replaying()
@@ -2594,12 +2585,12 @@ fn discord_avatars_follow_the_writer() {
 #[test]
 fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     let mut ui = open_bot("bot-new-session", &["c-agents"]);
-    ui.click("bot-open");
+    ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     start_outside(&mut ui, "a draft from the chat");
 
-    ui.click("bot-local");
+    ui.click("bot-local:fake-1");
     ui.wait_for_session("the chat again", |session| !session.is_replaying());
     ui.send("subagent");
     ui.wait_for_session("its subagent running", |session| {
@@ -2615,7 +2606,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
 
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    ui.click("bot-channel-open-c-agents");
+    ui.click("bot-channel-open-c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -2650,16 +2641,16 @@ fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
         ..Machines::default()
     };
     let daemon = FakeDaemon::start(Script {
-        bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
-        mesh: MeshMethods::Served,
         ..Script::default()
     });
     daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));
     let target = daemon.target();
     let mut ui = Harness::open_with("bot-unknown", target, Some(daemon), machines());
-    ui.wait_until("the bot", |window, _, _| is_visible(window, "bot-local"));
-    ui.click("bot-local");
+    ui.wait_until("the bot", |window, _, _| {
+        is_visible(window, "bot-local:fake-1")
+    });
+    ui.click("bot-local:fake-1");
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let chat = ui.session().id().clone();
 

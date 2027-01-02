@@ -12,11 +12,11 @@ use std::{
 
 use rho_mobile_core::{
     pair, BridgeRefusal, Client, ClientError, ClientEvent, ConnectionFailure, ConnectionState,
-    FakeMachine, Machine, PairedDevices,
+    FakeMachine, Machine, PairedDevice,
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
-    fake_daemon::{DeviceMethods, FakeDaemon, Script},
+    fake_daemon::{FakeDaemon, Script},
     BridgePaste,
 };
 use smol::block_on;
@@ -77,9 +77,8 @@ fn now() -> i64 {
 
 /// Each device's name, whether it is this one, and whether it is
 /// connected.
-fn shown(listed: &PairedDevices) -> Vec<(&str, bool, bool)> {
+fn shown(listed: &[PairedDevice]) -> Vec<(&str, bool, bool)> {
     listed
-        .devices
         .iter()
         .map(|device| (device.name.as_str(), device.this_device, device.connected))
         .collect()
@@ -98,7 +97,6 @@ fn pairs_lists_and_revokes_another_device() {
             .await
             .expect("the devices");
         assert_eq!(shown(&listed), [(DESKTOP, true, true)]);
-        assert!(listed.revokes_on_the_bridge, "rho 3.14's devices");
 
         let before = now();
         let code = within("a pairing", phone.pair_device("devbox"))
@@ -140,7 +138,7 @@ fn pairs_lists_and_revokes_another_device() {
             shown(&listed),
             [("Matts-iPad", false, false), (DESKTOP, true, true)]
         );
-        let new = &listed.devices[0];
+        let new = &listed[0];
         assert_eq!(new.platform.as_deref(), Some(std::env::consts::OS));
         assert!(
             new.paired_at
@@ -234,8 +232,7 @@ fn revokes_this_device() {
 }
 
 /// A machine the client doesn't have, or that isn't connected, lists no
-/// devices; a daemon from before paired devices, or with no bridge set up,
-/// says so.
+/// devices; a daemon with no bridge set up says so.
 #[test]
 fn says_why_it_lists_no_devices() {
     let client = Client::new();
@@ -247,36 +244,19 @@ fn says_why_it_lists_no_devices() {
     );
 
     let token = format!("rho_daemon_{}", "0a".repeat(32));
-    let refusal = |script: Script, set_up: bool| {
-        let fake = FakeDaemon::start(script);
-        let bridge = if set_up {
-            FakeBridge::set_up(&fake, &token)
-        } else {
-            FakeBridge::start(fake.socket(), &token)
-        };
-        let client = connected(&Machine {
-            id: "devbox".to_owned(),
-            address: bridge.address().to_string(),
-            token: token.clone(),
-        });
-        let listed = block_on(within("a device list", client.devices("devbox")));
-        let minted = block_on(within("a pairing", client.pair_device("devbox")));
-        let revoked = block_on(within("a revoke", client.revoke_device("devbox", DESKTOP)));
-        assert_eq!(listed.as_ref().err(), minted.as_ref().err());
-        assert_eq!(listed.as_ref().err(), revoked.as_ref().err());
-        listed.expect_err("refused")
-    };
-    let old = Script {
-        devices: DeviceMethods::Missing,
-        ..Script::default()
-    };
-    assert_eq!(
-        refusal(old, true),
-        ClientError::Daemon {
-            message: "its Rho is too old to manage paired devices".to_owned()
-        }
-    );
-    let ClientError::Daemon { message } = refusal(Script::default(), false) else {
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::start(fake.socket(), &token);
+    let client = connected(&Machine {
+        id: "devbox".to_owned(),
+        address: bridge.address().to_string(),
+        token: token.clone(),
+    });
+    let listed = block_on(within("a device list", client.devices("devbox")));
+    let minted = block_on(within("a pairing", client.pair_device("devbox")));
+    let revoked = block_on(within("a revoke", client.revoke_device("devbox", DESKTOP)));
+    assert_eq!(listed.as_ref().err(), minted.as_ref().err());
+    assert_eq!(listed.as_ref().err(), revoked.as_ref().err());
+    let Err(ClientError::Daemon { message }) = listed else {
         panic!("the daemon refuses");
     };
     assert!(message.contains("rho daemon bridge setup"), "{message}");

@@ -26,10 +26,10 @@ use crate::{
     folders::NoHost,
     keys,
     live_diff::LiveDiff,
-    machines::MachineId,
     path_links,
-    unsaved_files::{same_text, FileKey, Loaded, Now, Over, Saved, Trouble, Typed, Unsaved},
-    updates::UpdateRho,
+    unsaved_files::{
+        same_text, FileKey, Loaded, Now, Over, Saved, Trouble, Typed, Unsaved, UnsavedFiles,
+    },
 };
 
 /// A dot that says something holds unsaved text, as wide as a status dot.
@@ -41,8 +41,6 @@ pub(super) enum ReadOnly {
     /// A page read only the first part of it.
     Part,
     NotUtf8,
-    /// Its machine's rho has no way to write a file.
-    Older(NoHost),
 }
 
 /// The difference between the file as it is now and the user's text.
@@ -135,10 +133,6 @@ impl FilesSurface {
     /// text holds that, whatever the file is by now. A machine that isn't
     /// connected may well save by the time the user does.
     pub(super) fn read_only(&self, cx: &App) -> Option<ReadOnly> {
-        let saves = self.workspaces.read(cx).saves_files(&self.place.machine);
-        if let Err(older @ NoHost::Older { .. }) = saves {
-            return Some(ReadOnly::Older(older));
-        }
         let open = self.open.as_ref()?;
         if self.edit(cx).is_some() {
             return None;
@@ -454,11 +448,11 @@ impl FilesSurface {
     /// edits and the file, or why the file takes none.
     pub(super) fn notice(
         open: &OpenFile,
-        edit: Option<&Unsaved>,
+        files: &UnsavedFiles,
         read_only: Option<ReadOnly>,
-        (machine, kept): (&MachineId, bool),
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
+        let edit = files.get(&open.key);
         let button = |id: &'static str, label: &'static str| {
             Button::new(id).outline().with_size(TOOL).label(label)
         };
@@ -499,7 +493,7 @@ impl FilesSurface {
                     Some(notice(Tone::Error, Some("Not saved"), why.clone(), vec![]))
                 }
                 Some(Trouble::Unconnected) => {
-                    let why = NoHost::Unconnected.to_string();
+                    let why = NoHost.to_string();
                     Some(notice(Tone::Error, Some("Not saved"), why, vec![]))
                 }
                 Some(Trouble::Lost) => {
@@ -512,7 +506,7 @@ impl FilesSurface {
             if said.is_some() {
                 return said;
             }
-            if !kept {
+            if !files.kept() {
                 let text = "This tab has no room to keep your unsaved changes. \
                             Save before you reload or close it.";
                 return Some(notice(Tone::Warning, None, text, vec![]));
@@ -530,10 +524,6 @@ impl FilesSurface {
             ReadOnly::NotUtf8 => {
                 let text = "This file isn't UTF-8 text, so it can't be edited here.";
                 notice(Tone::Info, None, text, vec![])
-            }
-            ReadOnly::Older(why) => {
-                let update = UpdateRho::new("files-edit", machine).into_any_element();
-                notice(Tone::Info, None, why.to_string(), vec![update])
             }
         })
     }

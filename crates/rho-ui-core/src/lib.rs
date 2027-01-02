@@ -116,17 +116,17 @@ pub use daemon::{
     DaemonTarget, Detached, DeviceError, DiscordPicture, During, Enablement, Excerpt, ExcerptRole,
     FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
     GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    KeepsOrder, KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide,
-    LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError,
-    McpProbeError, McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery,
-    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
-    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenSessions, OpenWith, OutputError,
-    PairedDevice, PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota,
-    ProxySetupError, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
-    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit,
-    SearchPage, SecretStep, ServiceState, SessionId, SessionListing, SessionMark, SessionSummary,
-    SetupSubmit, Start, SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix,
-    VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
+    KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
+    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
+    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
+    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
+    McpServeWebhook, Mesh, MeshError, OpenSessions, OpenWith, OutputError, PairedDevice,
+    PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError,
+    PullRequestError, PushError, Report, ReportError, ResourceAttachment, RestartCost,
+    RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep,
+    ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, SetupSubmit, Start,
+    SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch,
+    VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -320,12 +320,12 @@ pub use rho_protocol::{
     ExtensionUpdate, ExtensionsApplyParams, ExtensionsListResponse, ExtensionsPrepareParams,
     ExtensionsPrepareResponse, ExtensionsSetEnabledParams, ExtensionsSetSettingParams,
 };
-/// What a machine's forges are, and what to do to a pull request through
-/// one, as [`Host::forges`] and [`Host::gh_status`] answer and
-/// [`Host::act_on_pull_request`] takes, as rho-protocol has them.
+/// What a machine's forges are, and what to do to a pull request through one,
+/// as [`Host::forges`] answers and [`Host::act_on_pull_request`] takes, as
+/// rho-protocol has them.
 pub use rho_protocol::{
     ForgeActParams, ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth,
-    GhFoundBy, GhState, GhStatus, GhTokenSource, ListedForge,
+    GhFoundBy, GhTokenSource, ListedForge,
 };
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.
@@ -391,9 +391,9 @@ pub use rho_protocol::{
 /// Whether an agent is signed in, as [`Daemon::sign_in_status`] answers, as
 /// rho-protocol has it.
 pub use rho_protocol::{RuntimeLogoutOutcome, RuntimeSignInState, RuntimeSignInStatusResponse};
-/// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
-/// of each session worktree, as rho-protocol has it.
-pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
+/// What [`Daemon::prune_worktrees`] reports of each session worktree, as
+/// rho-protocol has it.
+pub use rho_protocol::{SessionWorktree, WorktreeReport, WorktreeVerdict};
 /// The skills a session would find, as [`Daemon::skills`] lists them and
 /// [`Daemon::skill_file`] reads one, as rho-protocol has them.
 pub use rho_protocol::{

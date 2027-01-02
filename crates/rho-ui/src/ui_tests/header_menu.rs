@@ -87,7 +87,12 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            ["History", "Add directories", "Share session…"]
+            [
+                "History",
+                "Add directories",
+                "Export conversation…",
+                "Share session…"
+            ]
         );
     });
     ui.shot("menu");
@@ -164,7 +169,12 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            ["History", "2 projects", "Share session…"]
+            [
+                "History",
+                "2 projects",
+                "Export conversation…",
+                "Share session…"
+            ]
         );
     });
     ui.shot("menu");
@@ -189,6 +199,7 @@ fn the_header_menu_offers_background_work_while_it_runs() {
                 "Background work · 1 running",
                 "History",
                 "Add directories",
+                "Export conversation…",
                 "Share session…"
             ]
         );

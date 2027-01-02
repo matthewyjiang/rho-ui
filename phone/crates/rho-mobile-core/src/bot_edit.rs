@@ -3,8 +3,8 @@
 use std::future::Future;
 
 use rho_ui_core::{
-    Bot, BotClient, BotId, BotPicture, Daemon, DaemonInfo, DiscordPicture, LookColor, LookDepth,
-    LookId, RowPlace,
+    Bot, BotClient, BotId, BotPicture, Daemon, DiscordPicture, LookColor, LookDepth, LookId,
+    RowPlace,
 };
 
 use crate::{
@@ -17,8 +17,8 @@ use crate::{
 /// A bot as its machine's page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedBot {
-    /// Its selector, on a machine that can have several.
-    pub id: Option<String>,
+    /// Its id among the machine's bots.
+    pub id: String,
     /// Its name.
     pub name: String,
     /// Its face, drawn while `look` is absent or unknown.
@@ -30,9 +30,9 @@ pub struct ListedBot {
 }
 
 impl ListedBot {
-    fn new(id: Option<&BotId>, bot: &Bot) -> Self {
+    fn new(id: &BotId, bot: &Bot) -> Self {
         Self {
-            id: id.map(|id| id.as_str().to_owned()),
+            id: id.as_str().to_owned(),
             name: bot.name.clone(),
             face: bot.face.into(),
             look: BotLook::of(bot),
@@ -46,17 +46,10 @@ impl ListedBot {
 pub enum MachineBots {
     /// Rho hasn't answered yet.
     Reading,
-    /// Rho there keeps no bots.
-    TooOld,
     /// Rho couldn't read them.
     Failed,
-    /// They are known.
-    Known {
-        /// In the order of the start page.
-        bots: Vec<ListedBot>,
-        /// Whether the machine takes another one.
-        can_add: bool,
-    },
+    /// They are known, in the order of the start page.
+    Known(Vec<ListedBot>),
 }
 
 /// Which bot an editor opens on.
@@ -64,8 +57,8 @@ pub enum MachineBots {
 pub enum BotTarget {
     /// One to be added.
     New,
-    /// The machine's bot of this selector.
-    Kept(Option<String>),
+    /// The machine's bot of this id.
+    Kept(String),
 }
 
 /// The bot as an editor opened on it, to tell what changed elsewhere since.
@@ -73,24 +66,15 @@ pub enum BotTarget {
 pub struct BotEditor {
     machine: String,
     pairing: u64,
-    looks: bool,
     opened: Option<Opened>,
 }
 
 #[derive(Clone, Debug)]
 struct Opened {
-    id: Option<BotId>,
+    id: BotId,
     bot: Bot,
-    visit: Visit,
     /// The Discord account whose picture can be replaced.
     application: Option<String>,
-}
-
-/// Tells a bot without an id from a later one of the same machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Visit {
-    pub(crate) generation: u64,
-    pub(crate) removals: u64,
 }
 
 impl BotEditor {
@@ -102,13 +86,7 @@ impl BotEditor {
     /// The bot it opened on, or `None` for a new one.
     pub fn bot(&self) -> Option<ListedBot> {
         let opened = self.opened.as_ref()?;
-        Some(ListedBot::new(opened.id.as_ref(), &opened.bot))
-    }
-
-    /// Whether Rho there saves looks: without, it takes a name and, for a
-    /// new bot, one of the six faces.
-    pub fn looks(&self) -> bool {
-        self.looks
+        Some(ListedBot::new(&opened.id, &opened.bot))
     }
 
     /// Whether the bot has a Discord picture to replace.
@@ -122,9 +100,7 @@ impl BotEditor {
 pub struct BotChange {
     /// The bot's name, whether changed or not.
     pub name: String,
-    /// A new bot's face, where Rho saves no looks.
-    pub face: BotFace,
-    /// Its look, if that is to be saved.
+    /// Its look, if that is to be saved: always for a new bot.
     pub look: Option<BotLook>,
     /// Whether the picture of `look` also replaces the one on Discord.
     pub on_discord: bool,
@@ -145,13 +121,9 @@ pub enum BotSaveError {
     /// The machine isn't connected, or hasn't said which bots it has.
     #[error("not connected")]
     NotConnected,
-    /// The machine was paired anew, or a bot without an id can't be told
-    /// from a later one.
+    /// The machine was paired anew.
     #[error("The connection changed. Open the page again.")]
     Reconnected,
-    /// Rho there got older.
-    #[error("This machine no longer supports changing a bot’s look.")]
-    NoLooks,
     /// The bot was deleted.
     #[error("This bot is no longer available.")]
     Gone,
@@ -190,41 +162,26 @@ impl Bots {
         let state = self.machines.get(machine)?;
         let roster = match &state.roster {
             Roster::Reading => return Some(MachineBots::Reading),
-            Roster::TooOld => return Some(MachineBots::TooOld),
             Roster::Failed(_) => return Some(MachineBots::Failed),
             Roster::Known(roster) => roster,
         };
         let mut bots: Vec<_> = roster
             .iter()
-            .filter_map(|(id, (bot, _))| Some((id.as_ref(), bot.as_ref()?)))
+            .filter_map(|(id, (bot, _))| Some((id, bot.as_ref()?)))
             .collect();
         bots.sort_by_cached_key(|(id, bot)| {
-            let since = || RowPlace::since(0, id.map_or("", BotId::as_str));
+            let since = || RowPlace::since(0, id.as_str());
             bot.place.clone().unwrap_or_else(since)
         });
-        Some(MachineBots::Known {
-            bots: bots
-                .into_iter()
-                .map(|(id, bot)| ListedBot::new(id, bot))
-                .collect(),
-            can_add: state.multiple
-                || roster
-                    .values()
-                    .all(|(bot, waits)| bot.is_none() && waits.is_none()),
-        })
+        let bots = bots.into_iter().map(|(id, bot)| ListedBot::new(id, bot));
+        Some(MachineBots::Known(bots.collect()))
     }
 
-    fn kept(&self, machine: &str, id: Option<&BotId>) -> Option<(&Bot, Visit)> {
-        let state = self.machines.get(machine)?;
-        let Roster::Known(roster) = &state.roster else {
+    fn kept(&self, machine: &str, id: &BotId) -> Option<&Bot> {
+        let Roster::Known(roster) = &self.machines.get(machine)?.roster else {
             return None;
         };
-        let (bot, _) = roster.get(&id.cloned())?;
-        let visit = Visit {
-            generation: state.generation,
-            removals: state.removals,
-        };
-        Some((bot.as_ref()?, visit))
+        roster.get(id)?.0.as_ref()
     }
 
     /// The bot that speaks in `session`: in its private chat or a channel.
@@ -240,20 +197,19 @@ impl Bots {
                 .chain(&bot.chat);
             sessions
                 .any(|id| id.as_str() == session)
-                .then(|| BotTarget::Kept(id.as_ref().map(|id| id.as_str().to_owned())))
+                .then(|| BotTarget::Kept(id.as_str().to_owned()))
         })
     }
 }
 
 impl Opened {
     /// Whether what `change` saves is still as the editor opened on it.
-    fn unchanged(&self, now: &Bot, change: &BotChange, info: &DaemonInfo) -> bool {
+    fn unchanged(&self, now: &Bot, change: &BotChange) -> bool {
         let look = now.look == self.bot.look && now.face == self.bot.face;
         let account = now.discord.as_ref().map(|on| &on.application);
         (change.look.is_none() || look)
             && (!self.renames(change) || now.name == self.bot.name)
-            && (!change.on_discord
-                || (info.bot_discord_picture() && account == self.application.as_ref()))
+            && (!change.on_discord || account == self.application.as_ref())
     }
 
     fn renames(&self, change: &BotChange) -> bool {
@@ -282,48 +238,41 @@ impl Client {
         machines.bots.speaking_in(machine, session)
     }
 
-    /// Whether Rho on `machine` saves looks, while it is connected.
-    pub fn saves_looks(&self, machine: &str) -> bool {
-        self.daemon(machine)
-            .is_ok_and(|daemon| daemon.info().bot_look())
-    }
-
     /// An editor of the bot as it is now, or `None` if it isn't there.
     pub fn bot_editor(&self, machine: &str, target: BotTarget) -> Option<BotEditor> {
-        let (pairing, daemon) = self.daemon_with_pairing(machine).ok()?;
-        let info = daemon.info();
+        let (pairing, _) = self.daemon_with_pairing(machine).ok()?;
         let opened = match target {
             BotTarget::New => None,
             BotTarget::Kept(id) => {
-                let id = id.map(BotId::new);
+                let id = BotId::new(id);
                 let machines = lock(&self.inner.machines);
-                let (bot, visit) = machines.bots.kept(machine, id.as_ref())?;
+                let bot = machines.bots.kept(machine, &id)?;
                 Some(Opened {
-                    application: (bot.discord.as_ref())
-                        .filter(|_| info.bot_look() && info.bot_discord_picture())
-                        .map(|on| on.application.clone()),
+                    application: bot.discord.as_ref().map(|on| on.application.clone()),
                     bot: bot.clone(),
                     id,
-                    visit,
                 })
             }
         };
         Some(BotEditor {
             machine: machine.to_owned(),
             pairing,
-            looks: info.bot_look(),
             opened,
         })
     }
 
-    /// Saves `change`, with the PNG `draw` makes of its look where Rho keeps
-    /// one. Sends nothing when nothing changed.
+    /// Saves `change`, with the PNG `draw` makes of its look. Sends nothing
+    /// when nothing changed.
     ///
     /// # Errors
     ///
     /// Fails if the machine isn't connected or the bot isn't as `editor`
     /// opened on it, both checked again once the picture is there, or if Rho
     /// refuses.
+    ///
+    /// # Panics
+    ///
+    /// If a new bot's `change` has no look.
     pub async fn save_bot(
         &self,
         editor: &BotEditor,
@@ -338,12 +287,9 @@ impl Client {
             .map(BotLook::to_wire)
             .transpose()
             .map_err(|why| BotSaveError::Failed(why.to_owned()))?;
-        let pictures = {
-            let write = self.bot_write(editor, &change)?;
-            look.is_some() && write.daemon.info().bot_discord_picture()
-        };
+        self.bot_write(editor, &change)?;
         let (mut picture, mut saved) = (None, BotSaved::Whole);
-        if pictures {
+        if look.is_some() {
             match draw.await.and_then(BotPicture::new) {
                 Ok(png) => picture = Some(png),
                 Err(_) => saved = BotSaved::WithoutPicture,
@@ -360,10 +306,8 @@ impl Client {
             bot.edit(renames.then_some(change.name), look, picture)
                 .await
         } else {
-            let face = change.face.into();
-            (write.daemon)
-                .add_bot_with_look(change.name, face, look, picture)
-                .await
+            let look = look.expect("a new bot is saved with its look");
+            write.daemon.add_bot(change.name, look, picture).await
         };
         match answer {
             Ok(()) => Ok(saved),
@@ -374,32 +318,17 @@ impl Client {
     fn bot_write(&self, editor: &BotEditor, change: &BotChange) -> Result<Write, BotSaveError> {
         let machine = &editor.machine;
         let (_, daemon, lease) = self.daemon_for_pairing_write(machine, editor.pairing)?;
-        let info = daemon.info();
-        if editor.looks && !info.bot_look() {
-            return Err(BotSaveError::NoLooks);
-        }
         let bot = if let Some(opened) = &editor.opened {
             let machines = lock(&self.inner.machines);
-            if !matches!(
-                machines.bots.listed(machine),
-                Some(MachineBots::Known { .. })
-            ) {
+            if !matches!(machines.bots.listed(machine), Some(MachineBots::Known(_))) {
                 return Err(BotSaveError::NotConnected);
             }
-            let kept = machines.bots.kept(machine, opened.id.as_ref());
-            let (now, visit) = kept.ok_or(BotSaveError::Gone)?;
-            if opened.id.is_none() && visit != opened.visit {
-                return Err(if visit.generation == opened.visit.generation {
-                    BotSaveError::Gone
-                } else {
-                    BotSaveError::Reconnected
-                });
-            }
-            if !opened.unchanged(now, change, info) {
+            let kept = machines.bots.kept(machine, &opened.id);
+            let now = kept.ok_or(BotSaveError::Gone)?;
+            if !opened.unchanged(now, change) {
                 return Err(BotSaveError::ChangedElsewhere);
             }
-            let client = daemon.bot_client(opened.id.clone());
-            Some(client.ok_or(BotSaveError::Reconnected)?)
+            Some(daemon.bot_client(opened.id.clone()))
         } else {
             None
         };

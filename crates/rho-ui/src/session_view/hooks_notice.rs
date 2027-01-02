@@ -185,7 +185,7 @@ async fn can_reload(
     // One of a session it started, in another project.
     let home = daemon.info().home().map(Path::new);
     let project = missing_hooks::project_of(&hook.path, home);
-    let Ok(Some(list)) = daemon.configured_hooks(project).await else {
+    let Ok(list) = daemon.configured_hooks(project).await else {
         return false;
     };
     list.files.iter().any(|file| file.path == hook.path)
@@ -230,7 +230,7 @@ impl Read {
         if read.missing.is_empty() {
             return Some(read);
         }
-        if let Ok(Some(own)) = daemon.configured_hooks(Some(workspace)).await {
+        if let Ok(own) = daemon.configured_hooks(Some(workspace)).await {
             let paths: Vec<PathBuf> = own.files.iter().map(|file| file.path.clone()).collect();
             let now = missing_hooks::listed(own);
             read.can_reload = can_reload(daemon, &paths, &now, &read.missing).await;

@@ -169,7 +169,6 @@ fn vouched_row(
         machine: machine.clone(),
         machine_label: label.clone(),
         device: paired.clone(),
-        revokes: true,
     };
     let view = view.clone();
     h_flex()

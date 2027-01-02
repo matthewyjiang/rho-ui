@@ -345,7 +345,7 @@ impl Source {
                     Err(LimitsError::Unavailable) => {
                         sources[index] = Source::new(row.unavailable());
                     }
-                    Err(error @ (LimitsError::Unsupported | LimitsError::Denied)) => {
+                    Err(error @ LimitsError::Denied) => {
                         reading.state = State::Failed(error);
                     }
                 }

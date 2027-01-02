@@ -165,19 +165,6 @@ fn the_page_runs_triggers_and_opens_their_sessions() {
     });
 }
 
-/// A Rho from before triggers says so on the page, and is asked nothing.
-#[test]
-fn an_older_rho_shows_no_triggers() {
-    let mut ui = Harness::start(
-        "triggers-older",
-        Script {
-            triggers: TriggerMethods::Missing,
-            ..Script::default()
-        },
-    );
-    open_page(&mut ui, "triggers-too-old");
-}
-
 /// Triggers that couldn't be read are read again on Refresh: nothing else
 /// asks while the machine stays connected, and until then none are pushed.
 #[test]

@@ -73,19 +73,6 @@ impl From<rho_ui_core::BotFace> for BotFace {
     }
 }
 
-impl From<BotFace> for rho_ui_core::BotFace {
-    fn from(face: BotFace) -> Self {
-        match face {
-            BotFace::Chat => Self::Chat,
-            BotFace::Cat => Self::Cat,
-            BotFace::Bunny => Self::Bunny,
-            BotFace::Cloud => Self::Cloud,
-            BotFace::Shield => Self::Shield,
-            BotFace::Sprout => Self::Sprout,
-        }
-    }
-}
-
 /// What a Discord account may do in a channel the bot answers in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum BotLevel {
@@ -324,8 +311,6 @@ impl BotSummary {
 pub enum BotListing {
     /// Asked the daemon, awaiting answer.
     Reading,
-    /// The daemon doesn't support bots (`DaemonInfo::keeps_bot` is false).
-    TooOld,
     /// Reading the bot failed.
     Failed {
         /// Why, in rho's words.
@@ -333,7 +318,7 @@ pub enum BotListing {
     },
     /// The machine has no bot.
     Absent {
-        /// Why a prior removal is still waiting; while `Some`, adding is disabled.
+        /// Why a prior removal is still waiting.
         removal_waits: Option<String>,
     },
     /// The machine has a bot.
@@ -348,13 +333,11 @@ pub enum BotListing {
 pub struct MachineBotEntry {
     /// The machine id as the app named it in [`crate::Machine::id`].
     pub machine: String,
-    /// Whether this machine's bot can read folders of linked machines.
-    pub shares_folders: bool,
     /// The machine's daemon id, when known.
     pub daemon_id: Option<String>,
     /// What is known of its bot.
     pub listing: BotListing,
-    /// Selector on a daemon that supports multiple bots.
+    /// The bot's id, once the machine's bots are read and it has one.
     pub id: Option<String>,
 }
 
@@ -500,41 +483,28 @@ pub(crate) struct Bots {
 #[derive(Debug)]
 pub(crate) struct MachineBotState {
     pub(crate) generation: u64,
-    /// How often this connection's only bot went away.
-    pub(crate) removals: u64,
-    shares_folders: bool,
     daemon_id: Option<DaemonId>,
     /// True once `DaemonEvent::BotChanged` arrived on this connection: an
     /// in-flight `bot()` answer that finishes later is stale and ignored.
     received_event: bool,
-    pub(crate) multiple: bool,
     pub(crate) roster: Roster,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Roster {
     Reading,
-    TooOld,
     Failed(String),
-    Known(BTreeMap<Option<BotId>, (Option<Bot>, Option<String>)>),
+    Known(BTreeMap<BotId, (Option<Bot>, Option<String>)>),
 }
 
 impl Bots {
     /// Records a machine connection. Returns `true` if the snapshot changed.
     pub(crate) fn connected(&mut self, machine: &str, generation: u64, info: &DaemonInfo) -> bool {
-        let roster = if info.keeps_bot() {
-            Roster::Reading
-        } else {
-            Roster::TooOld
-        };
         let state = MachineBotState {
             generation,
-            removals: 0,
-            shares_folders: info.shares_folders(),
             daemon_id: info.identity().map(|id| id.id.clone()),
             received_event: false,
-            multiple: info.multiple_bots(),
-            roster,
+            roster: Roster::Reading,
         };
         self.machines.insert(machine.to_owned(), state);
         true
@@ -638,13 +608,11 @@ impl Bots {
                     machine: machine.clone(),
                     id,
                     listing,
-                    shares_folders: state.shares_folders,
                     daemon_id: state.daemon_id.as_ref().map(|id| id.as_str().to_owned()),
                 });
             };
             match &state.roster {
                 Roster::Reading => push(None, BotListing::Reading),
-                Roster::TooOld => push(None, BotListing::TooOld),
                 Roster::Failed(why) => push(None, BotListing::Failed { why: why.clone() }),
                 Roster::Known(bots) if bots.is_empty() => push(
                     None,
@@ -662,7 +630,7 @@ impl Bots {
                                 removal_waits: waits.clone(),
                             },
                         };
-                        push(id.as_ref().map(|id| id.as_str().to_owned()), listing);
+                        push(Some(id.as_str().to_owned()), listing);
                     }
                 }
             }
@@ -680,9 +648,7 @@ impl Bots {
     }
 
     /// Each machine whose roster is known, including empty rosters.
-    pub(crate) fn known(
-        &self,
-    ) -> impl Iterator<Item = (MachineId, BTreeMap<Option<BotId>, Bot>)> + '_ {
+    pub(crate) fn known(&self) -> impl Iterator<Item = (MachineId, BTreeMap<BotId, Bot>)> + '_ {
         self.machines
             .iter()
             .filter_map(|(machine, entry)| match &entry.roster {
@@ -692,26 +658,16 @@ impl Bots {
                         .filter_map(|(id, (bot, _))| Some((id.clone(), bot.clone()?)))
                         .collect(),
                 )),
-                Roster::TooOld => Some((MachineId::from(machine.as_str()), BTreeMap::new())),
                 Roster::Reading | Roster::Failed(_) => None,
             })
     }
 }
 
 fn apply_state(entry: &mut MachineBotState, state: BotState) -> bool {
-    let roster = if entry.multiple {
-        state
-            .bots
-            .into_iter()
-            .map(|item| (Some(item.id), (item.bot, item.removal_waits)))
-            .collect()
-    } else {
-        let had = matches!(&entry.roster, Roster::Known(bots) if bots.values().any(|(bot, _)| bot.is_some()));
-        if had && state.bot.is_none() {
-            entry.removals += 1;
-        }
-        BTreeMap::from([(None, (state.bot, state.removal_waits))])
-    };
+    let bots = state.bots.into_iter();
+    let roster = bots
+        .map(|item| (item.id, (item.bot, item.removal_waits)))
+        .collect();
     let next = Roster::Known(roster);
     let changed = entry.roster != next;
     entry.roster = next;
@@ -719,13 +675,8 @@ fn apply_state(entry: &mut MachineBotState, state: BotState) -> bool {
 }
 
 impl Client {
-    // A row from a previous connection may have a different kind of selector.
-    fn bot_client(&self, machine: &str, id: Option<BotId>) -> Result<BotClient, ClientError> {
-        self.daemon(machine)?
-            .bot_client(id)
-            .ok_or_else(|| ClientError::Daemon {
-                message: "The bot selection is no longer valid.".to_owned(),
-            })
+    fn bot_client(&self, machine: &str, id: String) -> Result<BotClient, ClientError> {
+        Ok(self.daemon(machine)?.bot_client(BotId::new(id)))
     }
 }
 
@@ -736,40 +687,6 @@ impl Client {
         self.bots_snapshot()
     }
 
-    /// Gives `machine` a bot of this name and face, living in Rho alone.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `machine` isn't connected, already has a bot, or the daemon
-    /// refuses.
-    pub async fn add_bot(
-        &self,
-        machine: &str,
-        name: String,
-        face: BotFace,
-    ) -> Result<(), ClientError> {
-        let daemon = self.daemon(machine)?;
-        daemon.add_bot(name, face.into()).await?;
-        Ok(())
-    }
-
-    /// Renames `machine`'s bot in Rho.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `machine` isn't connected, has no bot, or the daemon refuses.
-    #[uniffi::method(default(id = None))]
-    pub async fn rename_bot(
-        &self,
-        machine: &str,
-        name: String,
-        id: Option<String>,
-    ) -> Result<(), ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
-        bot.rename_bot(name).await?;
-        Ok(())
-    }
-
     /// Puts `machine`'s bot on Discord with `token`, or replaces its token.
     /// Never logs `token`.
     ///
@@ -777,14 +694,13 @@ impl Client {
     ///
     /// Fails if `machine` isn't connected, Discord refuses the token, or the
     /// daemon refuses.
-    #[uniffi::method(default(id = None))]
     pub async fn add_bot_to_discord(
         &self,
         machine: &str,
         token: String,
-        id: Option<String>,
+        id: String,
     ) -> Result<(), ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         bot.add_bot_to_discord(SecretValue::new(token)).await?;
         Ok(())
     }
@@ -795,9 +711,8 @@ impl Client {
     /// # Errors
     ///
     /// Fails if `machine` isn't connected, has no bot, or the daemon refuses.
-    #[uniffi::method(default(id = None))]
-    pub async fn open_bot(&self, machine: &str, id: Option<String>) -> Result<String, ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+    pub async fn open_bot(&self, machine: &str, id: String) -> Result<String, ClientError> {
+        let bot = self.bot_client(machine, id)?;
         let (session, _) = bot.open_bot().await?;
         Ok(session.as_str().to_owned())
     }
@@ -807,14 +722,13 @@ impl Client {
     /// # Errors
     ///
     /// Fails if `machine` isn't connected, has no bot, or the daemon refuses.
-    #[uniffi::method(default(id = None))]
     pub async fn bot_removal(
         &self,
         machine: &str,
         part: BotPartKind,
-        id: Option<String>,
+        id: String,
     ) -> Result<BotRemovalSummary, ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         let removal = bot.bot_removal(part.into()).await?;
         Ok(removal.into())
     }
@@ -824,9 +738,8 @@ impl Client {
     /// # Errors
     ///
     /// Fails if `machine` isn't connected, has no bot, or the daemon refuses.
-    #[uniffi::method(default(id = None))]
-    pub async fn remove_bot(&self, machine: &str, id: Option<String>) -> Result<(), ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+    pub async fn remove_bot(&self, machine: &str, id: String) -> Result<(), ClientError> {
+        let bot = self.bot_client(machine, id)?;
         bot.remove_bot().await?;
         Ok(())
     }
@@ -837,13 +750,12 @@ impl Client {
     ///
     /// Fails if `machine` isn't connected, has no bot on Discord, or Discord
     /// can't be reached.
-    #[uniffi::method(default(id = None))]
     pub async fn bot_channels(
         &self,
         machine: &str,
-        id: Option<String>,
+        id: String,
     ) -> Result<Vec<BotVisibleChannelSummary>, ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         let channels = bot.bot_channels().await?;
         Ok(channels
             .into_iter()
@@ -858,14 +770,13 @@ impl Client {
     ///
     /// Fails if `machine` isn't connected, the bot doesn't answer there, or
     /// Discord can't be reached.
-    #[uniffi::method(default(id = None))]
     pub async fn bot_channel_writers(
         &self,
         machine: &str,
         channel: &str,
-        id: Option<String>,
+        id: String,
     ) -> Result<Vec<BotAccountSummary>, ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         let accounts = bot.bot_channel_writers(channel).await?;
         Ok(accounts.iter().map(BotAccountSummary::from).collect())
     }
@@ -877,14 +788,13 @@ impl Client {
     ///
     /// Fails if `machine` isn't connected, the bot doesn't answer there, or
     /// the daemon refuses.
-    #[uniffi::method(default(id = None))]
     pub async fn open_bot_channel(
         &self,
         machine: &str,
         channel: &str,
-        id: Option<String>,
+        id: String,
     ) -> Result<String, ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         let session = bot.open_bot_channel(channel).await?;
         Ok(session.as_str().to_owned())
     }
@@ -894,15 +804,14 @@ impl Client {
     /// # Errors
     ///
     /// Fails if `machine` isn't connected or the daemon refuses the change.
-    #[uniffi::method(default(id = None))]
     pub async fn change_bot_channel(
         &self,
         machine: &str,
         channel: &str,
         edit: BotChannelEdit,
-        id: Option<String>,
+        id: String,
     ) -> Result<(), ClientError> {
-        let bot = self.bot_client(machine, id.map(BotId::new))?;
+        let bot = self.bot_client(machine, id)?;
         bot.change_bot_channel(channel, edit.try_into()?).await?;
         Ok(())
     }
@@ -914,17 +823,19 @@ mod tests {
 
     use super::*;
 
+    fn state(bot: &Bot) -> BotState {
+        let state = serde_json::json!({"bots": [{"id": "fake-1", "bot": bot}]});
+        serde_json::from_value(state).expect("a roster of one bot")
+    }
+
     fn reading() -> Bots {
         let mut bots = Bots::default();
         bots.machines.insert(
             "devbox".to_owned(),
             MachineBotState {
                 generation: 1,
-                removals: 0,
-                shares_folders: true,
                 daemon_id: None,
                 received_event: false,
-                multiple: false,
                 roster: Roster::Reading,
             },
         );
@@ -939,7 +850,7 @@ mod tests {
         let mut bot = serde_json::json!({"name":"helper","face":"cat","chat":"chat"});
         let mut update = |value| {
             let bot: Bot = serde_json::from_value(value).expect("valid bot");
-            assert!(bots.changed("devbox", 1, BotState::new(Some(bot), None)));
+            assert!(bots.changed("devbox", 1, state(&bot)));
             assert!(sessions.sync_bots(&bots));
             let list = sessions
                 .rebuild(["devbox"], &HashSet::new())
@@ -969,7 +880,7 @@ mod tests {
         assert_eq!(bots.asked().len(), 1);
 
         let pushed = Bot::new("helper", WireFace::Cat, None, None);
-        assert!(bots.changed("devbox", 1, BotState::new(Some(pushed), None)));
+        assert!(bots.changed("devbox", 1, state(&pushed)));
         assert!(bots.asked().is_empty());
 
         // A late `bot()` response from before the push must not overwrite it.

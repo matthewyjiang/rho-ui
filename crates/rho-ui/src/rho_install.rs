@@ -208,8 +208,8 @@ impl Installs {
     }
 
     /// Whether rho-ui updates `machine`'s rho through its daemon, over its
-    /// bridge: once one there said it does, or refused rho-ui for being
-    /// older, which a daemon from rho 3.11 on still serves an update for.
+    /// bridge: once one answered there, also one that refused rho-ui for being
+    /// older, which still serves an update.
     /// A page can't speak to one that refused it, so there a person updates
     /// that by hand.
     pub(crate) fn updates_through_daemon(&self, machine: &MachineId, cx: &App) -> bool {
@@ -217,7 +217,7 @@ impl Installs {
             return false;
         };
         match self.machines.read(cx).status(machine) {
-            Some(MachineStatus::Ready { updates_rho, .. }) => *updates_rho,
+            Some(MachineStatus::Ready { .. }) => true,
             Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. }) => {
                 !matches!(bridge, Unscripted::Linked(_))
             }
@@ -832,9 +832,6 @@ mod tests {
         let ready = MachineStatus::Ready {
             version: "3.1.0".into(),
             fit: crate::machines::Fit::Fits,
-            serves: crate::machines::Serves::Host,
-            updates_rho: true,
-            keeps_order: rho_ui_core::KeepsOrder::Always,
         };
         for (state, upgrade, want) in cases {
             assert_eq!(

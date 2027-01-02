@@ -3,7 +3,7 @@
 //! stops, and what their dialog keeps when a save fails. What every file's
 //! dialog does is [`super::prompts`]'.
 
-use rho_ui_core::fake_daemon::{GlobalFiles, OtherWriter};
+use rho_ui_core::fake_daemon::OtherWriter;
 
 use super::configured::{retype, reveal, wait_gone};
 use super::prompts::{editable, narrow, open_file, open_prompts, save_fails};
@@ -352,24 +352,4 @@ fn a_broken_model_prompt_says_whose_sessions_it_stops() {
             .is_none()
     });
     assert_eq!(there(&ui), None);
-}
-
-/// A Rho with prompt templates from before per-model prompts keeps the
-/// page's other cards, and says it is too old for this one.
-#[test]
-fn an_older_rho_is_too_old_for_model_prompts_alone() {
-    let script = Script {
-        global_files: GlobalFiles::WithoutModels,
-        ..Script::default()
-    };
-    let mut ui = open_prompts("model-prompts-old", script);
-    reveal(&mut ui, "configured-too-old");
-    ui.shot("rho");
-    ui.act(|window, _| {
-        assert!(window.try_find("model-prompt-add").is_none());
-    });
-    // Each panics when the page lacks it.
-    for id in ["instructions/open", "prompt-add"] {
-        reveal(&mut ui, id);
-    }
 }

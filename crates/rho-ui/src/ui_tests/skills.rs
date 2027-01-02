@@ -1,10 +1,7 @@
 //! Settings → Skills: the skills a machine's sessions find
 //! (`fake_daemon/skills.rs`), and what the page changes of the user's own.
 
-use rho_ui_core::{
-    fake_daemon::{SkillMethods, SkillPlace},
-    SkillFolder,
-};
+use rho_ui_core::{fake_daemon::SkillPlace, SkillFolder};
 
 use super::ask_first::question;
 use super::configured::{retype, reveal, scroll_page, wait_gone, End};
@@ -367,20 +364,6 @@ fn a_skill_is_added_under_a_free_name() {
     ui.wait_until("its row", |window, _, _| {
         window.try_find("skill/agents/news/open").is_some()
     });
-}
-
-/// A rho from before the page's methods says so in one quiet line.
-#[test]
-fn an_older_rho_is_too_old_for_skills() {
-    let script = Script {
-        skills: SkillMethods::Missing,
-        ..Script::default()
-    };
-    let mut ui = open_skills("skills-old", script);
-    ui.wait_until("the too-old line", |window, _, _| {
-        is_visible(window, "configured-too-old")
-    });
-    ui.shot("rho");
 }
 
 /// Searching Settings for what the page shows lists it.

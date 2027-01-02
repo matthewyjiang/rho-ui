@@ -2,7 +2,7 @@
 //! (`settings_view/machines/setup.rs`), on `machines::Setups`, which goes
 //! on without the page and across runs.
 
-use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH};
+use rho_ui_core::fake_daemon::{KEY_AUTH, LOGIN_AUTH};
 use rho_ui_core::{AwayReason, DaemonId, Grant, LinkState, ListenRefusal};
 
 use super::machine_graph::WIDE;
@@ -13,10 +13,7 @@ use super::*;
 
 /// A fake machine on rho 3.19 named `name`.
 fn machine(name: &str) -> FakeDaemon {
-    let fake = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     fake.name_machine(name);
     fake
 }

@@ -5,21 +5,17 @@
 //! revoke any other, its own included.
 
 use rho_protocol::{
-    methods, ClientError, DaemonFeature, Device, DeviceListParams, DevicePairParams,
-    DevicePairResponse, DeviceRevokeParams, ErrorCode,
+    methods, ClientError, Device, DeviceListParams, DevicePairParams, DevicePairResponse,
+    DeviceRevokeParams, ErrorCode,
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::{Daemon, DaemonError, DaemonInfo};
+use super::{Daemon, DaemonError};
 
 /// Why the daemon listed, paired or revoked no device.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DeviceError {
-    /// The daemon is from before paired devices (`MethodNotFound`): it
-    /// serves none until its rho is updated.
-    #[error("its Rho is too old to manage paired devices")]
-    Unserved,
     /// The daemon can't tell where a new device would reach its bridge, or
     /// which credential store the bridge reads its tokens from
     /// (`BridgeNotSetUp`): no bridge was set up with `rho daemon bridge
@@ -36,7 +32,6 @@ impl From<ClientError> for DeviceError {
     fn from(error: ClientError) -> Self {
         match &error {
             ClientError::Rpc { error: refusal, .. } => match refusal.error_code() {
-                Some(ErrorCode::MethodNotFound) => Self::Unserved,
                 Some(ErrorCode::BridgeNotSetUp) => Self::NoBridge(refusal.message.clone()),
                 _ => Self::Daemon(error.into()),
             },
@@ -69,24 +64,12 @@ pub enum KeyThere {
     Stays,
 }
 
-impl DaemonInfo {
-    /// Whether [`Daemon::revoke_device`] deletes the token from the store
-    /// the bridge reads (`devices_in_bridge_store`), so a revoked device no
-    /// longer gets in. An earlier daemon deletes it from its own store,
-    /// which may be another, as where the bridge's service sets
-    /// `RHO_CREDENTIAL_STORE`: the bridge may still take the token.
-    pub fn revokes_on_the_bridge(&self) -> bool {
-        self.features.contains(&DaemonFeature::DevicesInBridgeStore)
-    }
-}
-
 impl Daemon {
     /// Every device paired with the machine's bridge, by name, with this
     /// device marked.
     ///
     /// # Errors
     ///
-    /// [`DeviceError::Unserved`] from a daemon from before paired devices,
     /// [`DeviceError::NoBridge`] where no bridge is set up, else as
     /// [`DeviceError::Daemon`] says.
     pub async fn devices(&self) -> Result<Vec<PairedDevice>, DeviceError> {
@@ -115,7 +98,6 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`DeviceError::Unserved`] from a daemon from before paired devices,
     /// [`DeviceError::NoBridge`] where no bridge is set up, else as
     /// [`DeviceError::Daemon`] says.
     pub async fn pair_device(&self) -> Result<DevicePairResponse, DeviceError> {
@@ -128,12 +110,10 @@ impl Daemon {
     /// Unpairs the device `name`, as [`Self::devices`] names it, deleting
     /// its token. Its open connections close after the answer, this
     /// device's own included. Returns whether a device of that name was
-    /// paired: `false` is no error, so a revoke may be sent again. Trust
-    /// it only where [`DaemonInfo::revokes_on_the_bridge`].
+    /// paired: `false` is no error, so a revoke may be sent again.
     ///
     /// # Errors
     ///
-    /// [`DeviceError::Unserved`] from a daemon from before paired devices,
     /// [`DeviceError::NoBridge`] where no bridge is set up, else as
     /// [`DeviceError::Daemon`] says.
     pub async fn revoke_device(&self, name: &str) -> Result<bool, DeviceError> {

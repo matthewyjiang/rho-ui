@@ -31,7 +31,7 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
@@ -158,7 +158,7 @@ use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
-pub use marks::{KeepsOrder, SessionMark};
+pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_login::{McpLogin, McpLoginError, McpReturn, MCP_CALLBACK_PATH};
 pub use mcp_probe::McpProbeError;
@@ -183,7 +183,7 @@ pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use shared_setup::{Refusal, Stopped};
 pub use tool_output::OutputError;
 pub use tree::{RewindPreview, TreeError};
-pub use worktrees::{FolderSizes, ReportedWorktree};
+pub use worktrees::FolderSizes;
 
 /// How to reach the daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +212,7 @@ pub enum DaemonTarget {
     /// The daemon of the default rho home on another machine, reached over
     /// the WebSocket bridge there (`rho daemon serve --http`), which starts
     /// it when none runs. Its sessions run in that machine's login
-    /// environment, from rho 3.11; in the bridge's own before.
+    /// environment.
     #[cfg(not(target_family = "wasm"))]
     Bridge(BridgeTarget),
     /// The daemon of the default rho home on the machine of a `rho-ui serve`,
@@ -409,6 +409,10 @@ impl From<ClientError> for DaemonError {
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::LoginBusy) => Self::LoginBusy(error.message),
+                // A method a later Rho added: the daemon's message names it.
+                Some(ErrorCode::MethodNotFound) => {
+                    Self::Refused("Rho needs an update for this.".to_owned())
+                }
                 Some(ErrorCode::ProjectTrustMismatch) => {
                     Self::Refused(hook_trust::OTHER_TRUST.to_owned())
                 }
@@ -560,90 +564,11 @@ impl DaemonInfo {
         self.identity.as_ref()
     }
 
-    /// Whether it links with other machines' daemons (`mesh`, rho 3.16 on),
-    /// and so lists them ([`Daemon::links`]) and the sessions its own
-    /// started on them.
-    pub fn links_machines(&self) -> bool {
-        self.features.contains(&DaemonFeature::Mesh)
-    }
-
-    /// Whether it changes only the parts of a linked machine's grant a
-    /// change names (`rho/mesh/grant/update`, rho 3.17 on). An earlier
-    /// daemon sets a whole grant, so one with a mode Rho UI doesn't know
-    /// can't be changed there.
-    pub fn updates_grants(&self) -> bool {
-        self.features.contains(&DaemonFeature::GrantUpdates)
-    }
-
-    /// Whether it keeps each session's ended background work and lists it
-    /// (`ended_background`, rho 3.14 on).
-    pub(crate) fn keeps_ended_background(&self) -> bool {
-        self.features.contains(&DaemonFeature::EndedBackground)
-    }
-
-    /// Whether it pushes what changes in its job list (`job_changes`).
-    pub(crate) fn pushes_jobs(&self) -> bool {
-        self.features.contains(&DaemonFeature::JobChanges)
-    }
-
     /// Whether the daemon has a browser for its sessions: it serves the
     /// `rho/browser/*` methods. A rho before 3.10, or one built without
     /// the browser feature, has none.
     pub fn has_browser(&self) -> bool {
         self.features.contains(&DaemonFeature::Browser)
-    }
-
-    /// Whether the daemon serves the host calls rho-ui reads the machine's
-    /// files, git repositories and forge through (`host`, `host_fs`,
-    /// `host_git` and `host_forge`), as from rho 3.11. With an earlier one,
-    /// a machine reached over its bridge has its sessions alone.
-    pub fn serves_host(&self) -> bool {
-        [
-            DaemonFeature::Host,
-            DaemonFeature::HostFs,
-            DaemonFeature::HostGit,
-            DaemonFeature::HostForge,
-        ]
-        .iter()
-        .all(|feature| self.features.contains(feature))
-    }
-
-    /// Whether it saves text files on its machine ([`crate::Host::write`];
-    /// `host_fs_write`, rho 3.32 on).
-    pub fn writes_files(&self) -> bool {
-        self.features.contains(&DaemonFeature::HostFsWrite)
-    }
-
-    /// Whether an MCP server's stored secrets can be sealed from it and to
-    /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
-    pub(crate) fn copies_stored_secrets(&self) -> bool {
-        self.features.contains(&DaemonFeature::StoredMcpSecrets)
-    }
-
-    /// Whether it chooses the forge that serves a pull request's host
-    /// (`forges`, rho 3.29 on): it serves [`crate::Host::forges`] and
-    /// [`crate::Host::act_on_pull_request`], and says what can be done to
-    /// each pull request ([`crate::PullRequestDetail::actions`]).
-    pub fn chooses_forges(&self) -> bool {
-        self.features.contains(&DaemonFeature::Forges)
-    }
-
-    /// Whether it reads what a pull request changes
-    /// ([`crate::Host::pull_request_changes`]; `forge_diff`).
-    pub fn reads_changes(&self) -> bool {
-        self.features.contains(&DaemonFeature::ForgeDiff)
-    }
-
-    /// Whether it reads a pull request no session links
-    /// ([`crate::Daemon::read_pull_request`]; `forge_show`).
-    pub fn reads_unlinked(&self) -> bool {
-        self.features.contains(&DaemonFeature::ForgeShow)
-    }
-
-    /// Whether it updates the rho it runs from, for a person's frontend
-    /// (`daemon_update`, rho 3.11 on).
-    pub fn updates_rho(&self) -> bool {
-        self.features.contains(&DaemonFeature::DaemonUpdate)
     }
 }
 
@@ -702,9 +627,7 @@ pub struct SessionListing {
     pub by_holder: Vec<HolderRemoteSession>,
 }
 
-/// A saved session, as [`Daemon::list_sessions`] lists it: from
-/// `rho/session/list_detailed`, or from `rho/session/list` on a rho from
-/// before it.
+/// A saved session, as [`Daemon::list_sessions`] lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionSummary {
     id: SessionId,
@@ -725,30 +648,14 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
-    /// A row of `rho/session/list`, which names no agent, parent or mark.
-    fn from_wire(session: rho_protocol::SessionSummary) -> Self {
+    fn from_wire(session: rho_protocol::DetailedSessionSummary) -> Self {
+        let summary = session.summary;
         Self {
-            id: session.session.into(),
-            cwd: session.cwd,
-            added_dirs: session.added_dirs,
-            title: session.title.or(session.first_user_message),
-            updated_at: session.updated_at,
-            agent: None,
-            parent: None,
-            parent_address: None,
-            started_by_machine: None,
-            mark: None,
-            place: None,
-            created: None,
-            runtime: None,
-            bot_channel: None,
-            last_turn: LastTurn::default(),
-        }
-    }
-
-    /// A row of `rho/session/list_detailed`.
-    fn from_detailed(session: rho_protocol::DetailedSessionSummary) -> Self {
-        Self {
+            id: summary.session.into(),
+            cwd: summary.cwd,
+            added_dirs: summary.added_dirs,
+            title: summary.title.or(summary.first_user_message),
+            updated_at: summary.updated_at,
             agent: session.agent,
             parent: session.parent.map(SessionId::from),
             parent_address: session.parent_address,
@@ -762,7 +669,6 @@ impl SessionSummary {
                 seen: session.seen,
                 ..LastTurn::default()
             },
-            ..Self::from_wire(session.summary)
         }
     }
 
@@ -1137,15 +1043,10 @@ pub struct Daemon {
     link: Option<Link>,
     /// What carries a daemon reached over its bridge.
     wire: Option<Wire>,
-    /// Its machine's files and folders, for a daemon that serves host
-    /// calls.
-    host: Option<Host>,
-    /// Its machine's terminals, for a daemon that runs them.
-    shells: Option<Shells>,
-    /// Set once the daemon answers `rho/session/list_detailed` with
-    /// `MethodNotFound`: this connection lists with `rho/session/list`
-    /// alone from then on, and a new one asks again.
-    plain_lists: Arc<AtomicBool>,
+    /// Its machine's files and folders.
+    host: Host,
+    /// Its machine's terminals.
+    shells: Shells,
     /// The job list's changes, for [`Self::follow_jobs`] to take.
     job_changes: JobChanges,
     /// Where the frames of this connection's browser watches go.
@@ -1224,35 +1125,22 @@ impl Wire {
 
 impl Machine {
     /// The machine of the daemon `client` reaches over `wire`, as it says
-    /// itself: its home and login environment, from the hello's answer (rho
-    /// 3.12) or else `rho/host/info` (rho 3.11), answered within `limit`. An
-    /// earlier daemon says neither, and its sessions get the environment the
-    /// bridge's own process has.
+    /// itself within `limit`: its home and login environment.
     ///
     /// # Errors
     ///
-    /// As [`crate::host::served_machine_info`]'s.
+    /// As [`crate::host::machine_info`]'s.
     pub(crate) async fn unscripted(
         client: &Client,
         hello: &HelloResponse,
         wire: Wire,
         limit: Duration,
     ) -> Result<Self, DaemonError> {
-        let info = crate::host::served_machine_info(client, hello, limit).await?;
-        let (environment, home, paths) = info.map_or_else(
-            || {
-                let paths = crate::HostPathStyle::Unknown;
-                (ClientEnvironment::default(), None, paths)
-            },
-            |info| {
-                let home = PathBuf::from(info.home.as_str());
-                (info.login_environment, Some(home), info.paths)
-            },
-        );
+        let info = crate::host::machine_info(client, hello.host_info.as_ref(), limit).await?;
         Ok(Self {
-            environment,
-            home,
-            paths,
+            environment: info.login_environment,
+            home: Some(PathBuf::from(info.home.as_str())),
+            paths: info.paths,
             link: None,
             wire: Some(wire),
         })
@@ -1275,11 +1163,13 @@ impl Machine {
         let login = if cfg!(windows) {
             None
         } else {
-            match crate::host::served_machine_info(client, hello, MACHINE_DEADLINE).await {
-                Ok(info) => info,
+            match crate::host::machine_info(client, hello.host_info.as_ref(), MACHINE_DEADLINE)
+                .await
+            {
+                Ok(info) => Some(info),
                 // A daemon that can't say, as where a home isn't UTF-8,
                 // or that is stopping, which closes the connection next:
-                // this process's PATH alone, as before rho 3.11.
+                // this process's PATH alone.
                 Err(DaemonError::Refused(_) | DaemonError::Stopping(_)) => None,
                 Err(error) => return Err(error),
             }
@@ -1500,13 +1390,9 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let stalls = stalls.or_else(|| machine.wire.as_ref().and_then(Wire::stalls));
     let browser_watches = SharedRoutes::default();
     let client = Arc::new(client);
-    let host = info
-        .serves_host()
-        .then(|| Host::new(&client, hello.host_info));
+    let host = Host::new(&client, hello.host_info);
     let environment = Arc::new(machine.environment);
-    let shells = host
-        .clone()
-        .and_then(|host| Shells::new(host, Arc::clone(&environment), &info.features));
+    let shells = Shells::new(host.clone(), Arc::clone(&environment));
     let daemon = Daemon {
         host,
         shells,
@@ -1515,7 +1401,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         environment,
         link: machine.link,
         wire: machine.wire,
-        plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
         guest_install: Arc::default(),
@@ -1673,16 +1558,14 @@ impl Daemon {
         self.link.is_none() && self.wire.is_none()
     }
 
-    /// Its machine's files, folders and forge CLI, through host calls:
-    /// `None` from a daemon before rho 3.11, which has none of them.
-    pub fn host(&self) -> Option<&Host> {
-        self.host.as_ref()
+    /// Its machine's files, folders and forge CLI, through host calls.
+    pub fn host(&self) -> &Host {
+        &self.host
     }
 
-    /// Its machine's terminals: `None` from a daemon before rho 3.12, which
-    /// runs none.
-    pub fn shells(&self) -> Option<&Shells> {
-        self.shells.as_ref()
+    /// Its machine's terminals.
+    pub fn shells(&self) -> &Shells {
+        &self.shells
     }
 
     /// The PATH its sessions find programs on.
@@ -1706,10 +1589,7 @@ impl Daemon {
 
     /// Saved sessions in every workspace, newest first, each with the agent
     /// it runs as, the session that started it and its mark, and the
-    /// sessions they started on linked machines. A rho from before
-    /// `rho/session/list_detailed` (`MethodNotFound`), as on a machine not
-    /// updated yet, lists them with none of those, and isn't asked for it
-    /// again on this connection.
+    /// sessions they started on linked machines.
     ///
     /// # Errors
     ///
@@ -1723,6 +1603,10 @@ impl Daemon {
     /// rho whose first page brings the later ones' sessions that place all
     /// others, `part` gets that page with those, and no other.
     ///
+    /// A session saved while the pages are read moves ahead of the cursor,
+    /// onto the first page, so no later page lists it: with more than one
+    /// page, the first is read again, and its rows win.
+    ///
     /// # Errors
     ///
     /// As [`Self::list_sessions`], also once `part` had some pages.
@@ -1730,61 +1614,26 @@ impl Daemon {
         &self,
         mut part: impl FnMut(&SessionListing),
     ) -> Result<SessionListing, DaemonError> {
-        if !self.plain_lists.load(Ordering::Relaxed) {
-            let detailed = self
-                .list_pages::<methods::SessionListDetailed>(&mut part, |page| {
-                    let sessions = page.sessions.into_iter();
-                    let listing = SessionListing {
-                        sessions: sessions.map(SessionSummary::from_detailed).collect(),
-                        remote: page.remote,
-                        by_holder: page.remote_by_holder,
-                    };
-                    let top = page.top.into_iter().map(SessionSummary::from_detailed);
-                    (listing, page.next_cursor, top.collect())
-                })
-                .await;
-            match detailed {
-                Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                    self.plain_lists.store(true, Ordering::Relaxed);
-                }
-                listed => return listed.map_err(DaemonError::from),
-            }
-        }
-        let listing = self
-            .list_pages::<methods::SessionList>(&mut part, |page| {
-                let sessions = page.sessions.into_iter();
-                let listing = SessionListing {
-                    sessions: sessions.map(SessionSummary::from_wire).collect(),
-                    ..SessionListing::default()
-                };
-                (listing, page.next_cursor, Vec::new())
-            })
-            .await?;
-        Ok(listing)
-    }
-
-    /// Every page of the session list method `M`, from the first, each read
-    /// by `read` into its sessions, with the sessions started elsewhere that
-    /// it lists (on the first page alone), and the next page's cursor;
-    /// newest first, each session once. A session saved while the pages are
-    /// read moves ahead of the cursor, onto the first page, so no later page
-    /// lists it: with more than one page, the first is read again, and its
-    /// rows win. `part` is given each before the next is asked for.
-    async fn list_pages<M>(
-        &self,
-        part: &mut impl FnMut(&SessionListing),
-        read: impl Fn(M::Result) -> (SessionListing, Option<String>, Vec<SessionSummary>),
-    ) -> Result<SessionListing, ClientError>
-    where
-        M: methods::Method<Params = SessionListParams>,
-    {
         let page = async |cursor, limit| {
             let params = SessionListParams {
                 cwd: None,
                 cursor,
                 limit,
             };
-            Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
+            let page = self
+                .client
+                .request::<methods::SessionListDetailed>(&params)
+                .await?;
+            let rows = |rows: Vec<rho_protocol::DetailedSessionSummary>| -> Vec<_> {
+                rows.into_iter().map(SessionSummary::from_wire).collect()
+            };
+            // The first page alone lists the sessions started elsewhere.
+            let listing = SessionListing {
+                sessions: rows(page.sessions),
+                remote: page.remote,
+                by_holder: page.remote_by_holder,
+            };
+            Ok::<_, DaemonError>((listing, page.next_cursor, rows(page.top)))
         };
         let (mut listing, mut next, top) = page(None, Some(SESSIONS_PAGE)).await?;
         if next.is_none() {
@@ -2010,7 +1859,7 @@ impl Daemon {
     /// Fails if the daemon can't list its agents or the connection is gone.
     pub async fn leads_run_on_claude_code(&self) -> Result<bool, DaemonError> {
         let listed = self.agents(None).await?;
-        Ok((listed.iter().flat_map(|listed| &listed.agents))
+        Ok((listed.agents.iter())
             .find(|agent| agent.id == LEAD_AGENT)
             .is_some_and(|lead| lead.runtimes.contains(&Runtime::ClaudeCode.to_wire())))
     }
@@ -2033,11 +1882,14 @@ impl Daemon {
             .model
             .filter(|_| with.runtime == Runtime::Rho)
             .map(|model| SetupModel::new(model.into_wire()));
-        let mut params = SessionNewParams::new(cwd.to_path_buf(), self.session_environment())
-            .agent(agent.map(str::to_owned))
-            .setup(setup)
-            .worktree(checkout == Checkout::NewWorktree)
-            .runtime(with.runtime.external().map(Runtime::to_wire));
+        let mut params = SessionNewParams::new(
+            cwd.to_path_buf(),
+            ClientEnvironment::clone(&self.environment),
+        )
+        .agent(agent.map(str::to_owned))
+        .setup(setup)
+        .worktree(checkout == Checkout::NewWorktree)
+        .runtime(with.runtime.external().map(Runtime::to_wire));
         params.permission_mode = with.mode.map(PermissionMode::to_wire);
         if with.runtime.external().is_some() {
             params.runtime_options = with.runtime_options;
@@ -2065,12 +1917,11 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if `id` has saved nothing yet, is a fork itself or a
-    /// subagent's session, another process has it open, the daemon is
-    /// older than forks (`MethodNotFound`), or the connection is gone.
+    /// subagent's session, another process has it open, or the connection is gone.
     pub async fn fork_session(&self, id: &SessionId) -> Result<SessionSetup, DaemonError> {
         let params = SessionForkParams {
             session: id.to_wire(),
-            environment: self.session_environment(),
+            environment: ClientEnvironment::clone(&self.environment),
             setup: session_setup(),
         };
         let response = self.client.request::<methods::SessionFork>(&params).await?;
@@ -2128,11 +1979,12 @@ impl Daemon {
         attendance: Attendance,
     ) -> Result<Attached, DaemonError> {
         let (after, entry, known) = Cursor::parts(after);
-        let mut query = SessionAttachParams::new(id.to_wire(), self.session_environment())
-            .with_after(after)
-            .with_setup(session_setup())
-            .with_window(window())
-            .with_known_surfaces(known.iter().cloned());
+        let mut query =
+            SessionAttachParams::new(id.to_wire(), ClientEnvironment::clone(&self.environment))
+                .with_after(after)
+                .with_setup(session_setup())
+                .with_window(window())
+                .with_known_surfaces(known.iter().cloned());
         if attendance == Attendance::Nobody {
             query = query.unattended();
         }
@@ -2220,22 +2072,18 @@ impl Daemon {
 
     /// What the daemon kept of session `id`'s ended background work, for
     /// [`Self::attach`] and [`Self::observe`], asked for alongside them, so
-    /// opening a session waits no longer; `None` from a daemon that keeps
-    /// none. A piece both it and the attach's list or events name is told
+    /// opening a session waits no longer. A piece both it and the attach's list or events name is told
     /// apart by its ID ([`crate::Session::attached`]).
     async fn ended_background(
         &self,
         id: &SessionId,
-    ) -> Result<Option<SessionBackgroundEndedResponse>, DaemonError> {
-        if !self.info.keeps_ended_background() {
-            return Ok(None);
-        }
+    ) -> Result<SessionBackgroundEndedResponse, DaemonError> {
         let params = SessionBackgroundEndedParams::new(id.to_wire());
         let ended = self
             .client
             .request::<methods::SessionBackgroundEnded>(&params)
             .await?;
-        Ok(Some(ended))
+        Ok(ended)
     }
 
     /// Stops following session `id`. The session and any turn it runs stay
@@ -2768,9 +2616,6 @@ impl Daemon {
             .await
         {
             Ok(models) => Ok(ListedModels::Listed(models)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                Ok(ListedModels::Unsupported)
-            }
             Err(error) => match DaemonError::from(error) {
                 DaemonError::Closed => Err(DaemonError::Closed),
                 error => Ok(ListedModels::Failed(error.to_string())),

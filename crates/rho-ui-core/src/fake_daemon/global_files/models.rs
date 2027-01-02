@@ -116,21 +116,10 @@ fn folder() -> PathBuf {
 }
 
 impl FakeGlobalFiles {
-    /// The files, unless the daemon is from before `method`.
-    fn served_models(&self, method: &str) -> Result<&BTreeMap<String, Vec<u8>>, RpcError> {
-        self.models.as_ref().ok_or_else(|| {
-            RpcError::new(
-                rho_protocol::ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            )
-        })
-    }
-
     /// The file for model `names`, other than `file`.
     fn other_for(&self, names: &Names, file: Option<&str>) -> Option<&String> {
         self.models
             .iter()
-            .flatten()
             .find(|(other, bytes)| {
                 Some(other.as_str()) != file && Parsed::of(bytes).names.as_ref() == Some(names)
             })
@@ -154,11 +143,8 @@ impl FakeGlobalFiles {
     }
 
     /// Answers `rho/model_prompts/list`.
-    pub(in crate::fake_daemon) fn list_model_prompts(
-        &self,
-    ) -> Result<ModelPromptsListResponse, RpcError> {
-        let files = self.served_models(rho_protocol::MODEL_PROMPTS_LIST)?;
-        let prompts = files.iter().map(|(file, bytes)| {
+    pub(in crate::fake_daemon) fn list_model_prompts(&self) -> ModelPromptsListResponse {
+        let prompts = self.models.iter().map(|(file, bytes)| {
             let parsed = Parsed::of(bytes);
             let status = match self.unusable(file, &parsed) {
                 Some(message) => ModelPromptStatus::Invalid { message },
@@ -171,7 +157,7 @@ impl FakeGlobalFiles {
             prompt.text = parsed.text;
             prompt
         });
-        Ok(ModelPromptsListResponse::new(folder(), prompts.collect()))
+        ModelPromptsListResponse::new(folder(), prompts.collect())
     }
 
     /// `file` as it is, refused as changed unless it is there at `expected`.
@@ -180,7 +166,7 @@ impl FakeGlobalFiles {
         file: &str,
         expected: &rho_protocol::ConfigRevision,
     ) -> Result<Parsed, RpcError> {
-        match self.models.iter().flatten().find(|(it, _)| *it == file) {
+        match self.models.iter().find(|(it, _)| *it == file) {
             Some((_, bytes)) if revision(Some(bytes)) == *expected => Ok(Parsed::of(bytes)),
             _ => Err(conflict(
                 "the file changed since it was read; read it again",
@@ -193,7 +179,6 @@ impl FakeGlobalFiles {
         &mut self,
         params: ModelPromptsFileSetParams,
     ) -> Result<ModelPromptsFileSetResponse, RpcError> {
-        self.served_models(rho_protocol::MODEL_PROMPTS_FILE_SET)?;
         let mode = match params.mode {
             ModelPromptMode::Append => "append",
             ModelPromptMode::Replace => "replace",
@@ -229,9 +214,7 @@ impl FakeGlobalFiles {
         )
         .into_bytes();
         let revision = revision(Some(&bytes));
-        self.models
-            .get_or_insert_default()
-            .insert(file.clone(), bytes);
+        self.models.insert(file.clone(), bytes);
         Ok(ModelPromptsFileSetResponse::new(file, revision))
     }
 
@@ -240,10 +223,9 @@ impl FakeGlobalFiles {
         &mut self,
         params: &ModelPromptsFileDeleteParams,
     ) -> Result<ModelPromptsFileDeleteResponse, RpcError> {
-        self.served_models(rho_protocol::MODEL_PROMPTS_FILE_DELETE)?;
         self.unlocked()?;
         self.model_at(&params.file, &params.revision)?;
-        self.models.get_or_insert_default().remove(&params.file);
+        self.models.remove(&params.file);
         Ok(ModelPromptsFileDeleteResponse::new())
     }
 }
@@ -257,7 +239,7 @@ impl FakeDaemon {
     /// If it isn't UTF-8.
     pub fn model_prompt_file(&self, file: &str) -> Option<String> {
         let state = self.service.lock();
-        let bytes = state.global_files.models.as_ref()?.get(file)?.clone();
+        let bytes = state.global_files.models.get(file)?.clone();
         Some(String::from_utf8(bytes).expect("a prompt file in UTF-8"))
     }
 
@@ -265,7 +247,7 @@ impl FakeDaemon {
     /// edit does.
     pub fn edit_model_prompt_file(&self, file: &str, bytes: Option<&[u8]>) {
         let mut state = self.service.lock();
-        let models = state.global_files.models.get_or_insert_default();
+        let models = &mut state.global_files.models;
         match bytes {
             Some(bytes) => models.insert(file.to_owned(), bytes.to_vec()),
             None => models.remove(file),

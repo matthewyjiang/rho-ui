@@ -75,13 +75,11 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, site_name, OffersChanges, PrLink, PrPart, PullRequests, Reading, Seen,
-        Selection, SessionDeleted, Shown, Which,
+        self, every_post, site_name, PrLink, PrPart, PullRequests, Reading, Seen, Selection,
+        SessionDeleted, Shown, Which,
     },
     settings_view::AddForge,
-    time,
-    updates::UpdateRho,
-    web_link, wide_tables,
+    time, web_link, wide_tables,
     workspaces::Workspaces,
 };
 
@@ -897,17 +895,13 @@ impl PullRequestSurface {
         }
     }
 
-    /// Whether the machine of the PR on screen reads what it changes; `None`
-    /// while it isn't connected.
-    fn offers_changes(&self, cx: &App) -> Option<OffersChanges> {
-        let id = self.selected.as_ref()?.pr.id();
-        let prs = self.prs.read(cx);
-        prs.offers_changes(&self.at().machine, &id.host)
-    }
-
     /// Whether the changes of the PR on screen can show here.
     fn shows_changes(&self, cx: &App) -> bool {
-        self.offers_changes(cx) == Some(OffersChanges::Yes)
+        let Some(selected) = &self.selected else {
+            return false;
+        };
+        let host = &selected.pr.id().host;
+        self.prs.read(cx).offers_changes(&self.at().machine, host)
     }
 
     /// The Changes tab, if it is the one to show.
@@ -916,13 +910,7 @@ impl PullRequestSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<Changes>> {
-        let is_gone = self.offers_changes(cx) == Some(OffersChanges::No);
-        let pr = self.shown_mut().filter(|pr| pr.tab == PrTab::Changes)?;
-        if is_gone {
-            // Its machine came back with an older rho.
-            pr.tab = PrTab::default();
-            return None;
-        }
+        self.pr().filter(|pr| pr.tab == PrTab::Changes)?;
         self.changes(window, cx)
     }
 
@@ -1017,7 +1005,7 @@ impl Render for PullRequestSurface {
         // Why what shows may be stale: what this surface was just refused
         // first, then what the reading says.
         let trouble = match &reading.seen {
-            Seen::Disconnected(_) | Seen::Unserved(_) => None,
+            Seen::Disconnected(_) => None,
             Seen::Looking | Seen::Nothing(_) | Seen::Pr(_) => self
                 .pr()
                 .and_then(|pr| pr.unlinking.refusal())
@@ -1027,19 +1015,6 @@ impl Render for PullRequestSurface {
         let mut head = None;
         let content = match &reading.seen {
             Seen::Disconnected(text) => Some(message_with_action(text.clone(), None, None)),
-            Seen::Unserved(text) => Some(
-                div()
-                    .id("pull-request-unserved")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .h_full()
-                    .child(message_with_action(
-                        text.clone(),
-                        None,
-                        Some(UpdateRho::new("pull-request", &self.at().machine).into_any_element()),
-                    ))
-                    .into_any_element(),
-            ),
             // The trouble says why there is nothing yet.
             Seen::Looking if trouble.is_some() => None,
             Seen::Looking => Some(message_with_action(

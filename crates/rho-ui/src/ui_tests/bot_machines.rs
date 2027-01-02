@@ -3,7 +3,7 @@
 //! with its own.
 
 use rho_ui_core::{
-    fake_daemon::{BotMethods, FakeCard, FakeSubject, MeshMethods, WORK_STARTED},
+    fake_daemon::{BotMethods, FakeCard, FakeSubject, WORK_STARTED},
     AwayReason, Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
     BotServer, DaemonIdentity, Folders, Grant, LinkState,
 };
@@ -13,11 +13,9 @@ use super::{
     *,
 };
 
-/// A daemon that keeps bots and links machines.
+/// A daemon that links machines.
 pub(super) fn keeper() -> FakeDaemon {
     FakeDaemon::start(Script {
-        bot: BotMethods::Served,
-        mesh: MeshMethods::Served,
         ..Script::default()
     })
 }
@@ -86,7 +84,7 @@ fn on(daemon: &FakeDaemon, path: &str) -> String {
 /// Waits until `folder`'s row says why it can't be used.
 fn wait_unusable(ui: &mut Harness, folder: &str, why: &str) {
     ui.cx.advance_clock(crate::app::LINKS_POLL);
-    let row = SharedString::from(format!("bot-folder-{folder}-unusable"));
+    let row = SharedString::from(format!("bot-folder-{folder}-local-fake-1-unusable"));
     ui.wait_until(why, |window, _, _| {
         label_of(window, row.clone()).as_deref() == Some(why)
     });
@@ -105,18 +103,18 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     let mut ui = open_bots("bot-folders", &local, &others, StateDb::in_memory());
     let theirs = on(&node0, "/w/shop");
     ui.wait_until("the channel", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents")
+        is_usable(window, "bot-channel-fold-c-agents-local-fake-1")
     });
-    ui.click("bot-channel-fold-c-agents");
+    ui.click("bot-channel-fold-c-agents-local-fake-1");
     for id in ["/w/shop", &theirs] {
         ui.wait_until("the button", |window, _, _| {
-            is_usable(window, "bot-channel-add-folder-c-agents")
+            is_usable(window, "bot-channel-add-folder-c-agents-local-fake-1")
         });
-        ui.click("bot-channel-add-folder-c-agents");
+        ui.click("bot-channel-add-folder-c-agents-local-fake-1");
         pick(&mut ui, id);
         ui.settle();
     }
-    let machine = SharedString::from(format!("bot-folder-{theirs}-machine"));
+    let machine = SharedString::from(format!("bot-folder-{theirs}-local-fake-1-machine"));
     ui.wait_until("whose it is", |window, _, _| {
         label_of(window, machine.clone()).as_deref() == Some("node0")
     });
@@ -144,7 +142,7 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     wait_unusable(&mut ui, &theirs, "Not allowed by its link");
     node0.allow(&local, &no_sessions);
     wait_unusable(&mut ui, &theirs, "Its link allows no sessions");
-    ui.click("bot-channel-add-folder-c-agents");
+    ui.click("bot-channel-add-folder-c-agents-local-fake-1");
     let of = |path: &str| SharedString::from(format!("bot-pick-{path}"));
     ui.wait_until("what is left here", |window, _, _| {
         is_visible(window, of("/w/docs"))
@@ -167,7 +165,7 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
         local.set_link(&node0, &LinkState::NeedsUpdate { version }, None);
         wait_unusable(&mut ui, &theirs, why);
     }
-    let remove = SharedString::from(format!("bot-unread-{theirs}"));
+    let remove = SharedString::from(format!("bot-unread-{theirs}-local-fake-1"));
     ui.act(|window, cx| window.click(remove, cx));
     ui.wait_until("it is gone", |window, _, _| {
         window.try_find(machine.clone()).is_none()
@@ -175,37 +173,7 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     assert_eq!(folders(&local), [(None, here)]);
 }
 
-/// A Rho from before linked machines' folders would drop the machine and
-/// let the bot read its own folder at that path.
-#[test]
-fn an_older_rho_is_offered_its_own_folders_alone() {
-    let local = FakeDaemon::start(Script {
-        bot: BotMethods::Alone,
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
-    let node0 = keeper();
-    local.link_with(&node0);
-    local.edit_bot(|bot| *bot = Some(on_discord("helper")));
-    let others = [("node0", Some(&node0))];
-    let mut ui = open_bots("bot-folders-old", &local, &others, StateDb::in_memory());
-    ui.wait_until("the channel", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents")
-    });
-    // By when it knows the links.
-    ui.cx.advance_clock(crate::app::LINKS_POLL);
-    ui.settle();
-    ui.click("bot-channel-fold-c-agents");
-    ui.settle();
-    ui.click("bot-channel-add-folder-c-agents");
-    let of = |path: &str| SharedString::from(format!("bot-pick-{path}"));
-    ui.wait_until("its own", |window, _, _| is_visible(window, of("/w/shop")));
-    let theirs = of(&on(&node0, "/w/shop"));
-    ui.act(|window, _| assert!(window.try_find(theirs).is_none()));
-}
-
-/// A machine that supports multiple bots needn't wait to learn whether
-/// another machine already has the first one.
+/// A new bot needn't wait for the bots of another machine to be read.
 #[test]
 fn new_bot_uses_a_ready_machine_while_another_reads_its_bots() {
     let (local, remote) = (bot_peers::keeper(), keeper());
@@ -283,7 +251,6 @@ fn a_bot_is_added_on_the_machine_chosen() {
     ui.wait_for_label("bot-on", "node0");
     assert_eq!(node0.bot().expect("its bot").name, "helper");
     assert_eq!(local.bot(), None);
-    ui.act(|window, _| assert!(window.try_find("bot-add").is_none()));
 
     local.edit_bot(|bot| *bot = Some(Bot::new("second", BotFace::Cat, None, None)));
     ui.wait_until("both", |window, _, _| {
@@ -295,8 +262,8 @@ fn a_bot_is_added_on_the_machine_chosen() {
     });
 }
 
-/// A bot whose machine is away as Rho UI starts still shows, with why, and
-/// no second one is offered. Once that machine says it has none, one is.
+/// A bot whose machine is away as Rho UI starts still shows, with why. Once
+/// that machine says it has none, it is gone.
 #[test]
 fn a_bot_whose_machine_is_away_is_remembered() {
     let (local, node0) = (keeper(), keeper());
@@ -308,17 +275,21 @@ fn a_bot_whose_machine_is_away_is_remembered() {
     drop(ui);
 
     let mut ui = open_bots("bot-away", &local, &[("node0", None)], state.clone());
-    ui.wait_for_label("bot-away", "Not connected");
+    ui.wait_for_label("bot-away-node0-fake-1", "Not connected");
     ui.act(|window, _| {
-        assert_eq!(label_of(window, "bot-row").as_deref(), Some("helper"));
-        assert!(window.try_find("bot-add").is_none());
-        assert!(window.try_find("bot-menu").is_none());
+        assert_eq!(
+            label_of(window, "bot-row-node0-fake-1").as_deref(),
+            Some("helper")
+        );
+        assert!(window.try_find("bot-menu-node0-fake-1").is_none());
     });
     drop(ui);
 
     node0.edit_bot(|bot| *bot = None);
     let mut ui = open_bots("bot-away", &local, &here, state);
-    ui.wait_until("one to add", |window, _, _| is_usable(window, "bot-add"));
+    ui.wait_until("it gone", |window, _, _| {
+        window.try_find("bot-row-node0-fake-1").is_none() && is_usable(window, "bot-add")
+    });
 }
 
 /// The question before a channel is removed or the bot deleted names all that
@@ -327,6 +298,7 @@ fn a_bot_whose_machine_is_away_is_remembered() {
 fn deleting_a_bot_names_what_goes() {
     let local = keeper();
     let mut bot = on_discord("helper");
+    bot.chat = Some(SessionId::from("chat").into());
     let discord = bot.discord.as_mut().expect("on Discord");
     discord.channels[0].session = Some(SessionId::from("c1").into());
     local.edit_bot(|now| *now = Some(bot));
@@ -345,62 +317,60 @@ fn deleting_a_bot_names_what_goes() {
         let seen = ui.labels_seen();
         assert!(seen.contains(&format!("{line:?}")), "{line} in {seen}");
     };
-    ask(&mut ui, "bot-menu", "Delete…");
+    ask(&mut ui, "bot-menu-local-fake-1", "Delete…");
     says(&mut ui, "Its Rho chat and 1 channel conversation");
     says(&mut ui, files);
     ui.click("confirm-cancel");
     ui.settle();
     assert!(local.bot().is_some());
 
-    ask(&mut ui, "bot-channel-menu-c-agents", "Remove…");
+    ask(&mut ui, "bot-channel-menu-c-agents-local-fake-1", "Remove…");
     says(&mut ui, "1 channel conversation");
     says(&mut ui, "Who has access");
     says(&mut ui, files);
     ui.click("confirm-ok");
     ui.wait_until("the channel gone", |window, _, _| {
-        window.try_find("bot-channel-row-c-agents").is_none()
+        window
+            .try_find("bot-channel-row-c-agents-local-fake-1")
+            .is_none()
     });
     ui.settle();
     assert!(local.bot().is_some());
 
-    ask(&mut ui, "bot-menu", "Delete…");
+    ask(&mut ui, "bot-menu-local-fake-1", "Delete…");
     ui.click("confirm-ok");
-    ui.wait_until("none", |window, _, _| is_usable(window, "bot-add"));
+    ui.wait_until("none", |window, _, _| {
+        window.try_find("bot-row-local-fake-1").is_none()
+    });
     assert_eq!(local.bot(), None);
 }
 
 /// While something removed can't be deleted, the page says why, and offers
-/// nothing that Rho would refuse until then.
+/// nothing of that bot that Rho would refuse until then.
 #[test]
-fn an_unfinished_delete_says_why_and_adds_nothing() {
+fn an_unfinished_delete_says_why() {
     let (local, node0) = (keeper(), keeper());
     local.edit_bot(|bot| *bot = Some(on_discord("helper")));
     let others = [("node0", Some(&node0))];
     let mut ui = open_bots("bot-held", &local, &others, StateDb::in_memory());
     let why = "The credential store is locked.";
-    let held = |ui: &mut Harness, add: &'static str| {
-        ui.wait_until("why", |window, _, _| {
-            let said = label_of(window, "bot-not-deleted-local");
-            said.is_some_and(|said| said.ends_with(why)) && !is_usable(window, add)
-        });
-    };
+    let line = "bot-not-deleted-local-local-fake-1";
     local.hold_bot_removal(Some(why));
-    held(&mut ui, "bot-add-channel");
+    ui.wait_until("why", |window, _, _| {
+        label_of(window, line).is_some_and(|said| said.ends_with(why))
+            && !is_usable(window, "bot-add-channel-local-fake-1")
+    });
     local.edit_bot(|bot| *bot = None);
     // Another machine can still have one, and then the line stays.
     let said = "Not all deleted yet on workstation: The credential store is locked.";
-    ui.wait_for_label("bot-not-deleted-local", said);
+    ui.wait_for_label(line, said);
     ui.act(|window, _| assert!(is_usable(window, "bot-add")));
     node0.edit_bot(|bot| *bot = Some(bot_in_rho()));
     ui.wait_for_label("bot-on", "node0");
-    ui.wait_for_label("bot-not-deleted-local", said);
-    node0.edit_bot(|bot| *bot = None);
-    node0.hold_bot_removal(Some(why));
-    held(&mut ui, "bot-add");
-    node0.hold_bot_removal(None);
+    ui.wait_for_label(line, said);
     local.hold_bot_removal(None);
     ui.wait_until("that all is", |window, _, _| {
-        window.try_find("bot-not-deleted-local").is_none() && is_usable(window, "bot-add")
+        window.try_find(line).is_none()
     });
 }
 
@@ -413,7 +383,7 @@ fn work_on_a_linked_machine_opens_while_that_is_connected() {
     let others = [("node0", Some(&node0))];
     let mut ui = open_bots("bot-work-there", &local, &others, StateDb::in_memory());
     close_dialogs(&mut ui);
-    ui.click("bot-local");
+    ui.click("bot-local:fake-1");
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     let chat = ui.session().id().clone();
     let on = node0.daemon_id().to_string().leak();
@@ -433,7 +403,7 @@ fn work_on_a_linked_machine_opens_while_that_is_connected() {
     click_label(&mut ui, "Open session");
     ui.wait_for_session("the work", |session| session.id().as_str() == "work");
 
-    ui.click("bot-local");
+    ui.click("bot-local:fake-1");
     shown(&mut ui, "the way to the work again", false);
     node0.stop();
     shown(&mut ui, "that its machine is away", true);
@@ -466,15 +436,15 @@ fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
         ("session-local-work-machine", Some("workstation")),
         ("session-node0-work-machine", Some("node0")),
         ("session-node0-lead-machine", Some("node0")),
-        ("bot-node0-machine", None),
+        ("bot-node0:fake-1-machine", None),
     ];
     ui.wait_until("every row", |window, _, _| {
         is_visible(window, "session-local-work")
             && is_visible(window, "session-node0-work")
             && is_visible(window, "session-node0-lead")
-            && is_visible(window, "bot-node0")
+            && is_visible(window, "bot-node0:fake-1")
     });
-    ui.click("bot-node0");
+    ui.click("bot-node0:fake-1");
     ui.wait_for_session("the chat", |session| !session.is_replaying());
     ui.settle();
     shots(&mut ui, "wide");
@@ -509,7 +479,7 @@ fn sessions_name_their_machine_in_the_list_and_a_bot_in_its_chat() {
     node0.stop();
     ui.cx.advance_clock(crate::app::LINKS_POLL);
     ui.wait_until("the bot, its machine asleep", |window, _, _| {
-        is_visible(window, "bot-node0-asleep")
+        is_visible(window, "bot-node0:fake-1-asleep")
     });
     scale_window(&mut ui, 100, (1200., 800.));
     shots(&mut ui, "asleep");

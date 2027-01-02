@@ -222,7 +222,7 @@ impl Client {
         folder: Option<String>,
     ) -> Result<Folders, ClientError> {
         let (daemon, icons) = self.project_host(machine)?;
-        let (host, style) = host_of(&daemon)?;
+        let (host, style) = host_of(&daemon);
         let folder = match folder {
             Some(folder) => PathBuf::from(folder),
             None => PathBuf::from(host.info().await.map_err(host_error)?.home.as_str()),
@@ -297,7 +297,7 @@ impl Client {
         settings: StartSettings,
     ) -> Result<Opened, ClientError> {
         let (daemon, _write) = self.daemon_for_write(machine)?;
-        let (host, style) = host_of(&daemon)?;
+        let (host, style) = host_of(&daemon);
         let maker = FolderMaker::new(Root::Leads, host.clone(), style);
         let folder = Folder::named_from(Root::Leads, first_prompt);
         let dir = maker.make(&folder).await.map_err(host_error)?;
@@ -332,18 +332,13 @@ impl Client {
         let (Ok(daemon), Some(folder)) = (self.daemon(machine), opened.folder) else {
             return;
         };
-        if let Some(host) = daemon.host() {
-            let _ = host.remove_empty_folder(Path::new(&folder)).await;
-        }
+        let _ = daemon.host().remove_empty_folder(Path::new(&folder)).await;
     }
 }
 
 /// The host calls of `daemon`'s machine, and the rules its paths follow.
-fn host_of(daemon: &Daemon) -> Result<(&Host, PathStyle), ClientError> {
-    let host = daemon.host().ok_or_else(|| ClientError::Daemon {
-        message: "rho there is too old for this; update it".to_owned(),
-    })?;
-    Ok((host, PathStyle::remote(daemon.info().paths())))
+fn host_of(daemon: &Daemon) -> (&Host, PathStyle) {
+    (daemon.host(), PathStyle::remote(daemon.info().paths()))
 }
 
 /// Why a host call failed, as the app tells it.

@@ -14,13 +14,13 @@ Tap Play on a `video` block in a reply to load a relative H.264 MP4 file from th
 
 Tap the terminal icon in a session to open a shell in its folder. Go back to the session without closing the shell, or tap Terminals to switch shells, start another or close one. Tap the screen to type, tap Ctrl for one key, or hold an arrow to repeat it. Long-press a word and drag the handles to copy text.
 
-With Rho 3.39 or later, the phone reconnects to its shells automatically. After restarting the app, opening a terminal resumes the most recent running shell in that folder. Terminals lists shells across folders on that machine. Tap × to end one. The machine can run ten kept shells and keeps the last 2 MiB of each shell’s output. A line in the terminal marks any missing output.
+The phone reconnects to its shells automatically. After restarting the app, opening a terminal resumes the most recent running shell in that folder. Terminals lists shells across folders on that machine. Tap × to end one. The machine can run ten kept shells and keeps the last 2 MiB of each shell’s output. A line in the terminal marks any missing output.
 
-A shell expires after seven days disconnected. Restarting Rho or revoking the pairing ends it sooner. With older versions of Rho, losing the connection ends the shell. Its last screen stays visible and New shell starts another.
+A shell expires after seven days disconnected. Restarting Rho or revoking the pairing ends it sooner. Its last screen stays visible and New shell starts another.
 
 In a bot chat, press and hold a message to copy or select text, copy its ID or see when it was sent. In a private chat with a supported version of Rho, you can also reply to either person’s message or react to a bot message. Tap the quote in a sent reply to go back to the original. Choose **Show details** from the chat menu to see the bot’s notes and steps. In a channel, the menu also opens Discord. You can answer input cards there, but the message box and its settings are only for ordinary sessions and private chats.
 
-Open a machine in Settings to add a bot there or change one’s name and look: its shape, color, eyes, material and depth. In a bot chat, the chat menu opens the same page. If the bot is on Discord, **Update Discord picture** replaces its picture there too. Older versions of Rho let you rename a bot, and add one with one of six faces.
+Open a machine in Settings to add a bot there or change one’s name and look: its shape, color, eyes, material and depth. In a bot chat, the chat menu opens the same page. If the bot is on Discord, **Update Discord picture** replaces its picture there too.
 
 Other platforms start unpaired. From this directory on Linux with GTK 4 development libraries:
 

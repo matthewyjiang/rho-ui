@@ -63,7 +63,7 @@ impl HooksPage<'_> {
         };
         match answer? {
             Answer::Listed(entries) => Some(entries),
-            Answer::TooOld | Answer::Failed(_) => None,
+            Answer::Failed(_) => None,
         }
     }
 
@@ -113,7 +113,7 @@ pub(super) fn hooks_groups(
     cx: &App,
 ) -> Vec<Section> {
     let group = Section::named("Hooks").items(trust);
-    if let Some(item) = unlisted(listed, "hooks", page.shown) {
+    if let Some(item) = unlisted(listed, "hooks") {
         return vec![group.item(item)];
     }
     let Answer::Listed(list) = listed else {

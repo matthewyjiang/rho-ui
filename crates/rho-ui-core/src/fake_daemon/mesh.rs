@@ -5,27 +5,21 @@
 //! it, and each then keeps the other, with what it may do there. A grant
 //! one changes, the other sees as it would over their live link, and an
 //! unlink while the two are online forgets both halves; otherwise the
-//! other side shows the link as unlinked. A grant changes as rho 3.17
-//! changes one: `rho/mesh/grant/update` sets only the parts it names, and
-//! `grant/set` as the update naming every part; each call is recorded
+//! other side shows the link as unlinked. `rho/mesh/grant/update` sets only
+//! the parts of a grant it names; each call is recorded
 //! ([`FakeDaemon::grant_calls`]).
 //!
 //! A machine must listen before another can redeem its code, as rho's
 //! bridge must run: `rho/mesh/listen` turns it on, which sets up the bridge
 //! [`crate::fake_bridge::FakeBridge::set_up_by_listen`] kept for it, or
-//! refuses as [`FakeDaemon::refuse_listen`] says. With [`super::Script::mesh`]
-//! [`MeshMethods::Missing`], the default, the daemon is from before linked
-//! machines: it names no identity nor [`rho_protocol::DaemonFeature::Mesh`],
-//! and answers each call `MethodNotFound`, until a test names it
-//! ([`FakeDaemon::set_identity`]). [`MeshMethods::SetOnly`] is rho 3.16,
-//! which changes a grant with `grant/set` alone. A test lays out a mesh at once with
+//! refuses as [`FakeDaemon::refuse_listen`] says. A test lays out a mesh at
+//! once with
 //! [`FakeDaemon::link_with`] and [`FakeDaemon::set_link`], or lists links
 //! to machines no fake daemon is ([`FakeDaemon::set_links`]).
 //!
-//! With [`MeshMethods::JoinOnce`], rho 3.19, it also vouches for a device
-//! paired with its bridge directly by a client that sent its id, to a
-//! linked fake machine that names `join_once` too (`rho/device/vouch`):
-//! that machine mints a code on the bridge set up for it, as
+//! It also vouches for a device paired with its bridge directly by a client
+//! that sent its id, to a linked fake machine (`rho/device/vouch`): that
+//! machine mints a code on the bridge set up for it, as
 //! `rho/mesh/device/mint` does, as its own rules allow: it accepts
 //! vouches ([`FakeDaemon::accept_vouched`], or `rho/mesh/accept_vouched`)
 //! and lets the vouching machine do all a new link may. Its links report
@@ -49,11 +43,10 @@ use rho_protocol::{
     Caller, DaemonId, DaemonIdentity, DeviceVouchParams, ErrorCode, HolderRemoteSession, LinkGrant,
     LinkGrantFolders, LinkPath, LinkState, LinkedMachine, ListenRefusal, MachineStarter,
     MeshAcceptVouchedParams, MeshAcceptVouchedResponse, MeshGrantGetParams, MeshGrantResponse,
-    MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkCodeResponse,
-    MeshLinkParams, MeshLinkResponse, MeshListParams, MeshListResponse, MeshListenParams,
-    MeshListenResponse, MeshRenameParams, MeshRenameResponse, MeshService, MeshUnlinkParams,
-    MeshUnlinkResponse, RemoteSessionSummary, RpcError, SessionAddress, SessionId, VouchRefusal,
-    VouchedPairing,
+    MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkCodeResponse, MeshLinkParams,
+    MeshLinkResponse, MeshListParams, MeshListResponse, MeshListenParams, MeshListenResponse,
+    MeshRenameParams, MeshRenameResponse, MeshService, MeshUnlinkParams, MeshUnlinkResponse,
+    RemoteSessionSummary, RpcError, SessionAddress, SessionId, VouchRefusal, VouchedPairing,
 };
 
 use super::{
@@ -65,41 +58,14 @@ use crate::{Grant, GrantChange};
 
 mod everywhere;
 
-/// Whether the fake daemon links machines.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MeshMethods {
-    /// As a daemon from before linked machines.
-    #[default]
-    Missing,
-    /// As rho 3.17: it names itself, `mesh` and `grant_updates`, and
-    /// serves `rho/mesh/*`.
-    Served,
-    /// As rho 3.16: it names itself and `mesh`, and serves `rho/mesh/*`
-    /// but `grant/update`, which it answers `MethodNotFound`.
-    SetOnly,
-    /// As rho 3.19: as [`Self::Served`], and it names `join_once`, vouches
-    /// for devices and takes vouches.
-    JoinOnce,
-}
-
-/// A change to what a linked machine may do on a fake machine, as the
-/// fake daemon took it.
+/// A change to what a linked machine may do on a fake machine
+/// (`rho/mesh/grant/update`), as the fake daemon took it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GrantCall {
-    /// `rho/mesh/grant/set`.
-    Set {
-        /// The machine, by its name or id.
-        machine: String,
-        /// The whole grant.
-        grant: Grant,
-    },
-    /// `rho/mesh/grant/update`.
-    Update {
-        /// The machine, by its name or id.
-        machine: String,
-        /// Only the parts it names.
-        change: GrantChange,
-    },
+pub struct GrantCall {
+    /// The machine, by its name or id.
+    pub machine: String,
+    /// Only the parts it names.
+    pub change: GrantChange,
 }
 
 /// One fake machine, shared with the machines linked with it.
@@ -116,7 +82,6 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// The fake daemon's machine, and what it knows of the others.
 #[derive(Debug)]
 pub(super) struct FakeMesh {
-    pub(super) methods: MeshMethods,
     machine: Shared,
     /// The sessions its own started on linked machines.
     pub(super) remote: Vec<RemoteSessionSummary>,
@@ -135,8 +100,6 @@ pub(super) struct FakeMesh {
 #[derive(Debug)]
 struct Machine {
     identity: DaemonIdentity,
-    /// It vouches and takes vouches, as rho 3.19's does.
-    joins_once: bool,
     socket_vouches: bool,
     /// It accepts devices the machines linked with it vouch for.
     accepts_vouched: bool,
@@ -183,7 +146,7 @@ impl Kept {
 }
 
 /// `listed`, each link with whether the machine at its other end, of
-/// `peers`, accepts a vouch from `by`, once that one names `join_once`.
+/// `peers`, accepts a vouch from `by`.
 /// Called holding no machine's lock, as it takes each peer's.
 fn with_vouches(
     listed: Vec<(LinkedMachine, Weak<Mutex<Machine>>)>,
@@ -192,10 +155,7 @@ fn with_vouches(
     listed
         .into_iter()
         .map(|(link, peer)| {
-            let accepted = peer.upgrade().and_then(|peer| {
-                let peer = lock(&peer);
-                peer.joins_once.then(|| peer.refusal_of(by).is_none())
-            });
+            let accepted = (peer.upgrade()).map(|peer| lock(&peer).refusal_of(by).is_none());
             link.with_vouch_accepted(accepted)
         })
         .collect()
@@ -237,14 +197,13 @@ fn lock(machine: &Mutex<Machine>) -> std::sync::MutexGuard<'_, Machine> {
 }
 
 impl FakeMesh {
-    /// The machine of a daemon that serves `methods`, named `machine-N`.
-    pub(super) fn new(methods: MeshMethods) -> Self {
+    /// A daemon's machine, named `machine-N`.
+    pub(super) fn new() -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let id =
             DaemonId::new(format!("00000000-0000-4000-8000-{n:012x}")).expect("a hyphenated UUID");
         let machine = Machine {
             identity: DaemonIdentity::new(id, format!("machine-{n}")),
-            joins_once: methods == MeshMethods::JoinOnce,
             socket_vouches: false,
             accepts_vouched: true,
             bridge: None,
@@ -255,7 +214,6 @@ impl FakeMesh {
             owed_removals: Vec::new(),
         };
         Self {
-            methods,
             machine: Arc::new(Mutex::new(machine)),
             remote: Vec::new(),
             by_holder: Vec::new(),
@@ -264,46 +222,14 @@ impl FakeMesh {
         }
     }
 
-    /// Who the machine is, while it links machines.
-    pub(super) fn identity(&self) -> Option<DaemonIdentity> {
-        (self.methods != MeshMethods::Missing).then(|| lock(&self.machine).identity.clone())
+    /// Who the machine is.
+    pub(super) fn identity(&self) -> DaemonIdentity {
+        lock(&self.machine).identity.clone()
     }
 
-    /// Whether it changes only the parts of a grant an update names.
-    pub(super) fn updates_grants(&self) -> bool {
-        matches!(self.methods, MeshMethods::Served | MeshMethods::JoinOnce)
-    }
-
-    /// Whether it vouches for devices and takes vouches.
-    pub(super) fn joins_once(&self) -> bool {
-        self.methods == MeshMethods::JoinOnce
-    }
-
-    /// The machine, or why `method` is refused.
-    fn served(&self, method: &str) -> Result<Shared, RpcError> {
-        let joining = [
-            rho_protocol::DEVICE_VOUCH,
-            rho_protocol::MESH_ACCEPT_VOUCHED,
-            rho_protocol::DEVICE_REVOKE_EVERYWHERE,
-            rho_protocol::DEVICE_REVOKES,
-            rho_protocol::DEVICE_REVOKES_DISMISS,
-            rho_protocol::MESH_LINK_ALL,
-            rho_protocol::MESH_REMOVE_EVERYWHERE,
-        ]
-        .contains(&method);
-        let missing = match self.methods {
-            MeshMethods::Missing => true,
-            MeshMethods::SetOnly => method == rho_protocol::MESH_GRANT_UPDATE || joining,
-            MeshMethods::Served => joining,
-            MeshMethods::JoinOnce => false,
-        };
-        if missing {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            ));
-        }
-        Ok(Arc::clone(&self.machine))
+    /// The machine, to answer a call on.
+    fn machine(&self) -> Shared {
+        Arc::clone(&self.machine)
     }
 }
 
@@ -363,7 +289,7 @@ impl MeshService for Fake {
         _: Caller,
         _: MeshLinkCodeParams,
     ) -> Result<MeshLinkCodeResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_LINK_CODE)?;
+        let machine = self.lock().mesh.machine();
         let code = format!("rho_pair_2_fake{}", NEXT.fetch_add(1, Ordering::Relaxed));
         CODES
             .lock()
@@ -373,7 +299,7 @@ impl MeshService for Fake {
     }
 
     async fn link(&self, _: Caller, params: MeshLinkParams) -> Result<MeshLinkResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_LINK)?;
+        let machine = self.lock().mesh.machine();
         let other = CODES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -403,7 +329,7 @@ impl MeshService for Fake {
     }
 
     async fn list(&self, _: Caller, _: MeshListParams) -> Result<MeshListResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_LIST)?;
+        let machine = self.lock().mesh.machine();
         let (identity, url, accepts, links) = {
             let machine = lock(&machine);
             let links: Vec<_> = machine
@@ -411,7 +337,7 @@ impl MeshService for Fake {
                 .iter()
                 .map(|kept| (kept.listed(), Weak::clone(&kept.peer)))
                 .collect();
-            let accepts = machine.joins_once.then_some(machine.accepts_vouched);
+            let accepts = Some(machine.accepts_vouched);
             (
                 machine.identity.clone(),
                 machine.url.clone(),
@@ -438,7 +364,7 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshUnlinkParams,
     ) -> Result<MeshUnlinkResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_UNLINK)?;
+        let machine = self.lock().mesh.machine();
         let (gone, id) = {
             let mut machine = lock(&machine);
             let Ok(kept) = kept(&mut machine, &params.machine) else {
@@ -470,24 +396,10 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshGrantGetParams,
     ) -> Result<MeshGrantResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_GRANT_GET)?;
+        let machine = self.lock().mesh.machine();
         let mut machine = lock(&machine);
         let kept = kept(&mut machine, &params.machine)?;
         Ok(MeshGrantResponse::new(kept.may_here.clone()))
-    }
-
-    async fn grant_set(
-        &self,
-        _: Caller,
-        params: MeshGrantSetParams,
-    ) -> Result<MeshGrantResponse, RpcError> {
-        let call = GrantCall::Set {
-            machine: params.machine.clone(),
-            grant: Grant::from_wire(params.grant.clone()),
-        };
-        // A set is the update naming every part, as in rho.
-        self.change_grant(rho_protocol::MESH_GRANT_SET, params.into(), call)
-            .await
     }
 
     async fn grant_update(
@@ -495,16 +407,15 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshGrantUpdateParams,
     ) -> Result<MeshGrantResponse, RpcError> {
-        let call = GrantCall::Update {
+        let call = GrantCall {
             machine: params.machine.clone(),
             change: GrantChange::from_wire(&params),
         };
-        self.change_grant(rho_protocol::MESH_GRANT_UPDATE, params, call)
-            .await
+        self.change_grant(params, call).await
     }
 
     async fn listen(&self, _: Caller, _: MeshListenParams) -> Result<MeshListenResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_LISTEN)?;
+        let machine = self.lock().mesh.machine();
         {
             let machine = lock(&machine);
             if let Some((refusal, message)) = &machine.refusal {
@@ -529,7 +440,7 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshAcceptVouchedParams,
     ) -> Result<MeshAcceptVouchedResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_ACCEPT_VOUCHED)?;
+        let machine = self.lock().mesh.machine();
         lock(&machine).accepts_vouched = params.accept;
         Ok(MeshAcceptVouchedResponse::new(params.accept))
     }
@@ -555,7 +466,7 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshRenameParams,
     ) -> Result<MeshRenameResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_RENAME)?;
+        let machine = self.lock().mesh.machine();
         let name = params.name.trim().to_owned();
         if name.is_empty() {
             return Err(RpcError::new(
@@ -577,7 +488,7 @@ impl Fake {
     /// machine the params name, which mints a code for it on its bridge as
     /// its own rules allow.
     pub(super) fn vouch(&self, params: &DeviceVouchParams) -> Result<VouchedPairing, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::DEVICE_VOUCH)?;
+        let machine = self.lock().mesh.machine();
         let (id, peer, state) = {
             let mut machine = lock(&machine);
             if machine.socket_vouches && machine.bridge.is_none() && machine.url.is_none() {
@@ -606,12 +517,6 @@ impl Fake {
             RpcError::new(ErrorCode::InternalError, "no fake daemon is that machine")
         })?;
         let peer = lock(&peer);
-        if !peer.joins_once {
-            return Err(vouch_refused(
-                &VouchRefusal::NeedsUpdate,
-                &format!("{} needs rho 3.19 to take a vouch", peer.identity.name),
-            ));
-        }
         if let Some(refusal) = peer.refusal_of(&id) {
             return Err(vouch_refused(
                 &refusal,
@@ -640,13 +545,12 @@ impl Fake {
     /// they were, and the grant kept reported over a live link.
     async fn change_grant(
         &self,
-        method: &str,
         update: MeshGrantUpdateParams,
         call: GrantCall,
     ) -> Result<MeshGrantResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::GrantChanges).arrive();
         hold::released(wait).await?;
-        let machine = self.lock().mesh.served(method)?;
+        let machine = self.lock().mesh.machine();
         let refused = |why: String| {
             RpcError::new(
                 ErrorCode::InvalidParams,
@@ -719,16 +623,9 @@ impl FakeDaemon {
         lock(&self.mesh_machine()).socket_vouches = true;
     }
 
-    /// Names the daemon `identity`, from the next hello on, as a Rho that
-    /// links machines names itself: one from before links machines from
-    /// then on, as [`MeshMethods::Served`]; a [`MeshMethods::SetOnly`] one
-    /// stays so.
+    /// Names the daemon `identity`, from the next hello on.
     pub fn set_identity(&self, identity: DaemonIdentity) {
-        let mut state = self.service.lock();
-        if state.mesh.methods == MeshMethods::Missing {
-            state.mesh.methods = MeshMethods::Served;
-        }
-        lock(&state.mesh.machine).identity = identity;
+        lock(&self.mesh_machine()).identity = identity;
     }
 
     /// Has `rho/mesh/list` list `links`: each machine linked with this

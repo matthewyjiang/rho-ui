@@ -5,7 +5,6 @@
 
 use rho_ui_core::{
     fake_bridge::{FakeBridge, DEVICE},
-    fake_daemon::{DeviceMethods, MeshMethods},
     redeem, BridgePaste, BridgeRoute, ListenRefusal, ServiceState,
 };
 
@@ -34,13 +33,6 @@ pub(super) fn redeem_as(pairing: &str, name: &str) {
 /// The Machines page of an app whose daemon is `local`, as `name`'s UI
 /// test.
 fn open_machines(name: &'static str, local: FakeDaemon) -> Harness {
-    let mut ui = open_page(name, local);
-    super::machines::inspect_machine(&mut ui, "local");
-    ui
-}
-
-/// The Machines page of [`open_machines`], with no machine selected.
-fn open_page(name: &'static str, local: FakeDaemon) -> Harness {
     let mut ui = Harness::open_with(
         name,
         local.target(),
@@ -52,6 +44,7 @@ fn open_page(name: &'static str, local: FakeDaemon) -> Harness {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    super::machines::inspect_machine(&mut ui, "local");
     ui
 }
 
@@ -202,83 +195,14 @@ fn unpair_asks_then_removes_the_device() {
     });
 }
 
-/// Pair device… on a machine whose Rho is from before paired devices says
-/// to update it, and on one with no bridge that it isn't listening, with
-/// the daemon's words; each says so once, in the pairing.
-#[test]
-fn a_machine_that_cant_pair_says_why() {
-    let local = FakeDaemon::start(Script {
-        devices: DeviceMethods::Missing,
-        ..Script::default()
-    });
-    let remote = FakeDaemon::start(Script::default());
-    let DaemonTarget::Socket(remote_socket) = remote.target() else {
-        panic!("a fake daemon listens on a socket");
-    };
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("box")];
-    let mut ui = Harness::open_with(
-        "devices-unserved",
-        local.target(),
-        Some(local),
-        Machines {
-            settings,
-            remote_sockets: vec![("box".to_owned(), remote_socket)],
-            ..Machines::default()
-        },
-    );
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Machines");
-    let says = |window: &Window, id: &'static str| {
-        window
-            .try_find(id)
-            .and_then(|state| state.label().map(str::to_owned))
-    };
-    // Nothing said until the user pairs a device there.
-    ui.wait_until("this machine read", |window, _, _| {
-        says(window, "machine-state-local").as_deref() == Some("Online")
-    });
-    ui.click("machines-pair");
-    ui.wait_until("this machine's Rho too old", |window, _, _| {
-        says(window, "pairing-problem-local").as_deref()
-            == Some("Update Rho on local to pair devices.")
-    });
-    ui.shot("too-old");
-
-    super::machines::inspect_machine(&mut ui, "box");
-    ui.click("machines-pair");
-    ui.wait_until("box without a bridge", |window, _, _| {
-        says(window, "pairing-problem-box").as_deref() == Some("box isn't listening for devices.")
-    });
-    ui.shot("no-bridge");
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "devices-problem-box"), "said once");
-    });
-}
-
-/// This machine in the Machines page of an app whose Rho links machines,
-/// as [`open_machines`] shows it: the page opens on its graph there.
-fn open_linking(name: &'static str, local: FakeDaemon) -> Harness {
-    let mut ui = open_page(name, local);
-    ui.wait_until("the graph", |window, _, _| {
-        is_visible(window, "machines-view-list")
-    });
-    ui.click("machines-view-list");
-    super::machines::inspect_machine(&mut ui, "local");
-    ui
-}
-
 /// Turn on… opens a network listener, so nothing listens until the user
 /// says yes; then the pairing carries on to its code, and the machine shows
 /// where it listens.
 #[test]
 fn turning_on_the_bridge_asks_then_pairs() {
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let local = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up_by_listen(&local, TOKEN);
-    let mut ui = open_linking("pair-turn-on", local);
+    let mut ui = open_machines("pair-turn-on", local);
     ui.click("machines-pair");
     ui.wait_until("the bridge off", |window, _, _| {
         is_visible(window, "pairing-turn-on-local")
@@ -332,13 +256,10 @@ fn turning_on_the_bridge_asks_then_pairs() {
 /// know, or whose Rho predates saying so.
 #[test]
 fn a_bridge_without_its_service_says_what_to_run() {
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let local = FakeDaemon::start(Script::default());
     local.set_stopped_bridge("ws://100.64.0.7:8766/ws");
     local.set_service(Some(ServiceState::Off));
-    let mut ui = open_linking("bridge-service", local);
+    let mut ui = open_machines("bridge-service", local);
     let line = |ui: &mut Harness| {
         let line = ui.cx.update_window(ui.window, |_, window, _| {
             window
@@ -376,10 +297,7 @@ fn a_bridge_without_its_service_says_what_to_run() {
 /// A machine that can't turn its bridge on says what to enable there.
 #[test]
 fn a_bridge_that_cant_turn_on_says_why() {
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let local = FakeDaemon::start(Script::default());
     let why = "no Tailscale or NetBird address found on devbox: connect it to one";
     local.refuse_listen(
         ListenRefusal::NoOverlayAddress {
@@ -387,7 +305,7 @@ fn a_bridge_that_cant_turn_on_says_why() {
         },
         why,
     );
-    let mut ui = open_linking("pair-turn-on-refused", local);
+    let mut ui = open_machines("pair-turn-on-refused", local);
     ui.click("machines-pair");
     ui.wait_until("the bridge off", |window, _, _| {
         is_visible(window, "pairing-turn-on-local")
@@ -412,13 +330,10 @@ fn a_bridge_that_cant_turn_on_says_why() {
 /// daemon's message and no button.
 #[test]
 fn a_yes_turns_on_only_the_bridge_asked_about() {
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let local = FakeDaemon::start(Script::default());
     // Shows on the page, should the daemon be asked to listen.
     local.refuse_listen(ListenRefusal::Unsupported, "asked to listen");
-    let mut ui = open_linking("pair-turn-on-elsewhere", local);
+    let mut ui = open_machines("pair-turn-on-elsewhere", local);
     ui.click("machines-pair");
     for (url, offered) in [
         ("ws://100.64.0.7:8766/ws", true),

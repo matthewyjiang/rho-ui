@@ -167,7 +167,6 @@ impl RhoApp {
                     "status",
                     match error {
                         rho_ui_core::LimitsError::Denied => "Access denied",
-                        rho_ui_core::LimitsError::Unsupported => "Limits not supported",
                         rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
                     },
                 ),

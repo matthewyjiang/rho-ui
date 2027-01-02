@@ -144,18 +144,6 @@ impl Plan {
         }
     }
 
-    /// The sizes where Rho saves no looks: `content` stands under the name,
-    /// without tabs.
-    pub(super) fn plain(height: Points, parts: Parts, content: Points) -> Self {
-        let around = parts.header + OVER_BOT + UNDER_BOT + parts.name + OVER_SAVE + parts.save;
-        let bot = (height - around - content).min(BOT);
-        Self {
-            bot: bot.max(SMALL_BOT),
-            tiles: Tiles::new(false, 1.),
-            scrolls: bot < SMALL_BOT,
-        }
-    }
-
     /// What the page shows while the keyboard leaves `height` under the safe
     /// area. The name always has its room.
     pub(super) fn typing(self, height: Points, parts: Parts) -> Typing {

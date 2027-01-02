@@ -101,14 +101,14 @@ impl SettingsView {
         let reading = head.reading;
         let listed = match &reading.agents {
             Answer::Listed(listed) => listed,
-            unread => return head.unlisted(unread, "agents"),
+            unread @ Answer::Failed(_) => return head.unlisted(unread, "agents"),
         };
         let shown = head.shown();
         let new_agent = self.new_agent(&head.spot, shown.home);
         let models = match self.rho_settings(cx).loaded(&head.spot.machine) {
             Some(Loaded::Ready(settings)) => match settings.models() {
                 ListedModels::Listed(models) => Some(models),
-                _ => None,
+                ListedModels::Failed(_) => None,
             },
             _ => None,
         };

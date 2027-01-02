@@ -27,11 +27,10 @@ pub(super) fn dialog(
                 configured.read_hooks_file(&machine, cx)
             })?;
             Some(cx.spawn(async move |_| match read.await {
-                Ok(Some(read)) => Ok(FileText {
+                Ok(read) => Ok(FileText {
                     text: read.text,
                     revision: read.revision,
                 }),
-                Ok(None) => Err("Rho there is too old to edit it.".into()),
                 Err(error) => Err(error.to_string().into()),
             }))
         })

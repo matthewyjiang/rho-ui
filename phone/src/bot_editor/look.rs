@@ -200,7 +200,7 @@ mod tests {
 
     fn bot(look: Option<(&str, &str)>) -> ListedBot {
         ListedBot {
-            id: None,
+            id: "cove".into(),
             name: "Cove".into(),
             face: BotFace::Sprout,
             look: look.map(|(shape, material)| BotLook {

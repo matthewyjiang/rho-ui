@@ -38,17 +38,6 @@ const RECIPIENT_LIFETIME: u64 = 5 * 60;
 /// rho's: seven days. The fake reports it and never expires one.
 const JOURNAL_LIFETIME: u64 = 7 * 24 * 60 * 60;
 
-/// Whether the fake copies MCP servers' stored secrets
-/// (`stored_mcp_secrets`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StoredSecretCopies {
-    /// It seals them, and stores them with the server that reads them.
-    #[default]
-    Served,
-    /// As a daemon from before rho 3.28: it refuses a bundle that names one.
-    Refused,
-}
-
 /// The recipients every fake in the process has issued, so no two share a
 /// public key, as no two daemons do.
 static RECIPIENTS: AtomicU64 = AtomicU64::new(0);
@@ -177,8 +166,6 @@ pub(super) struct FakeSecrets {
     /// The MCP servers' stored secrets, from secret asks,
     /// `rho/mcp/secret/set` and syncs, by server and name.
     pub(super) stored: BTreeMap<(String, String), String>,
-    /// Whether they copy with their server.
-    pub(super) copies: StoredSecretCopies,
     /// See [`super::FakeDaemon::stale_next_stored_export`].
     pub(super) stale_export: bool,
     /// See [`super::FakeDaemon::strand_next_mcp_set`].
@@ -193,8 +180,8 @@ pub(super) struct FakeSecrets {
 
 impl FakeSecrets {
     /// The fake's, its `[mcp.servers]` and their stored secrets as `seed`
-    /// starts them, which copy as `copies` says.
-    pub(super) fn new(seed: super::McpConfigSeed, copies: StoredSecretCopies) -> Self {
+    /// starts them.
+    pub(super) fn new(seed: super::McpConfigSeed) -> Self {
         let servers = super::configured::seeded_servers(seed)
             .into_iter()
             .map(|(identity, value)| {
@@ -216,7 +203,6 @@ impl FakeSecrets {
             servers,
             seen: sightings,
             stored: super::configured::seeded_secrets(seed),
-            copies,
             ..Self::default()
         }
     }
@@ -229,14 +215,6 @@ impl FakeSecrets {
             None => self.stored.remove(&slot),
         };
         self.forget_seen(server);
-    }
-
-    /// Whether the fake knows `item`'s kind.
-    fn knows(&self, item: &SecretItem) -> bool {
-        match item {
-            SecretItem::McpStored { .. } => self.copies == StoredSecretCopies::Served,
-            item => !matches!(item, SecretItem::Unknown),
-        }
     }
 
     /// Answers `rho/sync/recipient`: a key no fake in the process issued
@@ -282,7 +260,7 @@ impl FakeSecrets {
         let mut values = Vec::new();
         let mut missing = Vec::new();
         for item in params.items {
-            if !self.knows(&item) {
+            if matches!(item, SecretItem::Unknown) {
                 return Err(invalid("an item of a kind the fake doesn't know"));
             }
             exportable(&item)?;
@@ -324,7 +302,7 @@ impl FakeSecrets {
     /// opens: its items with their values, in order. A suite or item kind
     /// the fake doesn't know is refused first, keeping the recipient.
     fn open(&mut self, sealed: &SealedSecrets) -> Result<Vec<(SecretItem, String)>, RpcError> {
-        if sealed.suite != SUITE || !sealed.items.iter().all(|item| self.knows(item)) {
+        if sealed.suite != SUITE || sealed.items.contains(&SecretItem::Unknown) {
             return Err(invalid("a suite or item kind the fake doesn't know"));
         }
         let Some(at) = self

@@ -28,10 +28,6 @@ const LISTED_PER_REQUEST: usize = 1_000;
 /// Why a pull request request got no answer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PullRequestError {
-    /// The daemon is from before pull requests (`MethodNotFound`): it serves
-    /// none until its rho is updated. Ask again only on the next connection.
-    #[error("its machine's Rho is from before pull requests")]
-    Unserved,
     /// The daemon refused what was asked (`InvalidParams`): text that names
     /// no pull request, a host it does not read, or a link the session lacks.
     /// Or its read of one no session links failed (`HostCallFailed`).
@@ -43,11 +39,10 @@ pub enum PullRequestError {
     Daemon(#[from] DaemonError),
 }
 
-/// Reads the three refusals that mean something here from the error code,
+/// Reads the refusals that mean something here from the error code,
 /// before [`DaemonError`] folds every refusal into one.
 fn refusal(error: ClientError) -> PullRequestError {
     match error.error_code() {
-        Some(ErrorCode::MethodNotFound) => PullRequestError::Unserved,
         Some(ErrorCode::InvalidParams | ErrorCode::HostCallFailed) => {
             PullRequestError::Invalid(DaemonError::from(error).to_string())
         }
@@ -66,8 +61,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`PullRequestError::Unserved`] from a daemon from before pull
-    /// requests; [`PullRequestError::Daemon`] if the connection is gone.
+    /// [`PullRequestError::Daemon`] if the connection is gone.
     /// Sessions go 1,000 to a request, the daemon's limit, in turn: the
     /// first request that fails fails the whole list.
     pub async fn list_pull_requests(
@@ -102,8 +96,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`PullRequestError::Unserved`] from a daemon from before pull
-    /// requests; [`PullRequestError::Invalid`] for a linked target the
+    /// [`PullRequestError::Invalid`] for a linked target the
     /// session does not link; [`PullRequestError::Daemon`] for an unknown
     /// session, or if the connection is gone.
     pub async fn show_pull_request(
@@ -122,8 +115,6 @@ impl Daemon {
 
     /// Reads pull request `id` from its forge now, whether or not a session
     /// links it. It links nothing, and the daemon doesn't go on reading it.
-    /// Only a daemon that reads those ([`crate::DaemonInfo::reads_unlinked`])
-    /// serves it.
     ///
     /// # Errors
     ///
@@ -147,8 +138,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`PullRequestError::Unserved`] from a daemon from before pull
-    /// requests; [`PullRequestError::Invalid`], saying why, for text that
+    /// [`PullRequestError::Invalid`], saying why, for text that
     /// names no pull request, or one on a host the daemon does not read;
     /// [`PullRequestError::Daemon`] for an unknown session, or if the
     /// connection is gone.

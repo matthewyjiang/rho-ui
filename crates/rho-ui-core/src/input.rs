@@ -470,10 +470,8 @@ pub enum Holder {
     Person,
     /// A session, which answers it or passes it on: the one named, first
     /// the session that started the asking one, then, as each holder that
-    /// reports to its own starter leaves it unanswered, that starter. A
-    /// daemon before rho 3.12 names none, and gives a question only to the
-    /// session that started the asking one.
-    Session(Option<SessionId>),
+    /// reports to its own starter leaves it unanswered, that starter.
+    Session(SessionId),
 }
 
 /// Where to answer what this app can't.
@@ -553,7 +551,7 @@ impl InputRequest {
     /// Moves the question to `held_by`, a session, or with `None` to the
     /// person, as the daemon's `InputHolderChanged` says.
     pub(crate) fn move_to(&mut self, held_by: Option<SessionId>) {
-        self.holder = held_by.map_or(Holder::Person, |id| Holder::Session(Some(id)));
+        self.holder = held_by.map_or(Holder::Person, Holder::Session);
     }
 
     /// Drops the timeout, as the daemon does once a client holds it.
@@ -576,11 +574,7 @@ impl InputRequest {
     }
 
     pub(crate) fn from_wire(request: rho_protocol::InputRequest) -> Self {
-        let holder = match (request.held_by, request.told_starter) {
-            (Some(id), _) => Holder::Session(Some(id.into())),
-            (None, true) => Holder::Session(None),
-            (None, false) => Holder::Person,
-        };
+        let holder = (request.held_by).map_or(Holder::Person, |id| Holder::Session(id.into()));
         let mut subject = None;
         let mut work = None;
         let mut from_bot = false;

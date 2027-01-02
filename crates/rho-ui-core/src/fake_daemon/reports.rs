@@ -21,22 +21,12 @@ use rho_protocol::methods::{
     PromptSourceKind, SessionCompactionReport, SessionContextReport, SessionHooksReloadParams,
     SessionHooksReloadResponse, SessionHooksReport, SessionReport, SessionReportData,
     SessionReportParams, SessionReportResponse, SkippedHooksFile, SummaryRequestPath,
-    ToolSchemaOrigin, SESSION_HOOKS_RELOAD, SESSION_REPORT,
+    ToolSchemaOrigin,
 };
 use rho_protocol::{ErrorCode, ModelRef, RpcError, SessionEvent};
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
 use crate::HookTrust;
-
-/// Whether the fake daemon serves `rho/session/report`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ReportMethod {
-    /// It serves the context, hooks and compaction reports.
-    #[default]
-    Served,
-    /// As a daemon from before typed reports: it answers `MethodNotFound`.
-    Unserved,
-}
 
 /// The window of every fake session's model, in tokens.
 const WINDOW: u64 = 200_000;
@@ -45,20 +35,10 @@ const WINDOW: u64 = 200_000;
 const EVENT_TOKENS: u64 = 1_200;
 
 /// How the fake answers `rho/session/report`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct FakeReports {
-    method: ReportMethod,
     /// The sessions that skip their project's hooks file, by their ids.
     skips_hooks: HashSet<String>,
-}
-
-impl FakeReports {
-    pub(super) fn new(method: ReportMethod) -> Self {
-        Self {
-            method,
-            skips_hooks: HashSet::new(),
-        }
-    }
 }
 
 impl State {
@@ -67,12 +47,6 @@ impl State {
         &mut self,
         params: &SessionReportParams,
     ) -> Result<SessionReportResponse, RpcError> {
-        if self.reports.method == ReportMethod::Unserved {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {SESSION_REPORT}"),
-            ));
-        }
         let skips = self.reports.skips_hooks.contains(params.session.as_str());
         let session = self.session(&params.session)?;
         session.between_turns()?;
@@ -105,12 +79,6 @@ impl State {
         &mut self,
         params: &SessionHooksReloadParams,
     ) -> Result<SessionHooksReloadResponse, RpcError> {
-        if self.reports.method == ReportMethod::Unserved {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {SESSION_HOOKS_RELOAD}"),
-            ));
-        }
         let session = self.session(&params.session)?;
         session.between_turns()?;
         let cwd = session.cwd.clone();

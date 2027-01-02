@@ -1,11 +1,9 @@
 use super::*;
-use rho_ui_core::fake_daemon::MeshMethods;
 
 use crate::{right_panel::Surface, store::UNSENT};
 
 pub(super) fn machine() -> FakeDaemon {
     let daemon = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
         replay_turns: 20,
         ..Script::default()
     });

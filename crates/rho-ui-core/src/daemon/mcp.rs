@@ -5,7 +5,7 @@
 
 use base64::Engine as _;
 use rho_protocol::{
-    methods, ErrorCode, McpSecretSetParams, SessionMcpCatalog, SessionMcpCatalogParams,
+    methods, McpSecretSetParams, SessionMcpCatalog, SessionMcpCatalogParams,
     SessionMcpCompleteParams, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
     SessionMcpReloadResponse, SessionMcpResourceContent, SessionMcpResourceParams,
 };
@@ -37,8 +37,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon has not loaded the session, is older than the
-    /// inventory (`MethodNotFound`), or the connection is gone.
+    /// Fails if the daemon has not loaded the session, or the connection is
+    /// gone.
     pub async fn mcp_servers(&self, id: &SessionId) -> Result<SessionMcpInventory, DaemonError> {
         let params = SessionMcpParams {
             session: id.to_wire(),
@@ -47,7 +47,7 @@ impl Daemon {
     }
 
     /// Which of `names` already have values, even for a server missing from
-    /// the current config. Older Rho versions save without this check.
+    /// the current config.
     ///
     /// # Errors
     ///
@@ -67,7 +67,6 @@ impl Daemon {
             {
                 Ok(answer) if answer.stored => stored.push(params.name),
                 Ok(_) => {}
-                Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => break,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -82,8 +81,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the daemon can't reach its credential store, refuses the
-    /// name or an empty value, is older than stored secrets
-    /// (`MethodNotFound`), or the connection is gone.
+    /// name or an empty value, or the connection is gone.
     pub async fn set_mcp_secret(
         &self,
         server: &str,
@@ -98,30 +96,21 @@ impl Daemon {
     }
 
     /// The prompts and resources session `id`'s MCP servers offer now: what
-    /// the composer completes an `@` mention and a prompt's arguments from;
-    /// `None` from a daemon older than the catalog, which will never have
-    /// one. Ask again to see what a server added or removed.
+    /// the composer completes an `@` mention and a prompt's arguments from.
+    /// Ask again to see what a server added or removed.
     ///
     /// # Errors
     ///
     /// Fails if the daemon has not loaded the session, or the connection is
     /// gone.
-    pub async fn mcp_catalog(
-        &self,
-        id: &SessionId,
-    ) -> Result<Option<SessionMcpCatalog>, DaemonError> {
+    pub async fn mcp_catalog(&self, id: &SessionId) -> Result<SessionMcpCatalog, DaemonError> {
         let params = SessionMcpCatalogParams {
             session: id.to_wire(),
         };
-        match self
+        Ok(self
             .client
             .request::<methods::SessionMcpCatalogRead>(&params)
-            .await
-        {
-            Ok(catalog) => Ok(Some(catalog)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+            .await?)
     }
 
     /// Reconciles session `id`'s MCP servers with the daemon's config as it
@@ -132,8 +121,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if a turn runs (`SessionBusy`), the daemon has not loaded the
-    /// session, is older than reload (`MethodNotFound`), or the connection
-    /// is gone.
+    /// session, or the connection is gone.
     pub async fn reload_mcp_servers(
         &self,
         id: &SessionId,
@@ -151,8 +139,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the session hasn't connected `server`, the server refuses
-    /// or fails the read, the daemon is older than resource reads
-    /// (`MethodNotFound`), or the connection is gone; the daemon's message
+    /// or fails the read, or the connection is gone; the daemon's message
     /// says which.
     pub async fn read_mcp_resource(
         &self,

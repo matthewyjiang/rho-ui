@@ -1,5 +1,5 @@
 //! The fake daemon updating its rho for a person's frontend
-//! (`rho/daemon/update` and `rho/daemon/update/result`, rho 3.11): it
+//! (`rho/daemon/update` and `rho/daemon/update/result`): it
 //! prints what [`FakeUpdate::said`] says on the update's stream, which
 //! ends once [`super::Answers::Updates`] lets it, and answers what
 //! [`FakeUpdate::outcome`] says. Once it installed a rho, it moves onto
@@ -8,9 +8,8 @@
 //! is replaced by one that accepts them. It serves the update on such a
 //! refused connection too, by hand, as rho-protocol's server speaks only
 //! its own protocol. Asked whether a newer rho is out
-//! (`rho/daemon/update/check`, after rho 3.11.0), it answers what
-//! [`FakeCheck`] says, once a test said; until then it is a daemon of
-//! rho 3.11.0, which can't tell.
+//! (`rho/daemon/update/check`), it answers what
+//! [`FakeCheck`] says, and until a test said, that none is.
 
 use base64::Engine as _;
 use rho_protocol::{
@@ -117,18 +116,15 @@ pub enum FakeCheck {
 }
 
 impl FakeDaemon {
-    /// Has the daemon tell whether a newer rho is out as `check` says,
-    /// naming the `daemon_update_check` feature from its next hello on.
+    /// Has the daemon tell whether a newer rho is out as `check` says.
     pub fn answer_update_checks(&self, check: FakeCheck) {
-        self.service.lock().host.check = Some(check);
+        self.service.lock().host.check = check;
     }
 
-    /// Has the daemon know of Stable and the beta, as from rho 3.46, its rho
-    /// installed by `method`: only the install script has the beta. A
-    /// daemon of a newer protocol ([`Self::speak_newer_protocol`]) then
-    /// serves its update to this older client too, as from rho 4.0.
-    pub fn know_releases(&self, method: UpdateMethod) {
-        self.service.lock().host.releases = Some(method);
+    /// Has the daemon's rho be installed by `method`: only the install script
+    /// has the beta.
+    pub fn install_by(&self, method: UpdateMethod) {
+        self.service.lock().host.method = method;
     }
 
     /// The releases each update that switched them asked for.
@@ -161,30 +157,23 @@ impl Fake {
     ) -> Result<DaemonUpdateCheck, RpcError> {
         let mut state = self.lock();
         state.host.checks += 1;
-        let method = state.host.releases;
+        let by = state.host.method;
         let current = state.version.clone();
         let latest = match state.host.check.clone() {
-            Some(FakeCheck::UpToDate) => current.clone(),
-            Some(FakeCheck::Latest(latest)) => latest,
-            Some(FakeCheck::Fails(why)) => return Err(failed(why)),
-            None => {
-                return Err(RpcError::new(
-                    ErrorCode::MethodNotFound,
-                    "this daemon can't tell whether a newer rho is out",
-                ))
-            }
+            FakeCheck::UpToDate => current.clone(),
+            FakeCheck::Latest(latest) => latest,
+            FakeCheck::Fails(why) => return Err(failed(why)),
         };
-        let by = method.unwrap_or(UpdateMethod::Script);
         let check = if latest == current {
             DaemonUpdateCheck::up_to_date(current, latest, by, false)
         } else {
             DaemonUpdateCheck::available(current, latest, by, "rho update", false)
         };
-        Ok(match (method, params.channel) {
-            (None, _) => check,
-            (Some(UpdateMethod::Script), Some(channel)) => check.with_channel(channel),
-            (Some(_), _) => check.with_channel(ReleaseChannel::Stable),
-        })
+        let channel = match (by, params.channel) {
+            (UpdateMethod::Script, Some(channel)) => channel,
+            _ => ReleaseChannel::Stable,
+        };
+        Ok(check.with_channel(channel))
     }
 
     /// Starts an update for `caller`: its output streams, and ends once

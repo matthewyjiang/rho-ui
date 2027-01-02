@@ -37,8 +37,6 @@ pub(super) struct CommandRefresh {
     /// Whether the composer's command asked for a read already; cleared
     /// once the composer holds none.
     asked: bool,
-    /// Whether the daemon is from before the read (`MethodNotFound`).
-    unserved: bool,
 }
 
 impl CommandRefresh {
@@ -55,10 +53,8 @@ impl CommandRefresh {
         }
     }
 
-    /// Asks a daemon the view follows again whether it serves the read:
-    /// it may have been updated since.
+    /// Drops a read asked before the view followed the session again.
     pub(super) fn reattached(&mut self) {
-        self.unserved = false;
         self.reading = None;
     }
 }
@@ -103,11 +99,10 @@ impl SessionView {
     }
 
     /// Whether the view can read the session's commands: a connection
-    /// follows it, the view holds it, its history is in, rho's own loop
-    /// runs it, and the daemon serves the read.
+    /// follows it, the view holds it, its history is in, and rho's own
+    /// loop runs it.
     fn reads_commands(&self) -> bool {
         self.link == Link::Following
-            && !self.command_refresh.unserved
             && self.session.engine().external().is_none()
             && self.holds()
             && !self.follows_up()
@@ -232,15 +227,13 @@ impl SessionView {
     /// it was, or says why it doesn't go.
     fn commands_read(
         &mut self,
-        answer: Result<Option<Commands>, DaemonError>,
+        answer: Result<Commands, DaemonError>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let waiting = (self.command_refresh.reading.take()).and_then(|reading| reading.waiting);
-        match &answer {
-            Ok(None) => self.command_refresh.unserved = true,
-            Ok(Some(commands)) => self.session.set_commands(commands.clone()),
-            Err(_) => {}
+        if let Ok(commands) = &answer {
+            self.session.set_commands(commands.clone());
         }
         let Some(pending) = waiting.filter(|pending| self.still_current(pending, cx)) else {
             return;
@@ -249,7 +242,7 @@ impl SessionView {
             unreachable!("a send waits only for a command it names");
         };
         let why = match answer {
-            Ok(Some(_)) if !self.session.lists_command(name) => {
+            Ok(_) if !self.session.lists_command(name) => {
                 format!("/{name} isn't one of this session's commands.")
             }
             Ok(_) | Err(DaemonError::Stopping(_) | DaemonError::Closed) => {

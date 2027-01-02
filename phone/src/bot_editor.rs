@@ -1,5 +1,4 @@
-//! Adds a bot to a machine, or changes one's name and look. An older Rho
-//! takes a name only, and one of six faces for a new bot.
+//! Adds a bot to a machine, or changes one's name and look.
 
 mod color;
 mod look;
@@ -14,7 +13,7 @@ use std::{rc::Rc, time::Duration};
 
 use nsh_base::{button, input, nav_page, theme};
 use nsh_core::{element::text_metrics, prelude::*};
-use rho_mobile_core::{BotChange, BotEditor, BotFace, BotSaveError, BotSaved, BotTarget};
+use rho_mobile_core::{BotChange, BotEditor, BotSaveError, BotSaved, BotTarget};
 use rho_ui_mascot::{Material, Shape};
 use tokio::task::spawn_blocking;
 
@@ -27,7 +26,6 @@ use crate::{
     controls::{self, MARGIN, field_frame, field_height, field_input},
     design::{self, BODY, COMPOSER_FOCUS, GROUP, Icon, SIBLING, SMALL, chat_fill, icon, ink},
     live::Live,
-    portrait,
 };
 pub(crate) use section::section;
 
@@ -133,18 +131,11 @@ impl Editors {
         )
     }
 
-    /// The chat menu's way in, as its words and where it goes.
-    pub(crate) fn of_chat(self, machine: &str, session: &str) -> Option<(&'static str, BotTarget)> {
+    /// Where the chat menu's way in goes.
+    pub(crate) fn of_chat(self, machine: &str, session: &str) -> Option<BotTarget> {
         self.live.bots.get();
         self.live.machines().with(|_| ());
-        let client = self.live.client.get();
-        let target = client.bot_in(machine, session)?;
-        let words = if client.saves_looks(machine) {
-            "Edit bot"
-        } else {
-            "Rename bot"
-        };
-        Some((words, target))
+        self.live.client.get().bot_in(machine, session)
     }
 }
 
@@ -152,40 +143,29 @@ impl Editors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asks {
     Add,
-    /// `Add` for an older Rho.
-    AddFace,
     Edit,
-    Rename,
 }
 
 impl Asks {
     fn of(editor: &BotEditor) -> Self {
-        match (editor.bot(), editor.looks()) {
-            (None, true) => Self::Add,
-            (None, false) => Self::AddFace,
-            (Some(_), true) => Self::Edit,
-            (Some(_), false) => Self::Rename,
+        match editor.bot() {
+            None => Self::Add,
+            Some(_) => Self::Edit,
         }
     }
 
     fn title(self) -> &'static str {
         match self {
-            Self::Add | Self::AddFace => "Add bot",
+            Self::Add => "Add bot",
             Self::Edit => "Edit bot",
-            Self::Rename => "Rename bot",
         }
     }
 
     fn verb(self) -> &'static str {
         match self {
-            Self::Add | Self::AddFace => "Add",
+            Self::Add => "Add",
             Self::Edit => "Save",
-            Self::Rename => "Rename",
         }
-    }
-
-    fn looks(self) -> bool {
-        matches!(self, Self::Add | Self::Edit)
     }
 }
 
@@ -212,7 +192,6 @@ struct Editing {
     draft: Signal<Draft>,
     /// What the tiles show: `draft`, but not while the depth is dragged.
     tiles: Signal<Draft>,
-    face: Signal<BotFace>,
     name: Signal<String>,
     /// His own choice, once he made one.
     on_discord: Signal<Option<bool>>,
@@ -242,7 +221,6 @@ impl Editing {
             first,
             draft: signal(first),
             tiles: signal(first),
-            face: signal(BotFace::Chat),
             name: signal(bot.map_or_else(String::new, |bot| bot.name)),
             on_discord: signal(None),
             problem: signal(None),
@@ -253,13 +231,7 @@ impl Editing {
             typing: computed(move || naming.get() && keyboard_height() > px(0.)),
             plan: computed(move || {
                 let height = window().height - safe_area().top - bottom_inset();
-                let parts = parts(on_discord);
-                match asks {
-                    Asks::Add | Asks::Edit => Plan::new(height, parts, font_scale()),
-                    Asks::Rename => Plan::plain(height, parts, px(0.)),
-                    // Two rows of faces, 72 high.
-                    Asks::AddFace => Plan::plain(height, parts, GAP + px(150.)),
-                }
+                Plan::new(height, parts(on_discord), font_scale())
             }),
         }
     }
@@ -278,11 +250,6 @@ impl Editing {
 
     fn settle(self) {
         self.tiles.set(self.draft.get_untracked());
-    }
-
-    fn pick_face(self, face: BotFace) {
-        self.problem.set(None);
-        self.face.set(face);
     }
 
     fn changed(self) -> bool {
@@ -348,11 +315,9 @@ impl Editing {
         let sends_look = match self.asks {
             Asks::Add => true,
             Asks::Edit => on_discord || untracked(|| self.changed()),
-            Asks::AddFace | Asks::Rename => false,
         };
         let change = BotChange {
             name,
-            face: self.face.get_untracked(),
             look: sends_look.then(|| saved(look)),
             on_discord,
         };
@@ -402,7 +367,7 @@ impl Editing {
         });
         let viewport = signal(px(0.));
         let scrolls = move || self.plan.get().scrolls && !self.typing.get();
-        let mut body = view()
+        let body = view()
             .style_with(move |s| {
                 if scrolls() || viewport.get() == px(0.) {
                     s
@@ -411,19 +376,8 @@ impl Editing {
                 }
             })
             .child(self.bot(pictures))
-            .child(self.name_field());
-        match self.asks {
-            Asks::Add | Asks::Edit => body = body.child(self.choices(pictures, scrolls)),
-            Asks::AddFace => {
-                body = body.child(
-                    view()
-                        .pt(GAP)
-                        .style_when(move || self.typing.get(), |s| s.hidden())
-                        .child(tiles::faces(self, pictures)),
-                );
-            }
-            Asks::Rename => {}
-        }
+            .child(self.name_field())
+            .child(self.choices(pictures, scrolls));
         view()
             .element_ref(&page)
             .flex_1()
@@ -440,7 +394,7 @@ impl Editing {
                     .child(body),
             )
             .child(self.footer())
-            .child(when(move || self.asks.looks(), move || color::sheet(self)))
+            .child(color::sheet(self))
     }
 
     fn header(self) -> impl IntoElement {
@@ -498,10 +452,6 @@ impl Editing {
     }
 
     fn bot(self, pictures: Pictures) -> impl IntoElement {
-        let look = move || match self.asks {
-            Asks::AddFace => portrait::original(self.face.get()),
-            Asks::Add | Asks::Edit | Asks::Rename => self.draft.get().look(),
-        };
         view()
             .style_when(move || self.bot_size() == px(0.), |s| s.hidden())
             .items_center()
@@ -510,32 +460,33 @@ impl Editing {
             .pb(UNDER_BOT)
             .child(
                 pictures
-                    .view(move || self.plan.get().bot, || Rank::Big, look)
+                    .view(
+                        move || self.plan.get().bot,
+                        || Rank::Big,
+                        move || self.draft.get().look(),
+                    )
                     .size(move || self.bot_size()),
             )
-            .child(when(
-                move || self.asks.looks(),
-                move || {
-                    button()
-                        .accessibility_label("Surprise me")
-                        .disabled(move || self.saving.get())
-                        .on_press(move || {
-                            haptic(Haptic::Impact(HapticImpact::Light));
-                            self.change(Draft::surprise);
-                        })
-                        .absolute()
-                        .right(|| safe_area().right + MARGIN)
-                        // Beside the bot's feet.
-                        .bottom(UNDER_BOT + px(18.))
-                        .size(px(44.))
-                        .rounded(px(22.))
-                        .items_center()
-                        .justify_center()
-                        .bg(chat_fill)
-                        .active(|s| s.opacity(0.65))
-                        .child(icon(Icon::Dice, 20., ink))
-                },
-            ))
+            .child(
+                button()
+                    .accessibility_label("Surprise me")
+                    .disabled(move || self.saving.get())
+                    .on_press(move || {
+                        haptic(Haptic::Impact(HapticImpact::Light));
+                        self.change(Draft::surprise);
+                    })
+                    .absolute()
+                    .right(|| safe_area().right + MARGIN)
+                    // Beside the bot's feet.
+                    .bottom(UNDER_BOT + px(18.))
+                    .size(px(44.))
+                    .rounded(px(22.))
+                    .items_center()
+                    .justify_center()
+                    .bg(chat_fill)
+                    .active(|s| s.opacity(0.65))
+                    .child(icon(Icon::Dice, 20., ink)),
+            )
     }
 
     fn name_field(self) -> impl IntoElement {

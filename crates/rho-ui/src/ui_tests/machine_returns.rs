@@ -5,10 +5,7 @@ use std::sync::Arc;
 
 use futures::channel::mpsc;
 use gpui_kit::component::input::Rope;
-use rho_ui_core::{
-    fake_bridge::FakeBridge,
-    fake_daemon::{MeshMethods, StreamPart},
-};
+use rho_ui_core::{fake_bridge::FakeBridge, fake_daemon::StreamPart};
 
 use super::bridge_keys::{open, open_with, renew, Shared, DEVBOX, TOKEN};
 use super::machines::inspect_machine;
@@ -253,10 +250,7 @@ fn work_waits_for_the_same_rho_until_the_app_closes() {
         assert_eq!(rows, [0], "{table}");
     }
 
-    let other = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let other = FakeDaemon::start(Script::default());
     keep(&other, &["s1"]);
     let another = FakeBridge::set_up(&other, TOKEN);
     let moved = FakeBridge::set_up(&shared.remote, TOKEN);

@@ -1,4 +1,4 @@
-//! A fake bridge and a real PTY. The shell commands below require Unix.
+//! A fake bridge and scripted shells.
 #![cfg(unix)]
 use rho_mobile_core::{
     alacritty::{
@@ -33,7 +33,7 @@ fn text(shell: &Terminal) -> String {
 }
 
 #[test]
-fn shells_keep_their_output_and_never_switch_input_on_disconnect() {
+fn a_rotation_keeps_long_lines_and_closing_a_shell_returns_to_the_last() {
     let machine = FakeMachine::start();
     machine.save_pictures_session("atlas", "Atlas");
     let client = Client::new();
@@ -42,9 +42,10 @@ fn shells_keep_their_output_and_never_switch_input_on_disconnect() {
         .expect("connect");
     until(|| client.can_open_terminal("desk", "atlas"));
     let open = || smol::block_on(client.open_terminal("desk", "atlas", (92, 15))).expect("open");
+    let fake = machine.shells();
     let first = open();
-    first.write(b"test -f plot.png && printf '%048d\\n' 1\r");
     let line = format!("{:048}", 1);
+    fake.print_shell("shell-1", format!("$ plot\r\n{line}\r\n$ ").as_bytes());
     until(|| contains(&first, &line));
     first.resize(47, 44);
     first.resize(92, 15);
@@ -52,37 +53,16 @@ fn shells_keep_their_output_and_never_switch_input_on_disconnect() {
         contains(&first, &line),
         "rotation lost the end of a long line"
     );
-    first.resize(47, 24);
-    first.write(b"stty ");
-    first.write(b"size\r");
     let second = open();
-    second.write(b"exec sleep 60\r");
-    until(|| smol::block_on(second.foreground()).as_deref() == Some("sleep"));
     smol::block_on(client.close_terminal(&second)).unwrap();
-    assert!(second.ended(), "closed the foreground job");
+    assert!(second.ended(), "closed the shell");
     let returned = client
         .terminals("desk", "atlas")
         .pop()
         .expect("first shell");
     assert!(Arc::ptr_eq(&returned, &first), "returned to a new shell");
-    until(|| contains(&returned, "24 47"));
-    client.begin_suspend();
-    client.resume_now();
-    first.write(b"echo short-trip-$((7+2))\r");
-    until(|| contains(&first, "short-trip-9"));
-    client.suspend_now();
-    until(|| first.ended());
-    assert!(
-        contains(&first, "short-trip-9"),
-        "disconnect cleared output"
-    );
-    client.resume_now();
-    until(|| client.can_open_terminal("desk", "atlas"));
-    let next = open();
-    first.write(b"echo stale\r");
-    next.write(b"echo next-$((7+2))\r");
-    until(|| contains(&next, "next-9"));
-    assert!(!contains(&next, "stale"), "stale key went to the new shell");
+    returned.write(b"k");
+    until(|| fake.shell_input("shell-1") == b"k");
 }
 
 #[test]
@@ -95,23 +75,22 @@ fn swipes_scroll_history_or_reach_the_foreground_program() {
         .expect("connect");
     until(|| client.can_open_terminal("desk", "atlas"));
     let shell = smol::block_on(client.open_terminal("desk", "atlas", (80, 6))).expect("open");
-    shell.write(b"printf 'row-%s\\n' 1 2 3 4 5 6 7 8\r");
+    let fake = machine.shells();
+    let id = "shell-1";
+    fake.print_shell(
+        id,
+        b"row-1\r\nrow-2\r\nrow-3\r\nrow-4\r\nrow-5\r\nrow-6\r\nrow-7\r\nrow-8\r\n",
+    );
     until(|| contains(&shell, "row-8"));
     shell.scroll(2, 3, 4);
     assert_eq!(shell.screen(|s| s.grid().display_offset()), 2);
-    // A tiny pager: read two down arrows, then turn on mouse tracking.
-    shell.write(
-        br#"(stty raw -echo
-printf '\033[?1049h\033[?1h'
-read_keys() { dd bs=1 count=$1 2>/dev/null; }
-if [ "$(read_keys 6)" = "$(printf '\033OB\033OB')" ]; then
-    printf '\033[?1000h\033[?1006h'
-    [ "$(read_keys 10)" = "$(printf '\033[<64;4;5M')" ] && printf 'scrolled'
-fi)"#,
-    );
-    shell.write(b"\r");
+    // A pager takes the whole screen, and arrows as application keys.
+    fake.print_shell(id, b"\x1b[?1049h\x1b[?1h");
     until(|| shell.application_cursor());
     shell.scroll(-2, 3, 4);
+    until(|| fake.shell_input(id) == b"\x1bOB\x1bOB");
+    // Then it follows the mouse.
+    fake.print_shell(id, b"\x1b[?1000h\x1b[?1006h");
     until(|| {
         shell.screen(|s| {
             s.mode()
@@ -119,14 +98,14 @@ fi)"#,
         })
     });
     shell.scroll(1, 3, 4);
-    until(|| contains(&shell, "scrolled"));
+    until(|| fake.shell_input(id) == b"\x1bOB\x1bOB\x1b[<64;4;5M");
 }
 
 /// A suspended screen takes only missing bytes. A fresh client replays the
 /// same shell from scratch. Neither answers the cursor query from history.
 #[test]
 fn reattach_after_suspension_and_cold_start() {
-    let machine = FakeMachine::start_kept();
+    let machine = FakeMachine::start();
     machine.save_pictures_session("atlas", "Atlas");
     let connect = || resume(&machine);
     let (client, shell) = connect();
@@ -178,7 +157,7 @@ fn resume(machine: &FakeMachine) -> (Client, Arc<Terminal>) {
 /// even when the tail spans many reads. Input resumes on the same shell.
 #[test]
 fn a_long_absence_keeps_the_tail_and_marks_one_gap() {
-    let machine = FakeMachine::start_kept();
+    let machine = FakeMachine::start();
     machine.save_pictures_session("atlas", "Atlas");
     let (client, shell) = resume(&machine);
     client.suspend_now();
@@ -205,7 +184,7 @@ fn a_long_absence_keeps_the_tail_and_marks_one_gap() {
 #[test]
 fn a_shell_that_exited_while_away_shows_its_last_words() {
     for restart in [false, true] {
-        let machine = FakeMachine::start_kept();
+        let machine = FakeMachine::start();
         machine.save_pictures_session("atlas", "Atlas");
         let (client, shell) = resume(&machine);
         client.suspend_now();
@@ -229,7 +208,7 @@ fn a_shell_that_exited_while_away_shows_its_last_words() {
 /// Once expiry removes the entry, no further attach can recover it.
 #[test]
 fn an_expired_shell_stops_reconnecting() {
-    let machine = FakeMachine::start_kept();
+    let machine = FakeMachine::start();
     machine.save_pictures_session("atlas", "Atlas");
     let (client, shell) = resume(&machine);
     client.suspend_now();

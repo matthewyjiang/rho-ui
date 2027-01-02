@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started, StreamPart},
+    fake_daemon::{Answers, FakeDaemon, Pose, Script, Started, StreamPart},
     DaemonId, DaemonIdentity, JobFeed, NewSessionMark, PromptedBy, SessionId, REREAD,
 };
 
@@ -42,10 +42,12 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
     let script = Script {
         failed_session_lists: usize::MAX,
         failed_job_reads: 1,
-        jobs: JobLists::PushedWithoutActivity,
         ..Script::default()
     };
-    let mut ui = Harness::start("stale-lists", script);
+    let daemon = FakeDaemon::start(script);
+    // s1 waits on its worker, so its background work is read.
+    daemon.start_session("s1", "w1", "Worker", Started::Working);
+    let mut ui = Harness::start_on("stale-lists", daemon, &["s1", "old"]);
     ui.wait_until("the jobs shown stale", |window, _, _| {
         is_visible(window, "jobs-error-local")
     });

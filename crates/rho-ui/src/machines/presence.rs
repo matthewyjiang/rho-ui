@@ -272,7 +272,7 @@ mod tests {
     use gpui_kit::{SharedString, WindowVisibility};
     use web_time::Instant;
 
-    use super::super::{Down, Keychain, Machine, MachineIcon, RemoteMachine, Serves};
+    use super::super::{Down, Keychain, Machine, MachineIcon, RemoteMachine};
     use super::*;
 
     fn machine(name: &str) -> Machine {
@@ -299,9 +299,6 @@ mod tests {
             MachineStatus::Ready {
                 version: "3.16.0".into(),
                 fit: super::super::Fit::Fits,
-                serves: Serves::Host,
-                updates_rho: true,
-                keeps_order: rho_ui_core::KeepsOrder::Always,
             },
         );
         let mac_link = rho_ui_core::MachineLink {

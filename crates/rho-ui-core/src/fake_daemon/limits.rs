@@ -10,7 +10,7 @@ use super::FakeDaemon;
 pub(super) struct Limits {
     refused: Option<LimitsSectionId>,
     pub(super) reads: Vec<LimitsReadParams>,
-    pub(super) answer: Option<Vec<LimitsSection>>,
+    pub(super) answer: Vec<LimitsSection>,
     refreshed: Option<Vec<LimitsSection>>,
 }
 
@@ -18,7 +18,7 @@ impl FakeDaemon {
     /// Sets what subsequent limits calls will see. By default the daemon
     /// predates limits; an empty list removes access to all sections.
     pub fn answer_limits(&self, sections: Vec<LimitsSection>) {
-        self.service.lock().limits.answer = Some(sections);
+        self.service.lock().limits.answer = sections;
     }
 
     /// Answers each refresh with exactly `sections`, also ones no daemon
@@ -51,12 +51,8 @@ impl Limits {
         if let (Some(_), Some(sections)) = (&refresh, &self.refreshed) {
             return Ok(LimitsReadResponse::new(sections.clone()));
         }
-        self.answer
-            .clone()
-            .map(|mut sections| {
-                sections.retain(|row| refresh.as_ref().is_none_or(|id| *id == row.id));
-                LimitsReadResponse::new(sections)
-            })
-            .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, "no limits"))
+        let mut sections = self.answer.clone();
+        sections.retain(|row| refresh.as_ref().is_none_or(|id| *id == row.id));
+        Ok(LimitsReadResponse::new(sections))
     }
 }

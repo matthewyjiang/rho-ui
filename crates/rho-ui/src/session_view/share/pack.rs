@@ -10,12 +10,12 @@ use gpui_kit::component::{
     v_flex, Sizable as _,
 };
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,
 };
 use rho_ui_core::GuestPackSource;
 
 use super::{Form, Request};
-use crate::design::{command_line, space};
+use crate::design::space;
 
 /// The guide's steps to install the page by hand.
 const BY_HAND: &str =
@@ -47,35 +47,21 @@ pub(super) fn failed(why: &str, cx: &Context<'_, Form>) -> AnyElement {
     v_flex()
         .gap(space::GROUP)
         .child(Alert::error("share-pack-error", why.to_owned()).small())
-        .child(ways_on("Install by hand", cx))
-        .into_any_element()
-}
-
-/// `command` installs the page on a machine that neither Rho UI nor its Rho
-/// can download it to.
-pub(super) fn by_hand(command: &'static str, cx: &Context<'_, Form>) -> AnyElement {
-    v_flex()
-        .gap(space::GROUP)
-        .child("To share, run this on the machine running the session, then retry:")
-        .child(command_line("share-copy-command", command, cx))
-        .child(ways_on("Other ways to install", cx))
-        .into_any_element()
-}
-
-/// The guide's steps, as `guide`, and Retry.
-fn ways_on(guide: &'static str, cx: &Context<'_, Form>) -> impl IntoElement {
-    h_flex()
-        .justify_between()
         .child(
-            Button::new("share-by-hand")
-                .link()
-                .label(guide)
-                .on_click(|_, _, cx| cx.open_url(BY_HAND)),
+            h_flex()
+                .justify_between()
+                .child(
+                    Button::new("share-by-hand")
+                        .link()
+                        .label("Install by hand")
+                        .on_click(|_, _, cx| cx.open_url(BY_HAND)),
+                )
+                .child(
+                    Button::new("share-retry")
+                        .primary()
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| this.request(Request::Status, cx))),
+                ),
         )
-        .child(
-            Button::new("share-retry")
-                .primary()
-                .label("Retry")
-                .on_click(cx.listener(|this, _, _, cx| this.request(Request::Status, cx))),
-        )
+        .into_any_element()
 }

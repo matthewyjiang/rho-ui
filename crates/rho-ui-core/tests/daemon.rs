@@ -9,26 +9,24 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, AgentMethods, Answers, BotMethods, Delivered, DeviceMethods,
-        FakeDaemon, JobLists, MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod,
-        Script, SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
-        LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, Answers, Delivered, DeviceMethods, FakeDaemon, NextHandoff, Pose,
+        Script, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH,
+        LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
     surface::{Node, SurfaceStore},
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
-    BackgroundStatus, BackgroundWork, BotChannelChange, BrowserFrameParams, BrowserState,
-    BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
-    DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
-    Job, JobActivity, JobFeed, Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark,
-    OpenWith, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
-    PullRequestId, PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost,
-    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
-    SessionContextReport, SessionHooksReport, SessionId, SessionListing, SessionMark,
-    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
-    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
+    BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
+    Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, Job, JobActivity, JobFeed,
+    Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange,
+    Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment,
+    PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState,
+    Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
+    SessionListing, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -51,10 +49,7 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents) {
 /// read of them.
 #[test]
 fn linking_linked_machines_again_keeps_their_grants() {
-    let linking = || Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    };
+    let linking = || Script::default();
     let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
     workstation.link_with(&mac);
     block_on(async {
@@ -88,10 +83,7 @@ fn linking_linked_machines_again_keeps_their_grants() {
 /// they were apart, counts: linking again would reset what it allows.
 #[test]
 fn a_half_kept_link_counts_as_linked() {
-    let linking = || Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    };
+    let linking = || Script::default();
     let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
     let mac_is = DaemonIdentity::new(mac.daemon_id(), mac.machine_name());
     let online = LinkState::Online {
@@ -766,51 +758,14 @@ fn cancel_withdraws_the_approval_and_ends_the_turn() {
     });
 }
 
-/// A worktree's report names the session it was added for, which the
-/// prune's own answer leaves out, and none for a job the daemon no longer
-/// lists.
-#[test]
-fn checked_worktrees_name_their_sessions() {
-    let fake = FakeDaemon::start(Script::default());
-    fake.add_session_worktree(Some("s1"), "rho/one", WorktreeVerdict::Dirty);
-    fake.add_session_worktree(None, "rho/gone", WorktreeVerdict::Dirty);
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let sessions: Vec<_> = daemon
-            .check_worktrees()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|worktree| (worktree.worktree.branch, worktree.session))
-            .collect();
-        assert_eq!(
-            sessions,
-            [
-                ("rho/gone".to_owned(), None),
-                ("rho/one".to_owned(), Some(SessionId::from("s1"))),
-            ]
-        );
-    });
-}
-
-/// A daemon from before pull requests reads as one that serves none, not
-/// as a failure to retry, and text that names no pull request as the
-/// daemon's reason, for a person; a link the daemon takes names its pull
+/// Text that names no pull request reads as the daemon's reason, for a person; a link the daemon takes names its pull
 /// request and comes back in the session's links.
 #[test]
 fn pull_request_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        pull_requests: PullRequestMethods::Unserved,
-        ..Script::default()
-    });
     let served = FakeDaemon::start(Script::default());
     let s1 = SessionId::from("s1");
     let widgets = PullRequestId::new("github.com", "acme", "widgets", 12);
     block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        let unserved = daemon.list_pull_requests(&[SessionId::from("s1")]).await;
-        assert_eq!(unserved, Err(PullRequestError::Unserved));
-
         let (daemon, _events) = connect(&served).await;
         let refused = daemon.link_pull_request(&s1, "widgets").await;
         assert!(
@@ -831,30 +786,20 @@ fn pull_request_refusals_read_as_what_they_are() {
     });
 }
 
-/// A daemon from before paired devices reads as one that serves none, and
-/// a machine without a bridge as such, with the daemon's word on what to
-/// run, for every device call.
+/// A machine without a bridge reads as such, with the daemon's word on what
+/// to run, for every device call.
 #[test]
 fn device_refusals_read_as_what_they_are() {
-    let refusals = |methods: DeviceMethods| {
-        let fake = FakeDaemon::start(Script {
-            devices: methods,
-            ..Script::default()
-        });
-        block_on(async {
-            let (daemon, _events) = connect(&fake).await;
-            [
-                daemon.devices().await.expect_err("no list"),
-                daemon.pair_device().await.expect_err("no pairing"),
-                daemon.revoke_device("phone").await.expect_err("no revoke"),
-            ]
-        })
-    };
-    assert_eq!(
-        refusals(DeviceMethods::Missing),
-        [const { DeviceError::Unserved }; 3]
-    );
-    for refusal in refusals(DeviceMethods::Served) {
+    let fake = FakeDaemon::start(Script::default());
+    let refusals = block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        [
+            daemon.devices().await.expect_err("no list"),
+            daemon.pair_device().await.expect_err("no pairing"),
+            daemon.revoke_device("phone").await.expect_err("no revoke"),
+        ]
+    });
+    for refusal in refusals {
         assert!(
             matches!(&refusal, DeviceError::NoBridge(message) if !message.is_empty()),
             "no bridge, not {refusal:?}"
@@ -864,8 +809,7 @@ fn device_refusals_read_as_what_they_are() {
 
 /// The hello says whether the machine sends push. Off the bridge, as over
 /// the daemon's socket, push is refused as the connection's being no
-/// device's, whether or not push is set up; a daemon from before paired
-/// devices reads as one from before push.
+/// device's, whether or not push is set up.
 #[test]
 fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
     let registration = DevicePushRegisterParams::new(
@@ -873,10 +817,9 @@ fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
         PushEnvironment::Sandbox,
         "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
     );
-    for (methods, sends, refused) in [
-        (DeviceMethods::Served, true, PushError::NotABridgeDevice),
-        (DeviceMethods::NoPush, false, PushError::NotABridgeDevice),
-        (DeviceMethods::Missing, false, PushError::Unserved),
+    for (methods, sends) in [
+        (DeviceMethods::Served, true),
+        (DeviceMethods::NoPush, false),
     ] {
         let fake = FakeDaemon::start(Script {
             devices: methods,
@@ -887,27 +830,23 @@ fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
             assert_eq!(daemon.info().sends_push(), sends, "{methods:?}");
             assert_eq!(
                 daemon.register_push(&registration).await,
-                Err(refused.clone()),
+                Err(PushError::NotABridgeDevice),
                 "{methods:?}"
             );
-            assert_eq!(daemon.unregister_push().await, Err(refused), "{methods:?}");
+            assert_eq!(
+                daemon.unregister_push().await,
+                Err(PushError::NotABridgeDevice),
+                "{methods:?}"
+            );
         });
     }
 }
 
 /// Each agent refusal reads as what it is, so Settings → Agents can say
 /// it plainly: text that defines no valid agent, a file changed since it
-/// was read, an agent without a file, and an override rho won't clear;
-/// and a daemon from before agents as one that lists none.
+/// was read, an agent without a file, and an override rho won't clear.
 #[test]
 fn agent_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        agents: AgentMethods::Missing,
-        ..Script::default()
-    });
-    let listed = block_on(async { connect(&older).await.0.agents(None).await });
-    assert_eq!(listed, Ok(None), "a daemon from before agents lists none");
-
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
@@ -946,25 +885,12 @@ fn agent_refusals_read_as_what_they_are() {
 }
 
 /// A session's reports come between turns, typed: a turn under way reads
-/// as busy, a session the daemon hasn't loaded as such, and a daemon from
-/// before typed reports as one that serves none, so the app can say each
-/// plainly rather than fail. A rho that would reload the session's hooks
-/// to report them isn't asked for that report.
+/// as busy, and a session the daemon hasn't loaded as such, so the app can
+/// say each plainly rather than fail.
 #[test]
 fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
-    let older = FakeDaemon::start(Script {
-        reports: ReportMethod::Unserved,
-        ..Script::default()
-    });
     let served = FakeDaemon::start(Script::default());
     block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        let session = new_session(&daemon).await;
-        let unserved = daemon
-            .session_report::<SessionContextReport>(session.id())
-            .await;
-        assert_eq!(unserved, Err(ReportError::Unserved));
-
         let (daemon, mut events) = connect(&served).await;
         let unloaded = daemon
             .session_report::<SessionContextReport>(&SessionId::from("s1"))
@@ -1000,20 +926,6 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
         assert!(hooks.is_ok(), "{hooks:?}");
         let compaction = daemon.session_report::<SessionCompactionReport>(id).await;
         assert!(compaction.is_ok(), "{compaction:?}");
-
-        // A rho before 3.8 reloads the session's hooks to report them, so
-        // it isn't asked; it reports the rest.
-        served.set_version("3.7.2");
-        let (daemon, _events) = connect(&served).await;
-        let session = new_session(&daemon).await;
-        let hooks = daemon
-            .session_report::<SessionHooksReport>(session.id())
-            .await;
-        assert_eq!(hooks, Err(ReportError::Unserved));
-        let context = daemon
-            .session_report::<SessionContextReport>(session.id())
-            .await;
-        assert!(context.is_ok(), "{context:?}");
     });
 }
 
@@ -1309,9 +1221,7 @@ fn a_message_the_person_did_not_write_keeps_its_origin_live_and_replayed() {
 }
 
 /// The list and the job list name the session that started a session, so
-/// the sidebar can fold it under that one; a rho from before
-/// `list_detailed` still lists it, naming none, and is asked for
-/// `list_detailed` once a connection.
+/// the sidebar can fold it under that one.
 #[test]
 fn the_session_list_names_the_session_that_started_each() {
     let fake = FakeDaemon::start(Script::default());
@@ -1346,55 +1256,13 @@ fn the_session_list_names_the_session_that_started_each() {
         assert_eq!(job.session().as_str(), "w2");
         assert_eq!(job.parent().map(SessionId::as_str), Some("s1"));
     });
-
-    let older = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        ..Script::default()
-    });
-    older.start_session("s1", "w1", "Write the parser", Started::Idle);
-    block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        for _ in 0..2 {
-            let sessions = daemon.list_sessions().await.unwrap().sessions;
-            let parents: Vec<_> = sessions
-                .iter()
-                .map(|s| (s.id().as_str(), s.parent()))
-                .collect();
-            assert_eq!(parents, [("w1", None), ("s1", None), ("old", None)]);
-        }
-    });
-    assert_eq!(older.detailed_lists(), 1);
-}
-
-/// A daemon from before a bot could use linked machines' folders is asked
-/// for none: it would let the bot read its own folder at that path.
-#[test]
-fn no_linked_folder_is_asked_of_a_daemon_that_would_take_its_own() {
-    let there = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
-    let fake = FakeDaemon::start(Script {
-        bot: BotMethods::Alone,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let change = BotChannelChange::CanRead {
-            machine: Some(there),
-            path: "/w/shop".into(),
-            allowed: true,
-        };
-        let bot = daemon.bot_client(None).expect("legacy daemon");
-        let answer = bot.change_bot_channel("c-agents", change).await;
-        // Its own words: the daemon would say that there is no bot.
-        let why = "Rho there is too old for folders of linked machines.";
-        assert!(matches!(answer, Err(DaemonError::Refused(said)) if said == why));
-    });
 }
 
 /// A daemon of rho 3.16 names itself, and names a session another
 /// machine's session started by that one's address, in the list and in its
 /// job. Its list's first page carries the sessions its own started on
 /// linked machines, however many pages follow, and it lists those machines
-/// with how each link is doing. One from before names none of it.
+/// with how each link is doing.
 #[test]
 fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
     let workstation = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
@@ -1452,13 +1320,6 @@ fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
         };
         assert_eq!((&link.machine, link.state.clone()), (&workstation, asleep));
     });
-
-    let older = FakeDaemon::start(Script::default());
-    block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        assert_eq!(daemon.info().identity(), None);
-        assert!(daemon.links().await.unwrap().is_empty(), "not asked");
-    });
 }
 
 /// A mark one client saves is listed with the session, and a client
@@ -1498,82 +1359,36 @@ fn a_mark_is_listed_and_reaches_the_sessions_followers() {
     });
 }
 
-/// A daemon from before marks refuses one, with an error the user can
-/// read rather than the protocol's.
-#[test]
-fn a_daemon_from_before_marks_refuses_one() {
-    let fake = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let refused = daemon
-            .mark_session(&SessionId::from("s1"), NewSessionMark::Done)
-            .await;
-        assert!(
-            matches!(refused, Err(DaemonError::Refused(_))),
-            "{refused:?}"
-        );
-    });
-}
-
 /// A session at rest isn't settled while a turn it started in another
-/// session runs, yet waits on no work of its own. A daemon that says so on
-/// the job is asked for the background work once, as that begins, and not
-/// at each change of the others; an older one beside it at every change.
+/// session runs, yet waits on no work of its own. The daemon says so on the
+/// job, and is asked for the background work once, as that begins, and not
+/// at each change of the others.
 #[test]
 fn a_session_does_not_wait_on_the_turns_it_started_in_others() {
-    let daemon = |jobs| {
-        FakeDaemon::start(Script {
-            jobs,
-            ..Script::default()
-        })
-    };
-    let newer = daemon(JobLists::Pushed);
-    let older = daemon(JobLists::PushedWithoutActivity);
+    let fake = FakeDaemon::start(Script::default());
     block_on(async {
-        for (fake, reads) in [(&newer, [0, 1, 1]), (&older, [1, 2, 3])] {
-            let (daemon, mut events) = connect(fake).await;
-            // The feed's changes arrive as the connection's events are read.
-            let mut read = pin!(async { while events.recv().await.is_some() {} });
-            let mut feed = daemon.follow_jobs().await.unwrap();
-            feed.refresh().await.unwrap();
-            assert_eq!(fake.background_lists(), reads[0], "all settled");
-            for (worker, reads) in [("w1", reads[1]), ("w2", reads[2])] {
-                fake.start_session("s1", worker, "Worker", Started::Working);
-                let works = |feed: &JobFeed, id: &str| {
-                    let jobs = feed.jobs().active;
-                    let job = jobs.iter().find(|job| job.session().as_str() == id);
-                    job.map(Job::activity)
-                };
-                while works(&feed, worker).is_none() {
-                    let changed = pin!(feed.changed());
-                    let either = futures::future::select(changed, &mut read);
-                    within(WAIT, "the worker's job", either).await;
-                }
-                feed.refresh().await.unwrap();
-                assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
-                assert_eq!(fake.background_lists(), reads, "{worker} started");
+        let (daemon, mut events) = connect(&fake).await;
+        // The feed's changes arrive as the connection's events are read.
+        let mut read = pin!(async { while events.recv().await.is_some() {} });
+        let mut feed = daemon.follow_jobs().await.unwrap();
+        feed.refresh().await.unwrap();
+        assert_eq!(fake.background_lists(), 0, "all settled");
+        for worker in ["w1", "w2"] {
+            fake.start_session("s1", worker, "Worker", Started::Working);
+            let works = |feed: &JobFeed, id: &str| {
+                let jobs = feed.jobs().active;
+                let job = jobs.iter().find(|job| job.session().as_str() == id);
+                job.map(Job::activity)
+            };
+            while works(&feed, worker).is_none() {
+                let changed = pin!(feed.changed());
+                let either = futures::future::select(changed, &mut read);
+                within(WAIT, "the worker's job", either).await;
             }
+            feed.refresh().await.unwrap();
+            assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
+            assert_eq!(fake.background_lists(), 1, "{worker} started");
         }
-    });
-}
-
-/// A daemon from before `rho/session/background/list` still lists its
-/// jobs: only the processes a turn left running go unseen.
-#[test]
-fn a_daemon_from_before_background_lists_lists_its_jobs() {
-    let fake = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let jobs = daemon.jobs().await.unwrap().active;
-        let activities: Vec<_> = jobs.iter().map(rho_ui_core::Job::activity).collect();
-        assert_eq!(activities, [JobActivity::Working]);
     });
 }
 
@@ -1609,10 +1424,7 @@ fn stopping_keeps_the_quote_and_leaves_the_reaction_waiting() {
         Bot, BotFace,
     };
 
-    let fake = FakeDaemon::start(Script {
-        bot: BotMethods::Served,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     fake.edit_bot(|bot| *bot = Some(Bot::new("helper", BotFace::Cat, None, None)));
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
@@ -2204,29 +2016,6 @@ fn a_suggestion_lasts_as_long_as_rho_has_it() {
     });
 }
 
-/// A daemon from before rho kept ended background work, which answers
-/// `rho/session/background/ended` with `MethodNotFound`, still attaches:
-/// the session starts with no ended work.
-#[test]
-fn a_daemon_that_keeps_no_ended_work_still_attaches() {
-    let fake = FakeDaemon::start(Script::default());
-    let s1 = SessionId::from("s1");
-    fake.ended_while_away(&s1, 3);
-    fake.without_ended_background();
-    block_on(async {
-        let (daemon, mut events) = connect(&fake).await;
-        let mut session = Session::new(s1.clone());
-        let attached = daemon
-            .attach(&s1, None)
-            .await
-            .expect("the attach asks only for what the daemon serves");
-        session.attached(attached);
-        until(&mut events, &mut session, |s| !s.is_replaying()).await;
-        assert_eq!(session.ended_background(), []);
-        assert_eq!(session.ended_background_dropped(), 0);
-    });
-}
-
 /// A session whose daemon restarted, which took its stream and so its
 /// cursor, resumes after the last saved entry it saw: the daemon sends
 /// only what followed that entry, which takes the place of what the
@@ -2558,11 +2347,7 @@ fn a_move_never_leaves_a_key_beside_another_address() {
                 .set_mcp_secret("docs", "KEY", "old key")
                 .await
                 .expect("it stores");
-            let read = daemon
-                .mcp_config()
-                .await
-                .expect("it reads")
-                .expect("it serves");
+            let read = daemon.mcp_config().await.expect("it reads");
             let mut draft = McpServerDraft::from_entry(&read.servers[0]);
             assert_eq!(draft.runs, McpRuns::Url);
             NEW.0.clone_into(&mut draft.url);
@@ -2625,7 +2410,7 @@ fn a_save_again_deletes_what_the_last_one_could_not() {
             stored.expect("it stores");
         }
         let read = daemon.mcp_config().await.expect("it reads");
-        let mut draft = McpServerDraft::from_entry(&read.expect("it serves").servers[0]);
+        let mut draft = McpServerDraft::from_entry(&read.servers[0]);
         draft.values = vec![typed("A"), typed("B")];
         fake.fail_mcp_write(1, McpFault::Lost);
         let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
@@ -2707,11 +2492,7 @@ fn a_save_deletes_no_key_it_need_not() {
             .set_mcp_secret("docs", "KEY", "old key")
             .await
             .expect("it stores");
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("it serves");
+        let read = daemon.mcp_config().await.expect("it reads");
         let mut draft = McpServerDraft::from_entry(&read.servers[0]);
         draft.values[0].source = DraftSource::Secret(Some("new key".to_owned()));
         // The entry is written as it was, then the key.
@@ -2747,11 +2528,7 @@ fn an_edit_keeps_a_hand_edit_made_since_its_read() {
     fake.edit_mcp_server("tidy", Some((stdio, &[])));
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("it serves");
+        let read = daemon.mcp_config().await.expect("it reads");
         let entry = read
             .servers
             .iter()
@@ -2802,11 +2579,7 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
         ] {
             daemon.probe_mcp_draft(&draft).await.expect("it tests");
         }
-        let read = daemon
-            .mcp_config()
-            .await
-            .expect("it reads")
-            .expect("rho reads entries");
+        let read = daemon.mcp_config().await.expect("it reads");
         let notes = read
             .servers
             .iter()
@@ -2845,8 +2618,7 @@ fn a_hook_edit_keeps_a_hand_edit_made_since_its_read() {
         let read = daemon
             .hooks_config(&HooksConfigScope::User)
             .await
-            .expect("it reads")
-            .expect("it serves");
+            .expect("it reads");
         let mut draft = HookDraft::from_entry(&read.hooks[0]);
         draft.timeout = "9".to_owned();
         fake.edit_hooks_file(Some(HAND_EDITED_HOOKS));

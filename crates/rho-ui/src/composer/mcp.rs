@@ -36,9 +36,6 @@ pub(super) struct Mcp {
     /// What the catalog was last asked for, so the same mention or command
     /// doesn't ask again.
     catalog_for: Option<CatalogFor>,
-    /// The daemon has no catalog (`MethodNotFound`), so the link asks no
-    /// more until a reconnect brings another.
-    no_catalog: bool,
     /// The catalog request in flight. Dropping it cancels it.
     catalog_task: Option<Task<()>>,
     /// The last values asked for, and the last answer, which may be for an
@@ -123,7 +120,6 @@ impl ComposerState {
     /// brings another daemon, which is asked about the catalog afresh.
     pub(crate) fn set_mcp(&mut self, link: McpLink) {
         self.mcp.link = Some(link);
-        self.mcp.no_catalog = false;
         self.mcp.catalog_for = None;
     }
 
@@ -145,28 +141,24 @@ impl ComposerState {
         };
         // Each mention or command asks once, even one where another was.
         let asked = std::mem::replace(&mut self.mcp.catalog_for, catalog_for.clone());
-        if catalog_for.is_some() && catalog_for != asked && !self.mcp.no_catalog {
+        if catalog_for.is_some() && catalog_for != asked {
             let link = link.clone();
             let asked_text = text.to_owned();
             self.mcp.catalog_task = Some(cx.spawn(async move |this, cx| {
                 let catalog = link.daemon.mcp_catalog(&link.session).await;
                 let _ = this.update(cx, |this, cx| {
                     this.mcp.catalog_task = None;
-                    match catalog {
-                        Ok(Some(catalog)) => {
-                            this.mcp.catalog = Some(catalog);
-                            this.refresh_menu(cx);
-                        }
-                        Ok(None) => this.mcp.no_catalog = true,
+                    if let Ok(catalog) = catalog {
+                        this.mcp.catalog = Some(catalog);
+                        this.refresh_menu(cx);
+                    } else {
                         // Still loading, say: what was offered before stays,
                         // and the next key asks again. Keys typed while
                         // this was asked asked nothing, so the newest text
                         // asks now, once.
-                        Err(_) => {
-                            this.mcp.catalog_for = None;
-                            if this.input.read(cx).value() != asked_text {
-                                this.update_menu(cx);
-                            }
+                        this.mcp.catalog_for = None;
+                        if this.input.read(cx).value() != asked_text {
+                            this.update_menu(cx);
                         }
                     }
                 });

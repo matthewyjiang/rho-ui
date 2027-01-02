@@ -124,7 +124,7 @@ impl Configured {
         &self,
         machine: &MachineId,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Result<Option<HooksFileRead>, DaemonError>>> {
+    ) -> Option<Task<Result<HooksFileRead, DaemonError>>> {
         let daemon = self.entry(machine)?.daemon.clone();
         Some(cx.spawn(async move |_, _| daemon.hooks_file().await))
     }

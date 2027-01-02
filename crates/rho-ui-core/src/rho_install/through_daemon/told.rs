@@ -17,8 +17,8 @@ pub(in crate::rho_install) enum Told {
         current: Option<String>,
         error: ClientError,
     },
-    /// It serves no such check.
-    CantTell { current: Option<String> },
+    /// It refused rho-ui, and serves no such check.
+    CantTell,
 }
 
 impl Told {
@@ -32,11 +32,8 @@ impl Told {
         told: Option<Self>,
     ) -> Result<Option<RhoCheck>, DaemonError> {
         let (current, update) = match told {
-            None | Some(Self::CantTell { current: None }) => return Ok(None),
+            None | Some(Self::CantTell) => return Ok(None),
             Some(Self::Found(check)) => return Ok(Some(found(check))),
-            Some(Self::CantTell {
-                current: Some(current),
-            }) => (current, Update::CantCheck),
             // Its lookup failed, as one over ssh can.
             Some(Self::Failed {
                 current: Some(current),
@@ -59,7 +56,7 @@ impl Told {
     ) -> Result<RhoSwitch, DaemonError> {
         let check = match told {
             None => return Err(DaemonError::Unreachable("Rho isn't running there".into())),
-            Some(Self::CantTell { .. }) => return Ok(RhoSwitch::TooOld),
+            Some(Self::CantTell) => return Ok(RhoSwitch::TooOld),
             Some(Self::Failed { error, .. }) => return Err(error.into()),
             Some(Self::Found(check)) => check,
         };

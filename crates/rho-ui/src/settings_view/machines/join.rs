@@ -16,7 +16,6 @@ use super::{list, SettingsView};
 use crate::machine_icon::MachineIcon;
 use crate::machines::{JoinIssue, MachineId, Presence, ViaJoin};
 use crate::settings::Settings;
-use crate::updates::UpdateRho;
 
 impl SettingsView {
     /// How adding the machines `via` is linked with is coming along, while
@@ -30,19 +29,10 @@ impl SettingsView {
         let join = machines.join_through(via)?;
         let label = list::label(via, cx);
         let view = cx.entity().downgrade();
-        let warning = cx.theme().warning;
         let title = SharedString::from(format!("Adding the machines {label} is linked with"));
         let id = SharedString::from(format!("join-{via}"));
         let rows: Vec<AnyElement> = match join {
             ViaJoin::Starting => vec![progress(via, None), via_row(via, &label, cx)],
-            ViaJoin::NeedsUpdate => vec![
-                line(
-                    SharedString::from(format!("join-note-{via}")),
-                    format!("Update Rho on {label} to add the machines it is linked with."),
-                    warning,
-                ),
-                UpdateRho::new("join", via).into_any_element(),
-            ],
             ViaJoin::Running(join, _) => {
                 let links = machines.links_of(via).unwrap_or_default();
                 let added = join.added() + 1;
@@ -134,7 +124,6 @@ enum Help {
     /// Retry, as after its code expired or its bridge couldn't be
     /// reached.
     Retry,
-    Update,
     /// Pair with it directly, by its own pairing string.
     Pair,
 }
@@ -161,7 +150,7 @@ pub(super) fn machine_row(
         .with_status(Size::Medium, dot)
         .into_any_element();
     let label = list::label(via, cx);
-    let (mut status, mut help) = said(row, via, &label, link, presence, cx);
+    let (mut status, mut help) = said(row, &label, link, presence, cx);
     let mut trust = None;
     match (
         machines
@@ -199,15 +188,6 @@ pub(super) fn machine_row(
     }
     let view = view.clone();
     let action = help.map(|help| match help {
-        Help::Update => {
-            let via = via.clone();
-            Button::new(SharedString::from(format!("join-update-{daemon}")))
-                .outline()
-                .small()
-                .label("Update")
-                .on_click(move |_, window, cx| crate::updates::open_on(&via, window, cx))
-                .into_any_element()
-        }
         Help::Retry => retry(via, daemon, view, trust).into_any_element(),
         Help::Pair => Button::new(SharedString::from(format!("join-pair-{daemon}")))
             .outline()
@@ -258,11 +238,10 @@ fn retry(
 }
 
 /// What `row`'s row says under its machine's name, how it is coming along,
-/// and what a person can do, its machine `presence` as `via`, called
-/// `label`, lists it as `link` (the design's §6 words).
+/// and what a person can do, its machine `presence` as the one called
+/// `label` lists it as `link` (the design's §6 words).
 fn said(
     row: &JoinRow,
-    via: &MachineId,
     label: &SharedString,
     link: Option<&MachineLink>,
     presence: Option<Presence>,
@@ -317,14 +296,6 @@ fn said(
             };
             (status(Lucide::Info, why, theme.warning), Some(Help::Pair))
         }
-        JoinStep::NotAdded(NotAdded::PairDirectly) if !super::is_bridge(via, cx) => (
-            status(
-                Lucide::TriangleAlert,
-                format!("Update Rho on {label}"),
-                theme.warning,
-            ),
-            Some(Help::Update),
-        ),
         JoinStep::NotAdded(NotAdded::PairDirectly) => (
             status(
                 Lucide::Info,
@@ -392,17 +363,5 @@ fn join_row(
                 .child(div().flex_1().min_w_0().child(status.text)),
         )
         .children(action.map(|action| h_flex().child(action)))
-        .into_any_element()
-}
-
-/// One line of `text`, in `color`, named `id`.
-fn line(id: SharedString, text: String, color: Hsla) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(SharedString::from(text.clone()))
-        .text_sm()
-        .text_color(color)
-        .child(text)
         .into_any_element()
 }

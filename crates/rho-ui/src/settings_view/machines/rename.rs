@@ -32,15 +32,15 @@ struct Rename {
 }
 
 impl SettingsView {
-    /// The overflow menu of machine `machine`'s head: Rename…, while its
-    /// Rho links machines, and Remove from all machines, while a connected
-    /// machine linked with it can.
+    /// The overflow menu of machine `machine`'s head: Rename…, while it is
+    /// connected, and Remove from all machines, while a connected machine is
+    /// linked with it.
     pub(super) fn machine_menu(
         &self,
         machine: &MachineId,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let renames = self.machines.links.links_machines(machine, cx);
+        let renames = self.machines.links.connected(machine, cx);
         let removal = self.removal(machine, cx);
         if !renames && removal.is_none() {
             return None;

@@ -15,7 +15,7 @@ use rho_ui_core::{
 
 use super::devices::TOKEN;
 use super::machine_graph::{assert_clear, WIDE};
-use super::machine_links::{chip, linking, node, open_machines, two_hours_ago};
+use super::machine_links::{chip, node, open_machines, two_hours_ago};
 use super::*;
 use crate::settings_view::{graph_element_id, GraphItem};
 
@@ -117,11 +117,11 @@ fn open_workstation(name: &'static str, started: u64) -> (Harness, Kept) {
 /// The Machines page in `window` as [`open_workstation`] has it, but with
 /// workstation's server saying `serve`, once the links show.
 fn open_serving(name: &'static str, serve: McpServe, window: Size<Pixels>) -> (Harness, Kept) {
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&local, TOKEN);
     local.report_mcp_serve(serve);
-    let mac = FakeDaemon::start(linking());
-    let lab = FakeDaemon::start(linking());
+    let mac = FakeDaemon::start(Script::default());
+    let lab = FakeDaemon::start(Script::default());
     let vps = FakeDaemon::start(Script::default());
     for (other, name, rtt, path) in [
         (&mac, "mac", 84, LinkPath::Relayed),
@@ -352,7 +352,7 @@ fn open_alone(
     serve: McpServe,
     window: Size<Pixels>,
 ) -> (Harness, (FakeDaemon, FakeBridge)) {
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&local, TOKEN);
     local.report_mcp_serve(serve);
     let mut ui = open_machines(name, &local, &[], window, StateDb::in_memory());
@@ -490,8 +490,8 @@ fn a_panned_column_keeps_its_last_client_visible() {
 /// Pair device acts on the client inspector's host, not this machine.
 #[test]
 fn pair_on_the_selected_clients_machine() {
-    let local = FakeDaemon::start(linking());
-    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
     let _bridge = FakeBridge::set_up(&remote, TOKEN);
     remote.report_mcp_serve(serving(ago(3600)));
     let mut ui = open_machines(

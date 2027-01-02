@@ -2,7 +2,7 @@
 //! (`right_panel/pull_request/changes.rs`).
 
 use rho_ui_core::{
-    fake_daemon::{FakeChanges, HostMethods, WIDGETS_HEAD},
+    fake_daemon::{FakeChanges, WIDGETS_HEAD},
     LeftOutFile, LeftOutWhy, PullRequestThreadSide,
 };
 
@@ -233,40 +233,11 @@ fn new_commits_wait_for_refresh_which_keeps_the_readers_place() {
     });
 }
 
-/// The tab isn't there on a rho that can't read changes, nor again once a
-/// forge's adapter said that it can't, until it reconnects. A read that failed
-/// can be tried again.
+/// The tab isn't there again once a forge's adapter said that it can't read
+/// changes, until its machine reconnects. A read that failed can be tried
+/// again.
 #[test]
 fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
-    let script = Script {
-        host: HostMethods::NoWrite,
-        ..Script::default()
-    };
-    let pictures = serve_pictures();
-    let (mut ui, _) = open_pr_session_on("pr-changes-old-rho", script, None, |fake, session| {
-        fake.open_pull_request(session, &pictures);
-    });
-    show_branch_pr(&mut ui);
-    ui.act(|window, _| {
-        assert!(has_tab(window, "Conversation") && !has_tab(window, "Pull request changes"));
-    });
-    // Some news knows the PR by id, but its files still need the browser.
-    let url = "https://github.com/acme/widgets/pull/12/files".to_owned();
-    let link = crate::link::Link::PullRequest {
-        id: id(),
-        url: url.clone(),
-    };
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        let view = app.read(cx).active_session().expect("the PR's session");
-        view.update(cx, |view, cx| view.open_link(link, window, cx));
-    });
-    assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
-    // Nor does that rho read a PR no session has.
-    ui.handed.take();
-    let url = pr_tree::open_link(&mut ui, "acme/widgets/pull/99");
-    assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
-
     let (mut ui, _) = open_pr_surface("pr-changes-cant", None);
     show_pr_tab(&mut ui, "Pull request changes");
     ui.wait_until("why it failed", |window, _, _| {

@@ -23,7 +23,6 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
                 why,
             )];
         }
-        Part::Lacks => return Vec::new(),
     };
     let to = target.take(&target.auths);
     let to = to.as_ref().map(|to| to.as_slice()).map_err(String::as_str);
@@ -152,7 +151,7 @@ pub(super) async fn write(
         })
         .collect();
     let sealed = wanted.iter().flatten().cloned().collect();
-    let export = secrets::seal(source, target, sealed, None, label)
+    let export = secrets::seal(source, target, sealed, None)
         .await
         .map_err(|error| error.to_string())?;
     let saved = if export.sealed.items.is_empty() {

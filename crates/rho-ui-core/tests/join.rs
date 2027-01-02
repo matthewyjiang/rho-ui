@@ -6,7 +6,7 @@
 use rho_ui_core::{
     add_through,
     fake_bridge::FakeBridge,
-    fake_daemon::{FakeDaemon, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, Script},
     redeem, Added, BridgePaste, BridgeTarget, BridgeToken, Daemon, DaemonTarget, DeviceClientId,
     Join, LinkState, MachineLink, NotAdded, VouchSetting,
 };
@@ -24,11 +24,8 @@ struct Machine {
     bridge: FakeBridge,
 }
 
-fn machine(name: &str, mesh: MeshMethods) -> Machine {
-    let fake = FakeDaemon::start(Script {
-        mesh,
-        ..Script::default()
-    });
+fn machine(name: &str) -> Machine {
+    let fake = FakeDaemon::start(Script::default());
     fake.name_machine(name);
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     Machine { fake, bridge }
@@ -109,16 +106,16 @@ fn read(outcomes: &[(String, Result<Added, NotAdded>)]) -> Vec<(String, String)>
 
 /// Paired with workstation, the client gets a token of mac's own from
 /// mac's bridge, as workstation vouched for it there; lab-gpu-1, asleep,
-/// is added once workstation's links show it online; vps, on a Rho before
-/// vouching, needs an update; nas, whose setting is off, waits
+/// is added once workstation's links show it online; vps, whose Rho can't
+/// talk to workstation's, needs an update; nas, whose setting is off, waits
 /// for acceptance. Nothing is asked of a machine twice while it waits.
 #[test]
 fn a_client_paired_with_one_machine_adds_the_others_through_it() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let mac = machine("mac", MeshMethods::JoinOnce);
-    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
-    let vps = machine("vps", MeshMethods::Served);
-    let nas = machine("nas", MeshMethods::JoinOnce);
+    let workstation = machine("workstation");
+    let mac = machine("mac");
+    let lab = machine("lab-gpu-1");
+    let vps = machine("vps");
+    let nas = machine("nas");
     for other in [&mac, &lab, &vps, &nas] {
         workstation.fake.link_with(&other.fake);
     }
@@ -127,6 +124,10 @@ fn a_client_paired_with_one_machine_adds_the_others_through_it() {
         reason: rho_ui_core::AwayReason::Sleep,
     };
     workstation.fake.set_link(&lab.fake, &asleep, None);
+    let older = LinkState::NeedsUpdate {
+        version: "0.0.1".to_owned(),
+    };
+    workstation.fake.set_link(&vps.fake, &older, None);
     nas.fake.set_vouch_setting(VouchSetting::Refuse);
     block_on(async {
         let via = Box::pin(pair(&workstation)).await;
@@ -181,8 +182,8 @@ fn a_client_paired_with_one_machine_adds_the_others_through_it() {
 
 #[test]
 fn a_policy_refusal_requires_a_change_in_reported_acceptance() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let nas = machine("nas", MeshMethods::JoinOnce);
+    let workstation = machine("workstation");
+    let nas = machine("nas");
     workstation.fake.link_with(&nas.fake);
     block_on(async {
         let via = Box::pin(pair(&workstation)).await;
@@ -209,8 +210,8 @@ fn a_policy_refusal_requires_a_change_in_reported_acceptance() {
 /// once; a second that expires too is said.
 #[test]
 fn an_expired_code_is_asked_for_again_once() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let mac = machine("mac", MeshMethods::JoinOnce);
+    let workstation = machine("workstation");
+    let mac = machine("mac");
     workstation.fake.link_with(&mac.fake);
     block_on(async {
         let via = Box::pin(pair(&workstation)).await;
@@ -257,10 +258,10 @@ async fn linked(daemon: &Daemon) -> Vec<String> {
 /// it took it, says so until a person dismisses it.
 #[test]
 fn revoking_a_client_everywhere_waits_for_each_machine_it_cant_tell_yet() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let mac = machine("mac", MeshMethods::JoinOnce);
-    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
-    let nas = machine("nas", MeshMethods::JoinOnce);
+    let workstation = machine("workstation");
+    let mac = machine("mac");
+    let lab = machine("lab-gpu-1");
+    let nas = machine("nas");
     for other in [&mac, &lab, &nas] {
         workstation.fake.link_with(&other.fake);
     }
@@ -331,15 +332,14 @@ fn revoking_a_client_everywhere_waits_for_each_machine_it_cant_tell_yet() {
 
 /// nas, linked with workstation alone, links with each machine
 /// workstation is linked with that takes the vouch: mac does; lab-gpu-1,
-/// asleep, and vps, on a Rho before vouching, say why not.
+/// asleep, says why not.
 #[test]
 fn a_machine_links_with_every_machine_another_is_linked_with() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let mac = machine("mac", MeshMethods::JoinOnce);
-    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
-    let vps = machine("vps", MeshMethods::Served);
-    let nas = machine("nas", MeshMethods::JoinOnce);
-    for other in [&mac, &lab, &vps, &nas] {
+    let workstation = machine("workstation");
+    let mac = machine("mac");
+    let lab = machine("lab-gpu-1");
+    let nas = machine("nas");
+    for other in [&mac, &lab, &nas] {
         workstation.fake.link_with(&other.fake);
     }
     workstation.fake.set_link(&lab.fake, &asleep(), None);
@@ -374,7 +374,6 @@ fn a_machine_links_with_every_machine_another_is_linked_with() {
                         rho_ui_core::VouchRefusal::Unavailable { state: asleep() }
                     )
                 ),
-                ("vps".to_owned(), "NeedsUpdate".to_owned()),
             ]
         );
         assert_eq!(linked(&on_nas).await, ["mac", "workstation"]);
@@ -386,10 +385,10 @@ fn a_machine_links_with_every_machine_another_is_linked_with() {
 /// wakes.
 #[test]
 fn removing_a_machine_everywhere_waits_for_each_machine_asleep() {
-    let workstation = machine("workstation", MeshMethods::JoinOnce);
-    let mac = machine("mac", MeshMethods::JoinOnce);
-    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
-    let nas = machine("nas", MeshMethods::JoinOnce);
+    let workstation = machine("workstation");
+    let mac = machine("mac");
+    let lab = machine("lab-gpu-1");
+    let nas = machine("nas");
     for other in [&mac, &lab, &nas] {
         workstation.fake.link_with(&other.fake);
         other.fake.link_with(&nas.fake);

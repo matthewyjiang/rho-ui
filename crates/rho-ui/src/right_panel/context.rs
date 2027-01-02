@@ -32,7 +32,7 @@ use super::{
     report_read::{previous_state, Placeholder, ReportRead},
 };
 use crate::design::space;
-use crate::{machines::MachineId, usage::tokens, workspaces::tilde};
+use crate::{usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
 struct Reports {
@@ -164,18 +164,15 @@ pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
     /// Finds the session's view, which says whether a turn runs.
     links: TabLinks,
-    /// The session's machine, whose rho may be too old for the reports.
-    machine: MachineId,
     /// The sources whose parts show.
     open: Vec<Source>,
 }
 
 impl ContextSurface {
-    pub(super) fn new(machine: MachineId, links: TabLinks) -> Self {
+    pub(super) fn new(links: TabLinks) -> Self {
         Self {
             reads: ReportRead::new(),
             links,
-            machine,
             open: Vec::new(),
         }
     }
@@ -279,8 +276,6 @@ impl Render for ContextSurface {
             let body = self.reads.placeholder(Placeholder {
                 reading: "Reading the session's context…",
                 busy: "Waiting for turn to end…",
-                unserved: "Rho on the session's machine is too old to report context.".to_owned(),
-                machine: self.machine.clone(),
             });
             return div()
                 .id("context-empty")

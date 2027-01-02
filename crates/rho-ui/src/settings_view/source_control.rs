@@ -39,13 +39,13 @@ use rho_ui_core::{
 use super::{
     described,
     navigation::{add_button, refresh_button},
-    nothing, outdated_item, status_mark, unreachable_section, value, Mark, SettingsView, Tone,
+    nothing, status_mark, unreachable_section, value, Mark, SettingsView, Tone,
 };
 use crate::{
     design::space,
     forge::{login_command, Forges, Listing},
     machines::{MachineId, Machines},
-    pull_requests, site_icon,
+    site_icon,
 };
 use edit::Where;
 use row::Offer;
@@ -126,12 +126,6 @@ impl SettingsView {
         };
         let page = page.groups(problem.map(|item| Section::new().item(item)));
         let entries = entries.unwrap_or_default();
-        if forges.too_old(&machine, cx) {
-            let on = pull_requests::on(&machine);
-            let text = format!("Update Rho on {on} to see its forges here.");
-            let item = outdated_item("source-control-too-old", text, &machine);
-            return page.group(Section::new().item(item));
-        }
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
@@ -157,7 +151,7 @@ impl SettingsView {
                 let why = status(format!("Couldn't check: {why}"));
                 (page.group(why), None)
             }
-            Some(Listing::Older { .. }) | None => {
+            None => {
                 return page.group(status("Checking…".to_owned()).reading());
             }
         };

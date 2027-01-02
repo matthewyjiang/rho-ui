@@ -26,7 +26,6 @@ impl Client {
         let grouping = told::Grouping {
             timeline,
             plain_chat: false,
-            tells_ends: true,
             view: &Ordinary,
         };
         let own = grouping.told(row, entries)?;

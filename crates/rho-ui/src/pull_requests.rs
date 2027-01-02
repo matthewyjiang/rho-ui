@@ -29,7 +29,6 @@ use rho_ui_core::{
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
-pub(crate) use self::changes::OffersChanges;
 pub(crate) use self::link::PrLink;
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 pub(crate) use rho_ui_core::text_links::PrPart;
@@ -109,17 +108,6 @@ impl Which {
 pub(crate) struct Shown {
     pub(crate) session: SessionKey,
     pub(crate) which: Which,
-}
-
-/// Whether a machine's daemon serves pull requests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Serving {
-    /// Not answered since it connected.
-    Asking,
-    Served,
-    /// It is from before pull requests (`MethodNotFound`): nothing more is
-    /// asked of it until it connects again.
-    Unserved,
 }
 
 /// Whether the window has the focus: requests wait while it doesn't, so
@@ -277,18 +265,6 @@ pub(crate) fn on(machine: &MachineId) -> String {
     }
 }
 
-/// What is said of a machine whose daemon serves no pull requests.
-fn unserved(machine: &MachineId) -> SharedString {
-    let on = on(machine);
-    format!("Update Rho on {on} to see its pull requests here.").into()
-}
-
-/// What is said of a machine whose daemon can act on no pull request.
-fn cannot_act(machine: &MachineId) -> SharedString {
-    let on = on(machine);
-    format!("Update Rho on {on} to act on its pull requests here.").into()
-}
-
 /// The identity stays pinned even if the workspace changes branches.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
@@ -348,7 +324,6 @@ struct MachinePrs {
     /// earlier one is dropped.
     connection: u64,
     daemon: Daemon,
-    serving: Serving,
     /// Each session's set, replaced whole by every event and by each answer
     /// no event of its session came after ([`Self::answered`]), never
     /// merged.
@@ -429,11 +404,7 @@ impl MachinePrs {
     fn show_target(&self, shown: &Shown) -> Option<Target> {
         let set = self.sessions.get(&shown.session.id);
         Some(Target::Its(match (&shown.which, set) {
-            // Its machine may have come back with an older rho.
-            (Which::Unlinked(id), _) => {
-                let reads = self.daemon.info().reads_unlinked();
-                return reads.then(|| Target::Unlinked(id.clone()));
-            }
+            (Which::Unlinked(id), _) => return Some(Target::Unlinked(id.clone())),
             // Not answered since it connected: the branch's show answers with
             // the set, and the set shows the link or the repository
             // ([`PullRequests::show_if_moved`]).
@@ -525,36 +496,25 @@ impl MachinePrs {
         self.store(session, set)
     }
 
-    /// Takes `answer` to a request to `machine`'s daemon. An answer means
+    /// Takes `answer` to a request to the daemon. An answer means
     /// the daemon serves pull requests and whatever failed before is over;
     /// a refusal comes back as people read it, noted first as
     /// [`Self::refused`] says.
-    fn take<T>(
-        &mut self,
-        machine: &MachineId,
-        answer: Result<T, PullRequestError>,
-    ) -> Result<T, SharedString> {
+    fn take<T>(&mut self, answer: Result<T, PullRequestError>) -> Result<T, SharedString> {
         match answer {
             Ok(value) => {
-                self.serving = Serving::Served;
                 self.failed = None;
                 Ok(value)
             }
-            Err(error) => Err(self.refused(machine, error)),
+            Err(error) => Err(self.refused(error)),
         }
     }
 
-    /// What `error` says of `machine`, as people read it: a daemon from
-    /// before pull requests is [`Serving::Unserved`] from now on, and a
-    /// failure of the daemon itself is [`Self::failed`]; what it refused
+    /// What `error` says, as people read it: a failure of the daemon itself is [`Self::failed`]; what it refused
     /// of the request alone (`Invalid`, or its session is deleted) is only
     /// the caller's.
-    fn refused(&mut self, machine: &MachineId, error: PullRequestError) -> SharedString {
+    fn refused(&mut self, error: PullRequestError) -> SharedString {
         match error {
-            PullRequestError::Unserved => {
-                self.serving = Serving::Unserved;
-                unserved(machine)
-            }
             PullRequestError::Invalid(message)
             | PullRequestError::Daemon(DaemonError::SessionMissing(message)) => message.into(),
             PullRequestError::Daemon(error) => {
@@ -564,12 +524,6 @@ impl MachinePrs {
             }
         }
     }
-
-    /// Whether the daemon serves pull requests, and why it last failed: to
-    /// tell whether an answer changed them.
-    fn health(&self) -> (Serving, Option<SharedString>) {
-        (self.serving, self.failed.clone())
-    }
 }
 
 /// Each session's pull requests, as each machine's daemon serves them.
@@ -578,8 +532,7 @@ impl MachinePrs {
 /// [`rho_ui_core::PULL_REQUESTS_EVERY`], and `show` for the Pull request surface, every
 /// [`SHOW_EVERY`]. Each runs one request at a time: a request asked for
 /// while one is in flight is folded into one more after it. Neither runs
-/// while the window is unfocused, for a machine that isn't connected, or
-/// for one whose daemon is [`Serving::Unserved`].
+/// while the window is unfocused, or for a machine that isn't connected.
 pub(crate) struct PullRequests {
     /// Whose account acts, and what signs in to fetch pictures.
     forges: Entity<Forges>,
@@ -662,7 +615,6 @@ impl PullRequests {
             MachinePrs {
                 connection: self.connections,
                 daemon,
-                serving: Serving::Asking,
                 sessions: HashMap::new(),
                 details: HashMap::new(),
                 artifacts: HashMap::new(),
@@ -746,9 +698,6 @@ impl PullRequests {
         };
         // An event answers no request, so it leaves `failed` alone: only
         // an answer says the daemon is over what kept it from answering.
-        if entry.serving == Serving::Asking {
-            entry.serving = Serving::Served;
-        }
         if !entry.evented(&session.id, set) {
             return;
         }
@@ -821,11 +770,9 @@ impl PullRequests {
     /// [`rho_ui_core::PULL_REQUESTS_EVERY`]: its machine is listed now. While the window is
     /// unfocused nothing is listed, and the next list waits for its period.
     pub(crate) fn followed(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
-        if self.reads_unlinked(&session.machine) {
-            // Which hosts' PRs a link in it may open here.
-            self.forges
-                .update(cx, |forges, cx| forges.ensure_listed(&session.machine, cx));
-        }
+        // Which hosts' PRs a link in it may open here.
+        self.forges
+            .update(cx, |forges, cx| forges.ensure_listed(&session.machine, cx));
         if self.listed.contains(session) {
             self.list_now(&session.machine, cx);
         }
@@ -896,10 +843,9 @@ impl PullRequests {
         self.show_fresh(cx);
     }
 
-    /// Whether `machine`'s daemon serves pull requests; `None` while the
-    /// machine isn't connected.
-    pub(crate) fn serving(&self, machine: &MachineId) -> Option<Serving> {
-        self.machines.get(machine).map(|entry| entry.serving)
+    /// Whether `machine` is connected.
+    pub(crate) fn is_connected(&self, machine: &MachineId) -> bool {
+        self.machines.contains_key(machine)
     }
 
     /// Whether a show is on its way, or waits for the one on its way.
@@ -939,7 +885,7 @@ impl PullRequests {
     pub(crate) fn summary(&self, shown: &Shown) -> Option<&PullRequestSummary> {
         match self.reading(shown).seen {
             Seen::Pr(summary) => Some(summary),
-            Seen::Disconnected(_) | Seen::Unserved(_) | Seen::Looking | Seen::Nothing(_) => None,
+            Seen::Disconnected(_) | Seen::Looking | Seen::Nothing(_) => None,
         }
     }
 
@@ -1043,7 +989,7 @@ impl PullRequests {
     }
 
     /// PR `id`, at `page` and none of `tree`'s, if the machine of its top
-    /// session can read it.
+    /// session is connected and serves its host.
     fn unlisted(
         &self,
         tree: &PrTree,
@@ -1055,7 +1001,7 @@ impl PullRequests {
         let top = &tree.members.first()?.id;
         let is_served = BUILT_IN.contains(&id.host.as_str())
             || self.forges.read(cx).serves(&top.machine, &id.host);
-        if !is_served || !self.reads_unlinked(&top.machine) {
+        if !is_served || !self.machines.contains_key(&top.machine) {
             return None;
         }
         Some(PrLink {
@@ -1064,21 +1010,13 @@ impl PullRequests {
         })
     }
 
-    /// Whether `machine`'s rho reads a PR that no session has.
-    fn reads_unlinked(&self, machine: &MachineId) -> bool {
-        let entry = self.machines.get(machine);
-        entry.is_some_and(|entry| entry.daemon.info().reads_unlinked())
-    }
-
     fn panel_link(
         &self,
         owner: &SessionKey,
         id: &PullRequestId,
         part: Option<PrPart>,
     ) -> Option<PrLink> {
-        if part == Some(PrPart::Changes)
-            && self.offers_changes(&owner.machine, &id.host) != Some(OffersChanges::Yes)
-        {
+        if part == Some(PrPart::Changes) && !self.offers_changes(&owner.machine, &id.host) {
             return None;
         }
         Some(PrLink {
@@ -1116,7 +1054,7 @@ impl PullRequests {
                 let Some(entry) = this.current(&session.machine, asked) else {
                     return Err(not_connected(&session.machine));
                 };
-                let linked = entry.take(&session.machine, answer).map(|response| {
+                let linked = entry.take(answer).map(|response| {
                     entry.answered(&session.id, response.pull_requests, asked);
                     response.pull_request
                 });
@@ -1153,7 +1091,7 @@ impl PullRequests {
                 let Some(entry) = this.current(&session.machine, asked) else {
                     return Err(not_connected(&session.machine));
                 };
-                let unlinked = entry.take(&session.machine, answer).map(|set| {
+                let unlinked = entry.take(answer).map(|set| {
                     entry.answered(&session.id, set, asked);
                 });
                 cx.notify();
@@ -1167,13 +1105,6 @@ impl PullRequests {
     /// ([`rho_ui_core::PullRequestPost::avatar_url`]), once fetched.
     pub(crate) fn avatar(&self, url: &str) -> Option<Arc<Image>> {
         self.avatars.get(url)
-    }
-
-    /// Why nothing can be done to `machine`'s pull requests: its rho is from
-    /// before it chose the forge that acts on each.
-    pub(crate) fn too_old_to_act(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
-        let too_old = self.forges.read(cx).too_old(machine, cx);
-        too_old.then(|| cannot_act(machine))
     }
 
     /// The login that comments on `host`'s pull requests from `machine`,
@@ -1233,7 +1164,7 @@ impl PullRequests {
             return Task::ready(Err("No pull request is on screen.".into()));
         };
         let comments = matches!(act.action, ForgePullRequestAction::Comment { .. });
-        let host = self.workspaces.read(cx).forges(&shown.session.machine);
+        let host = self.workspaces.read(cx).host(&shown.session.machine);
         cx.spawn(async move |this, cx| {
             let host = host.map_err(|why| SharedString::from(why.to_string()))?;
             let acted = host.act_on_pull_request(&act).await;
@@ -1284,17 +1215,10 @@ impl PullRequests {
         })
     }
 
-    /// `machine`'s state, if it is connected and its daemon may serve pull
-    /// requests; else what to say instead.
+    /// `machine`'s state, if it is connected; else what to say instead.
     fn served(&self, machine: &MachineId) -> Result<&MachinePrs, SharedString> {
-        let entry = self
-            .machines
-            .get(machine)
-            .ok_or_else(|| not_connected(machine))?;
-        if entry.serving == Serving::Unserved {
-            return Err(unserved(machine));
-        }
-        Ok(entry)
+        let entry = self.machines.get(machine);
+        entry.ok_or_else(|| not_connected(machine))
     }
 
     /// `machine`'s state, while it is still on the connection a request
@@ -1329,9 +1253,6 @@ impl PullRequests {
         let Some(shown) = &self.shown else {
             return;
         };
-        if self.serving(&shown.session.machine) == Some(Serving::Unserved) {
-            return;
-        }
         if arm(&mut self.show, shown, SHOW_EVERY, Self::show_now, cx) == Due::Now {
             self.show_now(cx);
         }
@@ -1394,11 +1315,11 @@ impl PullRequests {
         if missing {
             return self.deleted(&shown.session, cx);
         }
-        let before = entry.health();
+        let before = entry.failed.clone();
         let mut stored = false;
         let mut read = None;
         let mut detailed = None;
-        let refused = match entry.take(machine, answer) {
+        let refused = match entry.take(answer) {
             Ok((set, detail)) => {
                 stored = set.is_some_and(|set| entry.answered(&shown.session.id, set, asked));
                 if let Some(detail) = detail {
@@ -1413,7 +1334,7 @@ impl PullRequests {
             }
             Err(why) => Some(why),
         };
-        let mut changed = stored || entry.health() != before;
+        let mut changed = stored || entry.failed != before;
         let was_refused = match refused {
             Some(why) => self.show_refused.insert(shown.clone(), why.clone()) != Some(why),
             None => self.show_refused.remove(shown).is_some(),
@@ -1458,15 +1379,12 @@ impl PullRequests {
     }
 
     /// Lists `machine`'s listed sessions now if they are due, else once
-    /// they are; not for a daemon from before pull requests.
+    /// they are.
     fn list_when_due(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let period = self.list_period(machine);
         let Some(entry) = self.machines.get_mut(machine) else {
             return;
         };
-        if entry.serving == Serving::Unserved {
-            return;
-        }
         let then = machine.clone();
         let list = arm(
             &mut entry.list,
@@ -1493,7 +1411,7 @@ impl PullRequests {
         let Some(entry) = self.machines.get_mut(machine) else {
             return;
         };
-        if entry.list.again() || entry.serving == Serving::Unserved {
+        if entry.list.again() {
             return;
         }
         let now = cx.background_executor().now();
@@ -1543,10 +1461,10 @@ impl PullRequests {
         let Some(entry) = self.current(machine, asked) else {
             return;
         };
-        let before = entry.health();
+        let before = entry.failed.clone();
         // What the daemon refused of the list alone has no one to tell: the
         // next list asks again.
-        let answered = entry.take(machine, answer);
+        let answered = entry.take(answer);
         let mut gone = false;
         if let Ok(sets) = &answered {
             let told: HashSet<&SessionId> = sets.iter().map(|(session, _)| session).collect();
@@ -1564,7 +1482,7 @@ impl PullRequests {
                 stored.push(session);
             }
         }
-        let changed = gone || !stored.is_empty() || entry.health() != before;
+        let changed = gone || !stored.is_empty() || entry.failed != before;
         let heard = entry.failed.is_none();
         let again = entry.list.finish();
         let changed = (heard && self.left.remove(machine).is_some()) || changed;
@@ -1586,8 +1504,7 @@ impl PullRequests {
 
     /// Fetches the next picture waiting, unless a fetch runs; its end
     /// starts the one after. One that doesn't load leaves its author's
-    /// initials, and says why on stderr, unless its machine's rho is too
-    /// old to fetch any.
+    /// initials, and says why on stderr.
     fn fetch_next_avatar(&mut self, cx: &mut Context<'_, Self>) {
         let (host, url) = loop {
             let Some((machine, url)) = self.avatars.start_next() else {
@@ -1595,8 +1512,7 @@ impl PullRequests {
             };
             match self.workspaces.read(cx).host(&machine) {
                 Ok(host) => break (host, url),
-                Err(NoHost::Unconnected) => self.avatars.abandon(&url, &machine),
-                Err(NoHost::Older { .. }) => self.avatars.finish(&url, None),
+                Err(NoHost) => self.avatars.abandon(&url, &machine),
             }
         };
         let executor = cx.background_executor().clone();

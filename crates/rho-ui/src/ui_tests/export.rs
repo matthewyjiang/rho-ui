@@ -4,8 +4,8 @@ use super::*;
 use futures::channel::oneshot;
 use gpui_kit::component::{Theme, ThemeMode};
 use rho_ui_core::fake_daemon::export::{
-    ErrorCode, Exports, Reply, RpcError, SessionExportBeginParams, SessionWorkspaceDigest,
-    TranscriptBytes, TranscriptFormat as Format, TranscriptPart, TranscriptReceipt,
+    ErrorCode, Reply, RpcError, SessionExportBeginParams, SessionWorkspaceDigest, TranscriptBytes,
+    TranscriptFormat as Format, TranscriptPart, TranscriptReceipt,
 };
 use std::{fs, future::Future};
 
@@ -85,13 +85,6 @@ impl Prompts {
     }
 }
 
-fn script() -> Script {
-    Script {
-        exports: Exports::Held,
-        ..Script::default()
-    }
-}
-
 fn shoot(ui: &mut Harness, state: &str) {
     for (width, mode, bounds) in [
         ("wide", ThemeMode::Light, (1200., 800.)),
@@ -109,7 +102,7 @@ fn shoot(ui: &mut Harness, state: &str) {
 #[test]
 fn remote_export_keeps_the_selection_on_collision() {
     let local = FakeDaemon::start(Script::default());
-    let studio = FakeDaemon::start(script());
+    let studio = FakeDaemon::start(Script::default());
     studio.save_session(
         "gap",
         Path::new("/sample/chart"),
@@ -187,7 +180,7 @@ fn cancel_and_restart_do_not_publish_an_export() {
         "export-local",
         Script {
             replay_turns: 20,
-            ..script()
+            ..Script::default()
         },
     );
     let prompts = Prompts::mount(&mut ui);
@@ -271,7 +264,7 @@ fn cancel_and_restart_do_not_publish_an_export() {
 /// Starting from a draft consumes the attachment before the session view exists.
 #[test]
 fn export_new_conversation() {
-    let mut ui = Harness::start("export-new", script());
+    let mut ui = Harness::start("export-new", Script::default());
     let prompts = Prompts::mount(&mut ui);
     replied(&mut ui);
     open_from_menu(&mut ui, MENU);
@@ -305,7 +298,8 @@ fn export_new_conversation() {
 #[cfg(unix)]
 #[test]
 fn export_after_a_stall() {
-    let (_home, remote, sshd, mut ui) = reconnect::open_old_on_box("export-stall", script());
+    let (_home, remote, sshd, mut ui) =
+        reconnect::open_old_on_box("export-stall", Script::default());
     let prompts = Prompts::mount(&mut ui);
     let dir = tempfile::tempdir().expect("folder");
     let path = dir.path().join("answer.html");
@@ -377,7 +371,7 @@ fn export_waits_for_a_new_attachment() {
         "export-held",
         Script {
             replay_turns: 20,
-            ..script()
+            ..Script::default()
         },
     );
     let _prompts = Prompts::mount(&mut ui);
@@ -464,7 +458,7 @@ fn unload_cancels_before_the_next_reply() {
         "export-unload",
         Script {
             replay_turns: 20,
-            ..script()
+            ..Script::default()
         },
     );
     let prompts = Prompts::mount(&mut ui);
@@ -495,7 +489,7 @@ fn unload_cancels_before_the_next_reply() {
 /// An attach may have ended while the draft was still in the composer.
 #[test]
 fn promotion_does_not_revive_a_detached_draft() {
-    let mut ui = Harness::start("detached-draft", script());
+    let mut ui = Harness::start("detached-draft", Script::default());
     ui.open_draft();
     let key = draft_session(&mut ui).expect("open draft");
     let app = ui.app.clone();
@@ -518,7 +512,7 @@ fn a_page_saves_only_a_whole_export() {
         "export-page",
         Script {
             replay_turns: 20,
-            ..script()
+            ..Script::default()
         },
     );
     let kept = crate::download::kept::Kept::default();

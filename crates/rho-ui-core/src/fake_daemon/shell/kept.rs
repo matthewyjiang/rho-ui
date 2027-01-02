@@ -1,4 +1,6 @@
-//! Scripted shells. Only the attachment belongs to a connection.
+//! Scripted shells: they run no program, and tests supply output and inspect
+//! input, even across [`FakeDaemon::crash`]. Only the attachment belongs to a
+//! connection.
 
 use std::sync::{Arc, Mutex};
 
@@ -12,12 +14,6 @@ use super::{lock, FakeShells};
 use crate::fake_daemon::FakeDaemon;
 
 impl FakeDaemon {
-    /// Advertises kept shells from the next hello. They run no program:
-    /// tests supply output and inspect input, even across [`Self::crash`].
-    pub fn enable_kept_shells(&self) {
-        self.service.lock().host.shells.kept.get_or_insert_default();
-    }
-
     /// Appends output to a kept shell, even while detached.
     ///
     /// # Panics
@@ -54,9 +50,7 @@ impl FakeDaemon {
 
     /// Forget a shell and its output, as after the detached lifetime passes.
     pub fn expire_shell(&self, id: &str) {
-        if let Some(shells) = self.service.lock().host.shells.kept.as_mut() {
-            shells.end(id);
-        }
+        self.service.lock().host.shells.kept.end(id);
     }
 
     /// Simulate a burst that pushed the reader behind the retained window.
@@ -90,8 +84,7 @@ impl FakeDaemon {
 impl FakeShells {
     fn script(&mut self, id: &str) -> &mut Shell {
         self.kept
-            .as_mut()
-            .and_then(|kept| kept.find(id))
+            .find(id)
             .unwrap_or_else(|| panic!("no kept shell {id}"))
     }
 }
@@ -134,16 +127,12 @@ impl Drop for Attachment {
     }
 }
 
-pub(super) fn unsupported() -> RpcError {
-    RpcError::new(ErrorCode::MethodNotFound, "kept shells not supported")
-}
-
 pub(super) fn attached<'a>(
     shells: &'a mut FakeShells,
     caller: &Caller,
     stream: &HostStreamId,
 ) -> Option<&'a mut Shell> {
-    shells.kept.as_mut()?.running.iter_mut().find(|shell| {
+    shells.kept.running.iter_mut().find(|shell| {
         shell
             .attachment
             .as_ref()

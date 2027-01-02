@@ -698,7 +698,7 @@ impl UnsavedFiles {
         over: Over,
         cx: &mut Context<'_, Self>,
     ) {
-        let host = self.workspaces.read(cx).saves_files(&key.machine);
+        let host = self.workspaces.read(cx).host(&key.machine);
         let Some(file) = self.files.get_mut(key) else {
             return;
         };

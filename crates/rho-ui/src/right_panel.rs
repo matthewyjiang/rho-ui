@@ -1399,7 +1399,7 @@ impl RightPanel {
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Custom => unreachable!("pick_panel() opens it"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new(place.machine.clone(), links));
+                let context = cx.new(|_| ContextSurface::new(links));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }
@@ -1831,16 +1831,6 @@ impl RightPanel {
     pub(crate) fn file_top_line(&self, cx: &App) -> Option<String> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Files(files) => files.read(cx).top_line(cx),
-            _ => None,
-        })
-    }
-
-    /// Why the Files surface's last listing failed, if it did, for UI
-    /// tests.
-    #[cfg(test)]
-    pub(crate) fn files_failure(&self, cx: &App) -> Option<crate::folders::ReadError> {
-        self.set()?.tabs.iter().find_map(|tab| match tab {
-            Tab::Files(files) => files.read(cx).failure(),
             _ => None,
         })
     }
