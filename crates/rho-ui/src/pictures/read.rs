@@ -2,14 +2,32 @@
 
 use std::path::Path;
 
-use gpui_kit::BackgroundExecutor;
+use gpui_kit::{App, BackgroundExecutor};
 use rho_ui_core::{Host, HostFile};
 
 use super::{still, Load, FILE_LIMIT};
 use crate::{
     attachments::ImagePreview,
+    decoded,
     folders::{self, NoHost, ReadError},
 };
+
+impl Load {
+    /// How many bytes its file takes, if it has it.
+    pub(crate) fn held(&self) -> usize {
+        match self {
+            Self::Read(preview) => preview.image().bytes().len(),
+            _ => 0,
+        }
+    }
+
+    /// Frees what GPUI decoded of it.
+    pub(crate) fn release(&self, cx: &mut App) {
+        if let Self::Read(preview) = self {
+            decoded::release(&preview.image(), cx);
+        }
+    }
+}
 
 /// The picture in the file at `path`, from `folder` when relative, read
 /// through `host`.

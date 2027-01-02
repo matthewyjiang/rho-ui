@@ -164,6 +164,50 @@ pub struct SharedPage {
     earlier: Option<Earlier>,
 }
 
+/// Messages whose text is yet to be read, apart from their session: a long one
+/// takes too long to be read between two frames.
+#[derive(Debug)]
+pub struct UnreadMessages {
+    replay: u64,
+    voice: Voice,
+    entries: Vec<Entry>,
+}
+
+/// The items of [`UnreadMessages`].
+#[derive(Debug)]
+pub struct ReadMessages {
+    replay: u64,
+    voice: Voice,
+    /// As [`SharedList::read`].
+    items: Vec<(String, (usize, Vec<SharedItem>))>,
+}
+
+impl UnreadMessages {
+    /// Reads them, which takes about 0.14 s for 1 MB of text.
+    pub fn read(self) -> ReadMessages {
+        let said = self.entries.iter();
+        let said = said.filter_map(|entry| Said::of(entry, self.voice));
+        ReadMessages {
+            replay: self.replay,
+            voice: self.voice,
+            items: said
+                .map(|said| (said.id.to_owned(), (said.text.len(), said.items(None))))
+                .collect(),
+        }
+    }
+}
+
+/// What [`SharedList::sync`] found.
+#[derive(Debug)]
+pub enum Synced {
+    /// The items are as they were.
+    Same,
+    /// The items are others now.
+    Changed,
+    /// The list stays as it is until [`SharedList::take`] has what these say.
+    Unread(UnreadMessages),
+}
+
 /// Everything shared in one session, as far back as was read.
 #[derive(Debug)]
 pub struct SharedList {
@@ -180,6 +224,18 @@ pub struct SharedList {
     /// Which replay of the session this follows: a later one, as after a
     /// rewind, may show another conversation.
     replay: Option<u64>,
+    made: Made,
+}
+
+/// What [`SharedList::loaded`] is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Made {
+    /// Nothing yet.
+    Never,
+    /// What was read before.
+    Before,
+    /// What was read by now.
+    Now,
 }
 
 impl SharedList {
@@ -192,6 +248,7 @@ impl SharedList {
             older: Vec::new(),
             earlier: None,
             replay: None,
+            made: Made::Never,
         }
     }
 
@@ -203,27 +260,33 @@ impl SharedList {
     /// Whether it has read a session: until then it has nothing for another
     /// reason than that nothing was shared.
     pub fn has_begun(&self) -> bool {
-        self.replay.is_some()
+        self.made != Made::Never
     }
 
-    /// Takes what `session` shows now, and returns whether the items
-    /// changed. Starts over when the session replayed anew, as its older
-    /// part may be another then.
-    pub fn sync(&mut self, session: &Session) -> bool {
-        if session.is_replaying() {
-            return false;
+    /// Notes that something else was read since `loaded` was made.
+    fn outdate(&mut self) {
+        if self.made == Made::Now {
+            self.made = Made::Before;
         }
-        let mut changed = false;
+    }
+
+    /// Takes what `session` shows now, and says whether the items changed, or
+    /// which messages are to be read first. Starts over when the session
+    /// replayed anew, as its older part may be another then.
+    pub fn sync(&mut self, session: &Session) -> Synced {
+        if session.is_replaying() {
+            return Synced::Same;
+        }
         if self.replay != Some(session.replays()) {
             self.replay = Some(session.replays());
             self.read.clear();
             self.older.clear();
             self.earlier = session.earlier().cloned();
-            changed = true;
+            self.outdate();
         }
         let running = matches!(session.state(), RunState::Running);
         let last = session.entries().len().checked_sub(1);
-        let mut shown = Vec::new();
+        let (mut shown, mut unread) = (Vec::new(), Vec::new());
         for (ix, entry) in session.entries().iter().enumerate() {
             // A reply's last link may be half written.
             if running && Some(ix) == last && matches!(entry, Entry::Agent(_)) {
@@ -232,24 +295,46 @@ impl SharedList {
             let Some(said) = Said::of(entry, self.voice) else {
                 continue;
             };
-            let length = said.text.len();
-            if self.read.get(said.id).is_none_or(|(was, _)| *was != length) {
-                let items = said.items(None);
-                changed |= !items.is_empty() || self.read.contains_key(said.id);
-                self.read.insert(said.id.to_owned(), (length, items));
+            let read = self.read.get(said.id);
+            if read.is_none_or(|(length, _)| *length != said.text.len()) {
+                unread.push(entry.clone());
             }
             shown.push(said.id);
+        }
+        if !unread.is_empty() {
+            return Synced::Unread(UnreadMessages {
+                replay: session.replays(),
+                voice: self.voice,
+                entries: unread,
+            });
         }
         if shown.len() < self.read.len() {
             let kept: HashSet<&str> = shown.iter().copied().collect();
             self.read.retain(|id, _| kept.contains(id.as_str()));
-            changed = true;
+            self.outdate();
         }
-        if changed {
-            let items = shown.iter().rev().filter_map(|id| self.read.get(*id));
-            self.loaded = items.flat_map(|(_, items)| items).cloned().collect();
+        if self.made == Made::Now {
+            return Synced::Same;
         }
-        changed
+        let items = shown.iter().rev().filter_map(|id| self.read.get(*id));
+        self.loaded = items.flat_map(|(_, items)| items).cloned().collect();
+        self.made = Made::Now;
+        Synced::Changed
+    }
+
+    /// Takes the items of messages [`Self::sync`] said are to be read, unless
+    /// the list started over since.
+    pub fn take(&mut self, read: ReadMessages) {
+        if (self.replay, self.voice) != (Some(read.replay), read.voice) {
+            return;
+        }
+        for (id, now) in read.items {
+            let shares = !now.1.is_empty();
+            let was = self.read.insert(id, now);
+            if shares || was.is_some() {
+                self.outdate();
+            }
+        }
     }
 
     /// Where the next page goes on ([`crate::Daemon::shared_page`]); `None`

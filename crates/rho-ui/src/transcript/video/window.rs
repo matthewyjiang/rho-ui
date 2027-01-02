@@ -9,7 +9,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
 };
 
-use super::{bar, After, Room, State, Viewer, Viewers};
+use super::{bar, Room, State, Viewer};
 use crate::{
     design::space,
     lightbox::{self, CLOSE_ROOM_REMS, PAD_REMS},
@@ -19,31 +19,15 @@ use crate::{
 const BAR: gpui_kit::Rems = rems(1.5);
 
 impl super::super::Transcript {
-    /// Plays the video at `path`, from the session's folder, over the window,
-    /// and stops the one that plays in a message: there is one player.
+    /// Plays the video at `path`, from the session's folder, over the window.
     pub(crate) fn show_video(&self, path: &str, window: &mut Window, cx: &mut App) {
         use gpui_kit::component::WindowExt as _;
         if window.has_active_dialog(cx) {
             return;
         }
-        let Viewers(viewers) = self.videos.viewers.read(cx);
-        let drawn: Vec<_> = viewers
-            .values()
-            .filter_map(gpui_kit::WeakEntity::upgrade)
-            .collect();
-        let mut after = After::Nothing;
-        for viewer in drawn {
-            viewer.update(cx, |viewer, cx| {
-                if matches!(viewer.state, State::Opening(_) | State::Showing(..)) {
-                    viewer.retire(cx);
-                    viewer.resize(cx);
-                    after = After::Stopped;
-                }
-            });
-        }
         let path = SharedString::from(path.to_owned());
         let viewer = cx.new(|cx| Viewer::new(&self.videos, path, Room::Window, cx));
-        viewer.update(cx, |viewer, cx| viewer.open(after, window, cx));
+        viewer.update(cx, |viewer, cx| viewer.open(window, cx));
         let keyboard = viewer.read(cx).toggle.clone();
         lightbox::hold(viewer, keyboard, window, cx);
     }
