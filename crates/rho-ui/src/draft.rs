@@ -36,10 +36,10 @@
 //! The picker's No project moves a session's draft to no project: its own
 //! session works in the scratch root, and the first message starts a
 //! session in a scratch folder of its own, named from the message, in its
-//! checkout (see [`crate::no_project`]).
+//! checkout (see [`rho_ui_core::folders::Root`]).
 //!
 //! A lead's draft ([`Kind::Lead`]) starts in no project: its session is a
-//! lead in the leads root (see [`crate::no_project`]) of the machine its
+//! lead in the leads root (see [`rho_ui_core::folders::Root`]) of the machine its
 //! picker chose, with the lead agent's settings, and the draft shows no
 //! folder until that session is open. Its picker checks the projects the
 //! lead will work in instead ([`ProjectPicker::for_lead`]), kept in the
@@ -76,9 +76,9 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
-    Attached, Capability, Checkout, Daemon, DaemonError, HookTrust, Kind, MissingHook, ModelRef,
-    OpenWith, PermissionMode, Prompt, ReasoningLevel, Runtime, Session, SessionOptions,
-    SessionUpdate, StartedSessionDefaults,
+    folders::Root, Attached, Capability, Checkout, Daemon, DaemonError, HookTrust, Kind,
+    MissingHook, ModelRef, OpenWith, PermissionMode, Prompt, ReasoningLevel, Runtime, Session,
+    SessionOptions, SessionUpdate, StartedSessionDefaults,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +90,6 @@ use crate::{
     folders::ReadError,
     machines::{MachineId, Machines, Place, SessionKey},
     missing_hooks::{self, Says},
-    no_project::Root,
     onboarding::{self, StuckAgents},
     project_picker::{Pick, PickerEvent, ProjectPicker, Start},
     project_stack::{self, session_projects},

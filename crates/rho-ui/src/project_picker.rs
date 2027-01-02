@@ -57,12 +57,11 @@ use gpui_kit::{
     Window,
 };
 
-use rho_ui_core::{Checkout, Kind};
+use rho_ui_core::{folders::Typed, Checkout, Kind};
 
 use crate::{
     badge::Badge,
     cloning::Source,
-    folders::Typed,
     held_menu::{HeldMenu, HeldMenuExt as _},
     machine_icon::MachineIcon,
     machines::{self, KnownDaemons, MachineId, Machines, Place, Presence},

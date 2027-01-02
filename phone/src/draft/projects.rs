@@ -55,7 +55,6 @@ impl Draft {
                         pairing,
                         machine: machine.id.clone(),
                         label: machine.label.clone(),
-                        supports_lead: choices.home.is_some(),
                         projects: project.cloned().into_iter().collect(),
                     },
                     choices,
@@ -262,7 +261,6 @@ impl Draft {
                     label,
                     machine,
                     projects,
-                    supports_lead: choices.home.is_some(),
                 },
                 &choices,
             );
@@ -285,7 +283,12 @@ impl Draft {
                 let mut header = controls::sheet_title_row().gap(GROUP);
                 let mut list = view();
                 if let Some((id, path)) = folder.get() {
-                    let home = offers.with(|map| map.get(&id)?.as_ref().ok()?.home.clone());
+                    let home = offers.with(|map| {
+                        map.get(&id)?
+                            .as_ref()
+                            .ok()
+                            .map(|choices| choices.home.clone())
+                    });
                     let name = rows
                         .iter()
                         .find(|m| m.saved.id == id)
@@ -368,10 +371,7 @@ impl Draft {
                     let Some(Ok(choices)) = map.get(&id) else {
                         continue;
                     };
-                    if self.lead.get() && choices.home.is_none() {
-                        continue;
-                    }
-                    if choices.home.is_some() && row.state == ConnectionState::Connected {
+                    if row.state == ConnectionState::Connected {
                         let action = if rows.len() == 1 {
                             "Browse".into()
                         } else {
@@ -464,7 +464,7 @@ impl Draft {
                                     "{}  ·  {}",
                                     saved.label,
                                     if *online {
-                                        relative(parent, home.as_deref())
+                                        relative(parent, Some(home))
                                     } else {
                                         "Offline".into()
                                     }

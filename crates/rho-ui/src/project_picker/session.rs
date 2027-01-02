@@ -40,13 +40,12 @@ use super::{
     ProjectList, ProjectPicker, Row, Start, Tone, CONTEXT, LINE_TILE_REMS, SEARCH_BORDER,
     SEARCH_REMS,
 };
-use rho_ui_core::Checkout;
+use rho_ui_core::{folders::Typed, Checkout};
 
 use crate::{
     badge::Badge,
     cloning::Source,
     design::{quiet, space, TOOL},
-    folders::Typed,
     held_menu::HeldMenuExt as _,
     keys,
     machines::{self, MachineId, Presence},
