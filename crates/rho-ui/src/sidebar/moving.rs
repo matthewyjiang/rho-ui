@@ -23,8 +23,7 @@ use gpui_kit::{
 use web_time::Instant;
 
 use rho_ui_core::{
-    Daemon, DaemonError, KeepsOrder, Kind, NewSessionMark, RowPlace, SessionId, SessionMark,
-    TurnInstant,
+    Daemon, DaemonError, NewSessionMark, RowPlace, SessionId, SessionMark, TurnInstant,
 };
 
 use super::{keys::RowId, now, Clock, SidebarView, GUTTER_REMS};
@@ -391,20 +390,10 @@ impl SidebarView {
     /// Rho keeps it.
     pub(super) fn cant_move(&self, id: &SessionKey, cx: &App) -> Option<SharedString> {
         let machine = &id.machine;
-        let is_lead = (self.list.row(id)).is_some_and(|row| row.kind == Kind::Lead);
-        let needs = if is_lead {
-            KeepsOrder::Always
-        } else {
-            KeepsOrder::Pinned
-        };
         let machines = self.machines.read(cx);
-        let label = machines.label(machine);
         match machines.status(machine) {
-            Some(MachineStatus::Ready { keeps_order, .. }) if *keeps_order >= needs => None,
-            Some(MachineStatus::Ready { .. }) => {
-                Some(format!("Update Rho on {label} to move this").into())
-            }
-            _ => Some(format!("Not connected to {label}").into()),
+            Some(MachineStatus::Ready { .. }) => None,
+            _ => Some(format!("Not connected to {}", machines.label(machine)).into()),
         }
     }
 
@@ -703,12 +692,12 @@ impl SidebarView {
                 self.mark(marks, cx);
             }
             Landing::Bot(place) => {
-                let Some(row) = self.list.row(id) else {
+                let Some(bot) = self.list.row(id).and_then(|row| row.bot_id.clone()) else {
                     return;
                 };
                 let key = BotKey {
                     machine: id.machine.clone(),
-                    id: row.bot_id.clone(),
+                    id: bot,
                 };
                 let bots = self.bots.clone();
                 bots.update(cx, |bots, cx| bots.place(&key, place, window, cx));

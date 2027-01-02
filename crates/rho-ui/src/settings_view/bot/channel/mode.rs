@@ -17,9 +17,9 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 impl ChannelSettings {
-    /// Whether Rho has default modes.
+    /// Whether it reports a default mode.
     pub(super) fn has_mode(&self) -> bool {
-        self.key.id.is_some() && self.channel.default_mode.is_some()
+        self.channel.default_mode.is_some()
     }
 
     /// The mode, with what changes it: the one asked for until its answer

@@ -58,7 +58,7 @@ fn options() -> WireOptions {
 fn attach_response(state: JobState, replay: u64) -> Attached {
     Attached {
         observed: false,
-        ended: None,
+        ended: rho_protocol::SessionBackgroundEndedResponse::new(Vec::new(), 0, 1000),
         answer: Box::new(SessionAttachResponse::new(
             StreamId::new("stream"),
             PathBuf::from("/w"),
@@ -1304,7 +1304,7 @@ fn a_question_is_the_persons_once_no_session_holds_it() {
         "told_starter": true, "held_by": "orchestrator"}}),
     ));
     let holder = |session: &Session| session.inputs()[0].holder().clone();
-    let held = |id: &str| Holder::Session(Some(SessionId::from(id)));
+    let held = |id: &str| Holder::Session(SessionId::from(id));
     assert_eq!(holder(&session), held("orchestrator"));
     assert!(!session.waits_on_person());
 
@@ -1874,10 +1874,8 @@ fn a_reattached_session_settles_its_background_work_once_caught_up() {
         kept("again", "failed"),
         kept("told", "completed"),
     ];
-    response.ended = Some(
-        serde_json::from_value(json!({"work": kept, "dropped": 3, "limit": 1000}))
-            .expect("a valid answer"),
-    );
+    response.ended = serde_json::from_value(json!({"work": kept, "dropped": 3, "limit": 1000}))
+        .expect("a valid answer");
     session.attached(response);
     session.apply(update(json!({"type": "background",
         "work": listed(&[("replayed", "completed"), ("still", "running")])})));

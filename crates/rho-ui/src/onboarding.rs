@@ -379,7 +379,6 @@ impl Onboarding {
                     })
                     .collect(),
             ),
-            ListedModels::Unsupported => Listing::Failed("Rho can't list its models.".into()),
             ListedModels::Failed(why) => Listing::Failed(why.clone().into()),
         }
     }

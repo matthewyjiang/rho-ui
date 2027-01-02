@@ -82,13 +82,7 @@ impl Target {
         self.daemon
             .prepare_extension(request)
             .await
-            .map_err(|e| format!("{failed} {e}"))?
-            .ok_or_else(|| {
-                format!(
-                    "Update Rho on {} to add, update, or remove extensions here.",
-                    self.label
-                )
-            })
+            .map_err(|e| format!("{failed} {e}"))
     }
 
     fn check(&self, action: Action, window: &mut Window, cx: &mut App) {

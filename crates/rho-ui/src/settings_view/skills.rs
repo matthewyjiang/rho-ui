@@ -52,7 +52,7 @@ impl SettingsView {
         let reading = head.reading;
         let listed = match &reading.skills {
             Answer::Listed(listed) => &listed.skills[..],
-            unread => return head.unlisted(unread, "skills"),
+            unread @ Answer::Failed(_) => return head.unlisted(unread, "skills"),
         };
         let shown = head.shown();
         let rows = Rows {

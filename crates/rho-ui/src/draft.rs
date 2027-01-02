@@ -393,16 +393,13 @@ impl DraftView {
         let SessionState::Open { daemon, .. } = &self.state else {
             return;
         };
-        if !daemon.says_missing_hooks() {
-            return;
-        }
         let daemon = daemon.clone();
         // A lead, or a session in no project, works in a folder of its own,
         // which has no hooks file.
         let in_project = self.kind == Kind::Session && !self.in_no_project(cx);
         let workspace = in_project.then(|| self.cwd.path.clone());
         self.hooks_read = cx.spawn(async move |this, cx| {
-            let Ok(Some(list)) = daemon.configured_hooks(workspace.as_deref()).await else {
+            let Ok(list) = daemon.configured_hooks(workspace.as_deref()).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

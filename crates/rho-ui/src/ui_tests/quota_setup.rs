@@ -393,7 +393,6 @@ fn unavailable_monitoring_says_why() {
     let (mut ui, inbox) = start("quota-unavailable");
     for (result, hint) in [
         (Availability::Unavailable, "connection"),
-        (Availability::UpdateRequired, "Update Rho"),
         (Availability::Inapplicable, "local inference profile"),
     ] {
         ui.click(QUOTAS);

@@ -5,10 +5,7 @@ use super::{
     bar::{Now, Stage},
     Command, Failure, File, Viewer,
 };
-use crate::{
-    folders::{self, NoHost, ReadError},
-    pictures::still::convert,
-};
+use crate::{folders, pictures::still::convert};
 use gpui_kit::{
     img, App, BackgroundExecutor, Context, IntoElement as _, RenderImage, SharedString,
     Styled as _, StyledImage as _, Window,
@@ -66,9 +63,6 @@ pub(super) async fn load(
         Ok(HostFile::TooLarge) => {
             let text = over(Payload::Input, INPUT_LIMIT + 1, INPUT_LIMIT);
             return Err(Failure::Refused(text.into()));
-        }
-        Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
-            return Err(Failure::Other(why.to_string().into()))
         }
         Err(_) => {
             return Err(Failure::Other(

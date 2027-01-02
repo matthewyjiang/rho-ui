@@ -16,7 +16,7 @@ impl History {
         self.reads.push(period);
         self.answer
             .clone()
-            .unwrap_or_else(|| Err(RpcError::new(ErrorCode::MethodNotFound, "no history")))
+            .unwrap_or_else(|| Err(RpcError::new(ErrorCode::InternalError, "no history")))
     }
 }
 impl FakeDaemon {

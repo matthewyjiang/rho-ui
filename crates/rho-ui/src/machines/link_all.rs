@@ -329,21 +329,17 @@ async fn link(
 
 impl Setups {
     /// The links `newcomer`'s Set up step offers: with the first connected
-    /// machine that links machines, those it is linked with, and the others
+    /// machine, those it is linked with, and the others
     /// in Rho UI. One known to restrict it is listed as such. `None` when it
     /// can't link, or is linked with all of them.
     pub(crate) fn offered_links(&self, newcomer: &MachineId, cx: &App) -> Option<Links> {
         let setup = self.get(newcomer)?;
         let daemon = self.reached(newcomer, setup.daemon.as_ref(), cx)?;
         let id = daemon.info().identity()?.id.clone();
-        if !daemon.info().links_machines() {
-            return None;
-        }
-        let (machine, via, via_id) = (self.others(newcomer, cx).into_iter())
-            .filter(|(_, other)| other.info().links_machines())
-            .find_map(|(machine, other)| {
+        let (machine, via_id) =
+            (self.others(newcomer, cx).into_iter()).find_map(|(machine, other)| {
                 let other_id = other.info().identity()?.id.clone();
-                (other_id != id).then_some((machine, other, other_id))
+                (other_id != id).then_some((machine, other_id))
             })?;
         let machines = self.machines.read(cx);
         let already = machines.live_links(newcomer);
@@ -355,13 +351,11 @@ impl Setups {
         };
         let mut peers = Vec::new();
         let listed = machines.live_links(&machine);
-        if daemon.info().joins_once() && via.info().joins_once() {
-            let name = machines.label(&machine);
-            peers.extend(listed.iter().map(|link| Peer {
-                step: start_of(link, &name),
-                ..Peer::waiting(link.machine.clone(), link.name.clone())
-            }));
-        }
+        let name = machines.label(&machine);
+        peers.extend(listed.iter().map(|link| Peer {
+            step: start_of(link, &name),
+            ..Peer::waiting(link.machine.clone(), link.name.clone())
+        }));
         for (other, other_id) in KnownDaemons::all(cx) {
             let known = other_id == via_id || live(&listed, &other_id).is_some();
             if !known && machines.get(&other).is_some() {

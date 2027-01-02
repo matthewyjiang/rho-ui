@@ -17,18 +17,18 @@ use super::{Daemon, DaemonError};
 
 impl Daemon {
     /// A one-time key another daemon can seal secrets to for this one,
-    /// good for one bundle. `None` from a daemon older than sealed sync.
+    /// good for one bundle.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses, or the connection is gone.
-    pub async fn sync_recipient(&self) -> Result<Option<SealRecipient>, DaemonError> {
+    pub async fn sync_recipient(&self) -> Result<SealRecipient, DaemonError> {
         let params = SyncRecipientParams::default();
-        match self.client.request::<methods::SyncRecipient>(&params).await {
-            Ok(issued) => Ok(Some(issued.recipient)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let issued = self
+            .client
+            .request::<methods::SyncRecipient>(&params)
+            .await?;
+        Ok(issued.recipient)
     }
 
     /// Seals this daemon's values of `items` to `recipient`; the items it
@@ -145,18 +145,17 @@ impl Daemon {
     }
 
     /// The MCP servers of the daemon's `config.toml`, their secrets named
-    /// without their values. `None` from a daemon older than reading them.
+    /// without their values.
     ///
     /// # Errors
     ///
     /// Fails if the daemon can't read the file, or the connection is gone.
-    pub async fn mcp_config(&self) -> Result<Option<McpConfigGetResponse>, DaemonError> {
+    pub async fn mcp_config(&self) -> Result<McpConfigGetResponse, DaemonError> {
         let params = McpConfigGetParams::default();
-        match self.client.request::<methods::McpConfigGet>(&params).await {
-            Ok(read) => Ok(Some(read)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(self
+            .client
+            .request::<methods::McpConfigGet>(&params)
+            .await?)
     }
 
     /// Writes MCP server changes, all of them or none.

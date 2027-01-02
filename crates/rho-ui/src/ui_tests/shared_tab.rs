@@ -38,16 +38,16 @@ const NAMES: [&str; 7] = [
 fn open_shared(name: &'static str) -> (tempfile::TempDir, Harness) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
-    std::fs::create_dir(home.join("bot")).expect("make the bot's folder");
+    let folder = home.join("bots/fake-1");
+    std::fs::create_dir_all(folder.join("clips")).expect("make the bot's folders");
     for (name, width, height, color) in [
         ("before.png", 640, 360, BLUE),
         ("after.png", 480, 800, GREEN),
     ] {
         let bytes = crate::attachments::png(width, height, color);
-        std::fs::write(home.join("bot").join(name), bytes).expect("write the picture");
+        std::fs::write(folder.join(name), bytes).expect("write the picture");
     }
-    std::fs::create_dir(home.join("bot/clips")).expect("make the clips' folder");
-    std::fs::write(home.join("bot/clips/move-rows.mp4"), video::BARS).expect("write the clip");
+    std::fs::write(folder.join("clips/move-rows.mp4"), video::BARS).expect("write the clip");
     let ui = open_page(name);
     ui.fake().set_rho_home(&home);
     let (mut ui, id) = open_chat_from(ui);

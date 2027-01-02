@@ -1,6 +1,6 @@
 # Installs the guest pack of a rho-ui release into this machine's rho home,
-# on Windows: what `here.rs` does, for a person to run. The docs site
-# serves it, and install.sh for Linux and macOS:
+# on Windows, for a person to run. The docs site serves it, and
+# install-guest.sh for Linux and macOS:
 #
 #   irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex
 #
@@ -19,7 +19,7 @@
     $Releases = "https://github.com/matthewyjiang/rho-ui/releases"
     $Pack = "rho-ui-guest-v1.zip"
     $Record = "rho-ui-guest-v1.release"
-    # The seconds a download may stand still: STALL_SECS in guest_pack.rs.
+    # The seconds a download may stand still, as in install-guest.sh.
     # Windows PowerShell has no such limit once a download has begun.
     $Limits = @{ TimeoutSec = 60 }
     if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
@@ -91,7 +91,7 @@
             $Swapping = $true
             # Windows won't overwrite a file the daemon has open, but will
             # rename it. The record goes first and comes last: without one,
-            # rho-ui downloads the pack again.
+            # the pack is downloaded again.
             foreach ($Name in $Record, $Pack) {
                 if ([IO.File]::Exists("$Guest\$Name")) {
                     [IO.File]::Move("$Guest\$Name", "$Stage\$Name.old")

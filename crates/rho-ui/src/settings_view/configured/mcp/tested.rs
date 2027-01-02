@@ -4,19 +4,13 @@
 //! of what a command wrote to its standard error.
 
 use gpui_kit::component::{
-    h_flex,
     notification::{Notification, NotificationType},
     v_flex, ActiveTheme as _,
 };
-use gpui_kit::{
-    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-};
+use gpui_kit::{div, App, IntoElement, ParentElement as _, SharedString, Styled as _};
 use rho_ui_core::{McpProbeError, McpProbeOutcome};
 
-use crate::{
-    design, failure, machines::MachineId, settings_view::configured::form::alerted,
-    updates::UpdateRho,
-};
+use crate::{design, failure, settings_view::configured::form::alerted};
 
 /// How many tools a result names before it says how many more.
 const TOOLS_NAMED: usize = 4;
@@ -41,27 +35,14 @@ pub(super) struct Tested {
     /// It didn't start for want of an OAuth sign-in, which saving the
     /// dialog then starts.
     needs_sign_in: bool,
-    /// The machine whose Rho is too old to test it.
-    outdated: Option<MachineId>,
 }
 
 impl Tested {
-    /// What `answer` says, for a server on `machine`, which a sentence
-    /// names `place`.
-    pub(super) fn of(
-        answer: &Result<McpProbeOutcome, McpProbeError>,
-        machine: &MachineId,
-        place: &str,
-    ) -> Self {
+    /// What `answer` says, for a server on the machine a sentence names
+    /// `place`.
+    pub(super) fn of(answer: &Result<McpProbeOutcome, McpProbeError>, place: &str) -> Self {
         let outcome = match answer {
             Ok(outcome) => outcome,
-            Err(McpProbeError::TooOld) => {
-                let why = format!("Rho on {place} is too old to test a server.");
-                return Self {
-                    outdated: Some(machine.clone()),
-                    ..Self::bad("Not tested", why, None)
-                };
-            }
             Err(error) => return Self::bad("Not tested", error.to_string(), None),
         };
         match outcome {
@@ -83,7 +64,6 @@ impl Tested {
                     text: parts.join(" · ").into(),
                     tail: None,
                     needs_sign_in: false,
-                    outdated: None,
                 }
             }
             McpProbeOutcome::NeedsSecret { missing } => {
@@ -98,7 +78,6 @@ impl Tested {
                     .into(),
                     tail: None,
                     needs_sign_in: false,
-                    outdated: None,
                 }
             }
             McpProbeOutcome::NeedsLogin { .. } => Self {
@@ -107,7 +86,6 @@ impl Tested {
                 text: "Sign it in from its row, or from Edit…".into(),
                 tail: None,
                 needs_sign_in: true,
-                outdated: None,
             },
             McpProbeOutcome::SpawnFailed { error } => Self::bad("Couldn't start it", error, None),
             McpProbeOutcome::Exited {
@@ -156,7 +134,6 @@ impl Tested {
             text: text.into().into(),
             tail: tail.map(|it| it.trim_end().to_owned().into()),
             needs_sign_in: false,
-            outdated: None,
         }
     }
 
@@ -184,12 +161,7 @@ impl Tested {
         } else {
             alerted(id, tone, Some(&self.title), self.text.clone())
         };
-        let update = (self.outdated.as_ref()).map(|machine| UpdateRho::new(id, machine));
-        v_flex()
-            .gap_2()
-            .child(alert)
-            .children(tail)
-            .children(update)
+        v_flex().gap_2().child(alert).children(tail)
     }
 
     /// The notification a test of `server` from its row shows while it
@@ -214,15 +186,9 @@ impl Tested {
             Tone::Missing => NotificationType::Warning,
             Tone::Bad => NotificationType::Error,
         };
-        let outdated = self.outdated.clone();
-        failure::closed_by_tap(tone, title, Some(text.into()), move |_, _| {
-            let update = UpdateRho::new("mcp-tested", outdated.as_ref()?);
-            // Its own width alone, so a tap beside it closes the notice.
-            let update = div().min_w_0().occlude().child(update);
-            Some(h_flex().pt_2().child(update).into_any_element())
-        })
-        .id1::<Self>(server.to_owned())
-        .autohide(self.tone == Tone::Good)
+        failure::closed_by_tap(tone, title, Some(text.into()), |_, _| None)
+            .id1::<Self>(server.to_owned())
+            .autohide(self.tone == Tone::Good)
     }
 }
 

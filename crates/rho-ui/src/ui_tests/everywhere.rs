@@ -8,8 +8,8 @@
 //! machine's node carries a clock.
 
 use rho_ui_core::{
-    fake_bridge::FakeBridge, fake_daemon::MeshMethods, redeem, AwayReason, BridgePaste,
-    BridgeRoute, DeviceClientId, LinkState,
+    fake_bridge::FakeBridge, redeem, AwayReason, BridgePaste, BridgeRoute, DeviceClientId,
+    LinkState,
 };
 
 use super::devices::{redeem_as, TOKEN};
@@ -18,12 +18,9 @@ use super::machine_graph::WIDE;
 use super::machine_links::{handle, node, open_machines, to_details, to_graph, two_hours_ago};
 use super::*;
 
-/// A fake machine on rho 3.19 named `name`.
+/// A fake machine named `name`.
 fn machine(name: &str) -> FakeDaemon {
-    let fake = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     fake.name_machine(name);
     fake
 }
@@ -329,20 +326,14 @@ fn removing_a_machine_everywhere_waits_for_a_machine_asleep() {
 }
 
 /// Linking nas, linked with none, with workstation offers to link it with
-/// each machine workstation is linked with, ticked; vps, on a Rho before
-/// 3.19, is listed but can't be. Link links nas with workstation, then
+/// each machine workstation is linked with, ticked. Link links nas with workstation, then
 /// with mac; lab-gpu-1, asleep, once it wakes.
 #[test]
 fn a_new_machine_links_with_every_machine_another_is_linked_with() {
     let local = machine("workstation");
     let nas = machine("nas");
     let (mac, lab) = (machine("mac"), machine("lab-gpu-1"));
-    let vps = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
-    vps.name_machine("vps");
-    for other in [&mac, &lab, &vps] {
+    for other in [&mac, &lab] {
         local.link_with(other);
     }
     local.set_link(&lab, &asleep(two_hours_ago()), None);
@@ -365,14 +356,8 @@ fn a_new_machine_links_with_every_machine_another_is_linked_with() {
             window.find("link-also-all").label(),
             Some("Also link nas with lab-gpu-1 and mac")
         );
-        for (row, checked, disabled) in [
-            ("link-also-mac", true, false),
-            ("link-also-lab-gpu-1", true, false),
-            ("link-also-vps", false, true),
-        ] {
-            let element = window.find(row);
-            assert_eq!(element.checked(), Some(checked), "{row}");
-            assert_eq!(element.disabled().unwrap_or(false), disabled, "{row}");
+        for row in ["link-also-mac", "link-also-lab-gpu-1"] {
+            assert_eq!(window.find(row).checked(), Some(true), "{row}");
         }
     });
     dialog_shots(&mut ui, "Link", "preview");
@@ -401,5 +386,4 @@ fn a_new_machine_links_with_every_machine_another_is_linked_with() {
     ui.wait_until("nas linked with lab-gpu-1 as it woke", |_, _, _| {
         nas.grant_to(&lab).is_some()
     });
-    assert_eq!(nas.grant_to(&vps), None, "vps can't be yet");
 }

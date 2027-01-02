@@ -29,15 +29,12 @@ pub(crate) const CANT_MOVE: &str = "Couldn't move the bot";
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct BotKey {
     pub(crate) machine: MachineId,
-    pub(crate) id: Option<BotId>,
+    pub(crate) id: BotId,
 }
 
 impl BotKey {
     pub(crate) fn element(&self, name: &str) -> SharedString {
-        match &self.id {
-            Some(id) => format!("{name}-{}-{}", self.machine, id.as_str()).into(),
-            None => name.to_owned().into(),
-        }
+        format!("{name}-{}-{}", self.machine, self.id.as_str()).into()
     }
 }
 
@@ -59,36 +56,20 @@ pub(crate) struct Entry {
     pub(crate) removal_waits: Option<String>,
 }
 
-type Roster = BTreeMap<Option<BotId>, Entry>;
+type Roster = BTreeMap<BotId, Entry>;
 
-fn roster(state: BotState, daemon: &Daemon) -> Roster {
-    if daemon.info().multiple_bots() {
-        state
-            .bots
-            .into_iter()
-            .map(|entry| {
-                (
-                    Some(entry.id),
-                    Entry {
-                        revision: Rc::new(()),
-                        bot: entry.bot,
-                        removal_waits: entry.removal_waits,
-                    },
-                )
-            })
-            .collect()
-    } else if state.bot.is_some() || state.removal_waits.is_some() {
-        BTreeMap::from([(
-            None,
+fn roster(state: BotState) -> Roster {
+    let entries = state.bots.into_iter().map(|entry| {
+        (
+            entry.id,
             Entry {
                 revision: Rc::new(()),
-                bot: state.bot,
-                removal_waits: state.removal_waits,
+                bot: entry.bot,
+                removal_waits: entry.removal_waits,
             },
-        )])
-    } else {
-        BTreeMap::new()
-    }
+        )
+    });
+    entries.collect()
 }
 
 /// Do not let a duplicate session acquire one bot's parent and another's open action.
@@ -127,13 +108,10 @@ fn remove_disputed_sessions(roster: &mut Roster) -> BTreeSet<String> {
 
 /// What is known of one connected machine's bot.
 pub(crate) enum Listing {
-    /// Its daemon is from before bots.
-    TooOld,
     Reading,
     /// Why it couldn't be read.
     Failed(SharedString),
-    /// The bot, if the machine has one, and why something of it isn't
-    /// deleted yet.
+    /// Its bots, and why something of one isn't deleted yet.
     Read(Roster),
 }
 
@@ -143,12 +121,12 @@ struct MachineBot {
     listing: Listing,
     ambiguous: BTreeSet<String>,
     /// The changes with no answer yet, each with its channel's id.
-    asked: Vec<(Option<BotId>, String, BotChannelChange)>,
+    asked: Vec<(BotId, String, BotChannelChange)>,
     /// Where the user put its bots, in turn, that its daemon hasn't
     /// answered. What it says of them meanwhile may be from before.
-    placing: VecDeque<(Option<BotId>, RowPlace)>,
+    placing: VecDeque<(BotId, RowPlace)>,
     /// The leads read, each by its bot and channel.
-    leads: HashMap<(Option<BotId>, String), ChannelLead>,
+    leads: HashMap<(BotId, String), ChannelLead>,
 }
 
 /// A channel's designated lead, which its daemon tells only when asked.
@@ -186,7 +164,7 @@ impl KnownBots {
             let (face, _) = FACES.into_iter().find(|(_, called)| *called == face)?;
             let key = BotKey {
                 machine: MachineId::remote(machine),
-                id: parts.next().filter(|v| !v.is_empty()).map(BotId::new),
+                id: BotId::new(parts.next().filter(|id| !id.is_empty())?),
             };
             Some((
                 key,
@@ -229,18 +207,11 @@ impl KnownBots {
         let lines = self.bots.iter().map(|(key, bot)| {
             let face = FACES.iter().find(|(face, _)| *face == bot.face);
             let (_, face) = face.unwrap_or(&FACES[0]);
-            let id = key
-                .id
-                .as_ref()
-                .map_or_default(|id| format!("\t{}", id.as_str()));
+            let id = key.id.as_str();
             let look = bot.look.as_ref().map_or_default(|look| {
-                let separator = if key.id.is_none() { "\t\t" } else { "\t" };
-                format!(
-                    "{separator}{}",
-                    serde_json::to_string(look).expect("bot look")
-                )
+                format!("\t{}", serde_json::to_string(look).expect("bot look"))
             });
-            format!("{}\t{face}\t{}{id}{look}", key.machine, bot.name)
+            format!("{}\t{face}\t{}\t{id}{look}", key.machine, bot.name)
         });
         self.db
             .set(Key::KnownBots, &lines.collect::<Vec<_>>().join("\n"));
@@ -317,14 +288,13 @@ impl Bots {
         self.known.bots.get(key)
     }
 
-    pub(crate) fn label(&self, machine: &MachineId, id: Option<&BotId>, name: &str) -> String {
-        let Some(id) = id else { return name.to_owned() };
+    pub(crate) fn label(&self, machine: &MachineId, id: &BotId, name: &str) -> String {
         let peers: Vec<_> = self
             .known
             .bots
             .iter()
             .filter(|(key, bot)| key.machine == *machine && bot.name.as_ref() == name)
-            .filter_map(|(key, _)| key.id.as_ref().map(BotId::as_str))
+            .map(|(key, _)| key.id.as_str())
             .collect();
         if peers.len() > 1 {
             format!("{name} · {}", ending(id.as_str(), &peers))
@@ -357,10 +327,7 @@ impl Bots {
         channel: Option<&str>,
         was: Option<&BotSession>,
     ) -> Option<BotSession> {
-        let known = matches!(
-            self.listing(&session.machine),
-            Some(Listing::Read(_) | Listing::TooOld)
-        );
+        let known = matches!(self.listing(&session.machine), Some(Listing::Read(_)));
         let previous = match was.map(|was| &was.seat) {
             Some(Seat::Channel { id, .. }) => Some(id.as_ref()),
             _ => None,
@@ -375,7 +342,7 @@ impl Bots {
         let current = self.owner(session);
         let owner = current
             .as_ref()
-            .filter(|key| prior.is_none_or(|before| before.id.is_none() || before == *key));
+            .filter(|key| prior.is_none_or(|before| before == *key));
         let bot = owner.and_then(|key| self.bot(key));
         let chat = bot.and_then(|bot| bot.chat.as_ref());
         let is_chat = chat.is_some_and(|chat| chat.as_str() == session.id.as_str());
@@ -393,9 +360,8 @@ impl Bots {
                 .entry(&session.machine)
                 .is_some_and(|on| on.ambiguous.contains(session.id.as_str()));
             let destination = active.or_else(|| {
-                let prior = prior.filter(|key| {
-                    key.id.is_some()
-                        && previous == Some(id)
+                let prior = prior.filter(|_| {
+                    previous == Some(id)
                         && current.is_none()
                         && !disputed
                         && matches!(
@@ -421,7 +387,7 @@ impl Bots {
         Some(BotSession {
             name: bot
                 .zip(owner)
-                .map(|(bot, key)| self.label(&key.machine, key.id.as_ref(), &bot.name).into()),
+                .map(|(bot, key)| self.label(&key.machine, &key.id, &bot.name).into()),
             owner: owner.or(prior).cloned(),
             face: bot.map_or_else(|| BotFace::default().into(), Portrait::from),
             seat,
@@ -450,12 +416,12 @@ impl Bots {
         self.entry(machine).map(|entry| &entry.listing)
     }
 
-    /// Whether `machine` said what bot it has, if any, or can't.
+    /// Whether `machine` said what bots it has, or can't.
     pub(crate) fn is_read(&self, machine: &MachineId) -> bool {
         !matches!(self.listing(machine), Some(Listing::Reading) | None)
     }
 
-    pub(crate) fn live(&self, machine: &MachineId) -> impl Iterator<Item = (&Option<BotId>, &Bot)> {
+    pub(crate) fn live(&self, machine: &MachineId) -> impl Iterator<Item = (&BotId, &Bot)> {
         let roster = match self.listing(machine) {
             Some(Listing::Read(roster)) => Some(roster),
             _ => None,
@@ -469,7 +435,7 @@ impl Bots {
     pub(crate) fn known(&self) -> impl Iterator<Item = &MachineId> {
         self.machines
             .iter()
-            .filter(|entry| matches!(entry.listing, Listing::Read(_) | Listing::TooOld))
+            .filter(|entry| matches!(entry.listing, Listing::Read(_)))
             .map(|entry| &entry.id)
     }
 
@@ -495,22 +461,10 @@ impl Bots {
             .map_or_default(|entry| Rc::downgrade(&entry.revision))
     }
 
-    pub(crate) fn can_edit_look(&self, key: &BotKey) -> bool {
-        self.entry(&key.machine)
-            .is_some_and(|on| on.daemon.info().bot_look())
-    }
-
-    pub(crate) fn edit_label(&self, key: &BotKey) -> &'static str {
-        if self.can_edit_look(key) {
-            "Edit…"
-        } else {
-            "Rename…"
-        }
-    }
-
     pub(crate) fn client(&self, key: &BotKey) -> Option<BotClient> {
         self.bot(key)?;
-        self.entry(&key.machine)?.daemon.bot_client(key.id.clone())
+        let entry = self.entry(&key.machine)?;
+        Some(entry.daemon.bot_client(key.id.clone()))
     }
 
     pub(crate) fn removal_waits(&self, key: &BotKey) -> Option<&str> {
@@ -646,7 +600,7 @@ impl Bots {
         }
     }
 
-    /// What changes with `channel`'s lead; `None` for a Rho without leads.
+    /// What changes with `channel`'s lead, while the channel is known.
     fn lead_revision(&self, key: &BotKey, channel: &str) -> Option<&str> {
         let approval = self.channel(key, channel)?.work_approval.as_ref()?;
         Some(&approval.revision)
@@ -728,23 +682,16 @@ impl Bots {
         cx: &mut Context<'_, Self>,
     ) {
         self.forget(machine, cx);
-        let keeps = daemon.info().keeps_bot();
         self.machines.push(MachineBot {
             id: machine.clone(),
             daemon: daemon.clone(),
             ambiguous: BTreeSet::new(),
-            listing: if keeps {
-                Listing::Reading
-            } else {
-                Listing::TooOld
-            },
+            listing: Listing::Reading,
             asked: Vec::new(),
             placing: VecDeque::new(),
             leads: HashMap::new(),
         });
-        if keeps {
-            Self::follow(machine, daemon, cx);
-        }
+        Self::follow(machine, daemon, cx);
     }
 
     /// Asks again each machine whose bot couldn't be read.
@@ -801,7 +748,7 @@ impl Bots {
     ) {
         let mut machines = self.machines.iter_mut();
         if let Some(entry) = machines.find(|entry| entry.id == *machine) {
-            let mut roster = roster(state, &entry.daemon);
+            let mut roster = roster(state);
             entry.ambiguous = remove_disputed_sessions(&mut roster);
             if let Listing::Read(old) = &entry.listing {
                 for (id, new) in &mut roster {
@@ -894,15 +841,13 @@ impl Bots {
         }
         cx.notify();
         let (id, place) = entry.placing.front()?;
-        Some((entry.daemon.bot_client(id.clone())?, place.clone()))
+        Some((entry.daemon.bot_client(id.clone()), place.clone()))
     }
 
     /// Where the user put `machine`'s bot `id`, until its daemon answers.
-    pub(crate) fn placing(&self, machine: &MachineId, id: Option<&BotId>) -> Option<&RowPlace> {
+    pub(crate) fn placing(&self, machine: &MachineId, id: &BotId) -> Option<&RowPlace> {
         let mut moves = self.entry(machine)?.placing.iter().rev();
-        moves
-            .find(|(of, _)| of.as_ref() == id)
-            .map(|(_, place)| place)
+        moves.find(|(of, _)| of == id).map(|(_, place)| place)
     }
 
     /// Asks for `change` of `channel`, unless just that is on its way. What

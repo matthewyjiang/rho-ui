@@ -194,8 +194,6 @@ pub struct Grouping<'a> {
     pub timeline: &'a Timeline,
     /// Whether the chat hides work and child cards.
     pub plain_chat: bool,
-    /// Whether to join parts of the same daemon turn.
-    pub tells_ends: bool,
     /// Presentation facts that the timeline alone cannot supply.
     pub view: &'a dyn View,
 }
@@ -204,7 +202,6 @@ impl std::fmt::Debug for Grouping<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Grouping")
             .field("plain_chat", &self.plain_chat)
-            .field("tells_ends", &self.tells_ends)
             .finish_non_exhaustive()
     }
 }
@@ -340,13 +337,7 @@ impl Grouping<'_> {
             turn if turn < turns => self.turn_start(turn, entries),
             _ => self.timeline.rows().len(),
         };
-        let joined = |turn: usize| {
-            if self.tells_ends {
-                self.timeline.joined(turn, entries)
-            } else {
-                turn..turn + 1
-            }
-        };
+        let joined = |turn: usize| self.timeline.joined(turn, entries);
         let mut turn = match self.timeline.turn_of(row) {
             Some(turn) => joined(turn),
             None => 0..0,

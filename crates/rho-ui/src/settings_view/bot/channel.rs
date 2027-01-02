@@ -320,15 +320,13 @@ impl ChannelSettings {
                     .map(|toggle| this.toggle(toggle)),
             )
             .collect();
-        // An older Rho has none.
-        let work = (!work.is_empty()).then(|| Section::named("Work").rows(work));
+        let work = Section::named("Work").rows(work);
         let access: Vec<_> = (this.access().into_iter())
             .map(|toggle| this.toggle(toggle))
             .collect();
         let access = (!access.is_empty()).then(|| Section::named(ACCESS).rows(access));
         let sections = (trouble.into_iter())
-            .chain(work)
-            .chain([this.people(), this.can_read()])
+            .chain([work, this.people(), this.can_read()])
             .chain(access);
         Destination::new()
             .groups(sections)
@@ -341,8 +339,7 @@ impl ChannelSettings {
         row([], move |_, window, cx| draw(&this, window, cx))
     }
 
-    /// What of its work the owner is asked about first, but for what this Rho
-    /// is too old to change.
+    /// What of its work the owner is asked about first.
     fn approvals(&self) -> Vec<Toggle> {
         let work = self.channel.work_approval.as_ref().map(|approval| Toggle {
             id: "work-approval",
@@ -364,7 +361,7 @@ impl ChannelSettings {
                 required: !approval.required,
             },
         });
-        self.of_this_rho([work, posts])
+        [work, posts].into_iter().flatten().collect()
     }
 
     /// What the bot may do there beyond answering, each a risk.
@@ -383,12 +380,7 @@ impl ChannelSettings {
             on: allowed,
             change: BotChannelChange::ShellAccess(!allowed),
         });
-        self.of_this_rho([web, shell])
-    }
-
-    fn of_this_rho(&self, toggles: [Option<Toggle>; 2]) -> Vec<Toggle> {
-        let known = toggles.into_iter().flatten();
-        known.filter(|_| self.key.id.is_some()).collect()
+        [web, shell].into_iter().flatten().collect()
     }
 
     fn toggle(self: &Rc<Self>, toggle: Toggle) -> SettingItem {

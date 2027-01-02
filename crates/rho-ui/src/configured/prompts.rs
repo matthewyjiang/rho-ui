@@ -9,7 +9,7 @@ use rho_ui_core::{
     PromptTemplateSource,
 };
 
-use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
+use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
 use crate::machines::MachineId;
 
 /// One of the user's global files.
@@ -47,10 +47,7 @@ impl Configured {
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<Result<InstructionsFileGetResponse, DaemonError>>> {
         let daemon = self.entry(machine)?.daemon.clone();
-        Some(cx.spawn(async move |_, _| {
-            let read = daemon.instructions_file().await?;
-            read.ok_or_else(too_old)
-        }))
+        Some(cx.spawn(async move |_, _| daemon.instructions_file().await))
     }
 
     /// Writes `text` over `machine`'s global instructions at `revision`
@@ -85,7 +82,7 @@ impl Configured {
         let daemon = self.entry(machine)?.daemon.clone();
         let machine = machine.clone();
         Some(cx.spawn(async move |this, cx| {
-            let listed = daemon.prompt_templates(None).await?.ok_or_else(too_old)?;
+            let listed = daemon.prompt_templates(None).await?;
             let find = |is: &dyn Fn(&PromptTemplate, &str) -> bool| {
                 let mut templates = listed.templates.iter();
                 templates.find(|template| match &template.source {
@@ -138,7 +135,7 @@ impl Configured {
         let daemon = self.entry(machine)?.daemon.clone();
         let machine = machine.clone();
         Some(cx.spawn(async move |this, cx| {
-            let prompts = daemon.model_prompts().await?.ok_or_else(too_old)?.prompts;
+            let prompts = daemon.model_prompts().await?.prompts;
             if file.is_some_and(|file| prompts.iter().all(|it| it.file != file)) {
                 let _ = this.update(cx, |this, cx| this.read_again(&machine, None, cx));
             }

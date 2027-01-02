@@ -11,7 +11,7 @@ use std::{
 use rho_ui_core::{
     end_key, end_replaced_key,
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, HostMethods, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
     CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DeviceClientId,
     DevicePushRegisterParams, DevicePushRegisterResponse, KeyThere, PairError, PairingCode,
@@ -29,7 +29,7 @@ const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
 #[cfg(feature = "keychain")]
 const DEVBOX: &str = "devbox";
 
-/// Only a daemon advertising direct limits gets the opt-in, on both reads.
+/// A paired machine asks for direct limits, on both reads.
 /// Its monitor remains anonymous even alongside an authorized direct provider.
 #[test]
 fn a_paired_machine_refreshes_direct_limits_without_exposing_the_local_monitor() {
@@ -87,10 +87,10 @@ fn a_paired_machine_refreshes_direct_limits_without_exposing_the_local_monitor()
     });
 }
 
-/// Without the opt-in even a bridge forwarding a machine socket's full reply
-/// must not expose local sources or account detail to a paired client.
+/// Even a bridge forwarding a machine socket's full reply must not expose
+/// account detail of the proxy's monitor to a paired client.
 #[test]
-fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
+fn a_proxys_monitor_on_a_bridge_stays_anonymous() {
     use rho_ui_core::{
         fake_daemon::{LimitsSection, LimitsSectionId},
         LimitsError, LimitsOrigin, LimitsProxyProvider, LimitsProxyWindow, LimitsSample,
@@ -99,13 +99,6 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     block_on(async {
-        let (device, _events) = Daemon::connect(target(bridge.address()))
-            .await
-            .expect("device");
-        assert_eq!(
-            device.provider_limits().await.unwrap_err(),
-            LimitsError::Denied
-        );
         // Drop the stamp to simulate a server sending unfiltered answers.
         bridge.as_before_3_12();
         let (relay, _relay_events) = Daemon::connect(target(bridge.address()))
@@ -116,13 +109,6 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
             "CLIProxyAPI (daemon)".into(),
         );
         proxy.refreshable = true;
-        let mut local = proxy.clone();
-        local.id = LimitsSectionId::new("claude-code".into());
-        fake.answer_limits(vec![local, proxy.clone()]);
-        assert_eq!(
-            relay.provider_limits().await.unwrap_err(),
-            LimitsError::Denied
-        );
         fake.answer_limits(vec![proxy.clone()]);
         let row = relay
             .provider_limits()
@@ -260,10 +246,7 @@ fn keychain_with(token: &str) -> Keychain {
 /// networks.)
 #[test]
 fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
-    let fake = FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     block_on(async {
         let (daemon, _events) = within(
@@ -286,10 +269,6 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
         .compression
         .is_empty();
         assert_eq!(bridge.binary_frames() > 0, offered, "zstd when offered");
-        assert!(
-            !daemon.info().serves_host(),
-            "a daemon without host calls has its sessions alone"
-        );
 
         let refused = |target: BridgeTarget| async move {
             match Daemon::connect(DaemonTarget::Bridge(target)).await {
@@ -347,10 +326,7 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
 /// go on. One the bridge takes no more is gone.
 #[test]
 fn only_the_clients_own_key_is_ended() {
-    let fake = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     let at = bridge.address();
     let pair = |name: &str, client| {
@@ -375,10 +351,7 @@ fn only_the_clients_own_key_is_ended() {
         for not_mine in [theirs, whole] {
             assert_eq!(end(not_mine, None).await, KeyThere::Stays);
         }
-        let elsewhere = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let elsewhere = FakeDaemon::start(Script::default());
         let elsewhere = Some(elsewhere.daemon_id());
         assert_eq!(end(mine.clone(), elsewhere).await, KeyThere::Stays);
         assert_eq!(bridge.devices(), everyone);
@@ -394,12 +367,7 @@ fn only_the_clients_own_key_is_ended() {
 /// where the new one opens another, or none.
 #[test]
 fn a_replaced_key_goes_only_to_its_own_daemon() {
-    let daemon = || {
-        FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        })
-    };
+    let daemon = || FakeDaemon::start(Script::default());
     let (fake, elsewhere) = (daemon(), daemon());
     let known = fake.daemon_id();
     let there = FakeBridge::set_up(&elsewhere, TOKEN);
@@ -686,10 +654,10 @@ fn a_code_redeems_once_for_a_token_of_the_devices_own() {
     assert_eq!(redeemed(bridge.address(), &fresh), Err(PairError::TooOld));
 }
 
-/// A daemon that serves host calls says its machine in the hello's answer
-/// (rho 3.12): the connection knows its home, and its host calls know the
-/// machine, with no `rho/host/info` round trip after the hello. One before
-/// 3.12 is asked: by the connect, then by the host calls' first use.
+/// A daemon says its machine in the hello's answer (rho 3.12): the connection
+/// knows its home, and its host calls know the machine, with no
+/// `rho/host/info` round trip after the hello. One before 3.12 is asked: by
+/// the connect, then by the host calls' first use.
 #[test]
 fn the_machine_comes_with_the_hello() {
     for (before_3_12, asked) in [(false, 0), (true, 2)] {
@@ -709,7 +677,7 @@ fn the_machine_comes_with_the_hello() {
             .await
             .expect("the fake daemon answers through the bridge");
             assert_eq!(daemon.info().home(), Some(home.path()));
-            let host = daemon.host().expect("a daemon that serves host calls");
+            let host = daemon.host();
             let info = within(WAIT, "the machine", host.info())
                 .await
                 .expect("its machine");

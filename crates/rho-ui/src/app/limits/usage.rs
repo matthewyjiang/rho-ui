@@ -176,7 +176,6 @@ impl Batch {
                 Some(read) => match &read.result {
                     None => ("loading", "Loading…"),
                     Some(Err(UsageError::Denied)) => ("denied", "Access denied"),
-                    Some(Err(UsageError::Unsupported)) => ("unsupported", "Usage not supported"),
                     Some(Err(UsageError::Unavailable)) => ("unavailable", "Usage unavailable"),
                     Some(Ok(home)) if !report.include(home) => ("drift", "Different hours"),
                     Some(Ok(_)) => {

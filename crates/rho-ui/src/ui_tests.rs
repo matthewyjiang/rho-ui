@@ -35,12 +35,11 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
-        LongReplies, Pose, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
-        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, OTHER_KEY_AUTH, PULL_REQUEST_BODY,
-        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
-        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
-        WORKFLOW_ERROR,
+        report, write_program, Acted, Answers, FakeCheck, FakeDaemon, FakeUpdate, LongReplies,
+        Pose, Script, Started, TuiJob, COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH,
+        OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY,
+        SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY,
+        WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -59,14 +58,13 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 use crate::{
     app::{LaunchConfig, LaunchDir, RhoApp},
     attention::Notifier,
-    folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
         picture::{self, test::serve_pictures},
         Listing,
     },
     machines::{MachineId, MachineStatus, Place, RemoteMachine, SessionKey, Targets},
     projects::Projects,
-    pull_requests::{Serving, Shown, Which},
+    pull_requests::{Shown, Which},
     rho_install::Offer,
     right_panel::{PanelLayout, Surface, TerminalView, SYMBOLS_FONT},
     settings::{Appearance, SendKey, Settings, SmoothScroll, UiScale},
@@ -2952,15 +2950,14 @@ fn a_mark_set_elsewhere_moves_a_followed_session() {
     });
 }
 
-/// A daemon from before marks lists its sessions by age alone, and a move
-/// it can't save is undone with an error.
+/// A move the daemon can't save is undone with an error.
 #[test]
-fn a_daemon_from_before_marks_refuses_a_move() {
+fn a_refused_move_is_undone() {
     let script = Script {
-        session_lists: SessionLists::Plain,
+        refuses_marks: true,
         ..Script::default()
     };
-    let mut ui = Harness::start_with("marks-unserved", script, &[]);
+    let mut ui = Harness::start_with("marks-refused", script, &[]);
     ui.wait_until("the settled entry", |window, _, _| {
         is_visible(window, "toggle-settled")
     });
@@ -5438,48 +5435,23 @@ fn a_wheel_notch_glides() {
     }
 }
 
-/// Writes a `rho` at `path` like [`write_fake_rho`]'s, with 3.2.0 out
-/// until an update ran, whose `update` creates `updating` beside it, then
-/// waits for the file `go` there before it creates `updated` and ends: a
-/// test acts meanwhile, as a daemon does while `rho update` waits for it.
-fn write_gated_rho(path: &Path) {
-    let script = r#"#!/bin/sh
-dir=$(dirname "$0")
-case $1 in
-  --version) echo "rho 3.1.0" ;;
-  update)
-    if [ "$2" = --check ]; then
-      if [ -e "$dir/updated" ]; then a=false; else a=true; fi
-      printf '{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}\n' "$a"
-    else
-      touch "$dir/updating"
-      while [ ! -e "$dir/go" ]; do sleep 0.01; done
-      touch "$dir/updated"
-    fi ;;
-esac
-"#;
-    write_program(path, script);
-}
-
-/// Update, clicked with nothing open on a daemon from before rho 3.11,
-/// which can't update rho, runs `rho update`, which has the daemon restart
-/// into the new rho while it still runs, as rho does once nothing would be
-/// cut short: rho-ui expected that, and connects again by itself. Once
-/// the daemon finds a newer program waiting on work, Restart now restarts
+/// Update, clicked with nothing open, has the daemon update rho and restart
+/// into it: rho-ui expected that, and connects again by itself. Once the
+/// daemon finds a newer program waiting on work, Restart now restarts
 /// it, and rho-ui follows its open sessions again, the one on screen and
 /// the one with work under way, so the daemon carries on its turn.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_gated_rho(&rho);
+    let rho = updates::write_updatable_rho(dir.path());
     let script = Script {
         tui_job: TuiJob::Running,
-        host: HostMethods::Missing,
         ..Script::default()
     };
     let daemon = FakeDaemon::start(script);
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
+    daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
+    daemon.hold(Answers::Updates);
     keep(&daemon, &["s1", "old"]);
     let machines = Machines {
         rho: Some(rho),
@@ -5495,20 +5467,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.shot("choosing");
 
     ui.click("updates-update");
-    wait_for_file(&mut ui, &dir.path().join("updating"), "rho update to start");
-    let hellos = ui.fake().hellos();
-    ui.fake().restart();
-    ui.wait_for_daemon("rho-ui back", |daemon| daemon.hellos() == hellos + 1);
-    ui.wait_until("connected while rho updates", |window, cx, app| {
-        matches!(
-            app.machine_status(&MachineId::local(), cx),
-            Some(MachineStatus::Ready { .. })
-        ) && !is_visible(window, "retry-local")
-    });
-    assert!(
-        !dir.path().join("updated").exists(),
-        "rho update still runs: rho-ui didn't wait for its end"
-    );
+    ui.wait_for_daemon("the update to start", |daemon| daemon.updates() == 1);
     ui.shot("installing");
     ui.click("updates-hide");
     close_dialogs(&mut ui);
@@ -5517,12 +5476,11 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
             && matches!(entry(app, cx), Some(UpdatesEntry::Updating { .. }))
     });
     ui.shot("updating");
-    std::fs::write(dir.path().join("go"), "").expect("the gate");
+    ui.fake().release(Answers::Updates);
     ui.wait_until("the update installed and checked again", |_, cx, app| {
         app.rho_offer(&MachineId::local(), cx).is_none()
             && entry(app, cx) == Some(UpdatesEntry::UpToDate)
     });
-    assert!(dir.path().join("updated").exists(), "rho update ran");
     ui.shot("up-to-date");
     // The restart already happened: a stop now is no restart to wait for,
     // and rho-ui doesn't start the daemon again.
@@ -5542,7 +5500,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.wait_for_daemon("tui-1 attached", |daemon| daemon.attaches(TUI_SESSION) == 1);
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
-    ui.fake().replace_program("3.2.0", 2);
+    ui.fake().replace_program("3.3.0", 2);
     // Its status is asked now and then, on the app's clock.
     advance_until(&mut ui, UPGRADE_STEP, "the restart offer", |ui| {
         let app = ui.app.clone();
@@ -5916,6 +5874,7 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
         clients: 0,
     };
     daemon.speak_older_protocol(cost, &dir.path().join("never"));
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
     // The update replaces it with a daemon of rho-ui's protocol.
     daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
     let machines = Machines {
@@ -5992,19 +5951,6 @@ fn upgrade_waits(ui: &mut Harness, version: &str) {
             )
         })
     });
-}
-
-/// Waits for the file at `path` to be there, as a fake program makes it.
-fn wait_for_file(ui: &mut Harness, path: &Path, what: &str) {
-    ui.poll(
-        WAIT,
-        what,
-        |ui| {
-            ui.frame();
-            path.exists()
-        },
-        Harness::labels_seen,
-    );
 }
 
 /// What the footer's Updates entry says, if it shows.
@@ -6265,26 +6211,6 @@ fn the_sidebar_follows_pushed_jobs_without_asking_again() {
     );
 }
 
-/// A daemon from before rho 3.10 pushes nothing, so the sidebar asks it
-/// again on a timer.
-#[test]
-fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
-    let script = Script {
-        tui_job: TuiJob::Running,
-        jobs: JobLists::Polled,
-        ..Script::default()
-    };
-    let mut ui = Harness::start_with("jobs-polled", script, &[]);
-    ui.wait_until("the running job", |window, _, _| {
-        says(window, "session-local-tui-1", "Working")
-    });
-    ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
-    advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the turn over", |ui| {
-        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
-    });
-    assert!(ui.fake().job_lists() > 1, "the list asked for again");
-}
-
 /// A steer opens a turn of its own, as the session's replay shows it: the
 /// turn it joined stops there, timed, and the steer's runs on.
 #[test]
@@ -6403,18 +6329,24 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
 }
 
 /// Background work a session waits on that ends with no turn to say so,
-/// as when the session holds its results, ends the row's wait: with the
-/// clock standing still where the session's job says so, and from an older
-/// daemon once the sidebar next reads the sessions' background work.
+/// as when the session holds its results, ends the row's wait, with the
+/// clock standing still: the session's job says so.
 #[test]
 fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
-    work_ends_with_no_turn("background-held", JobLists::Pushed, Duration::ZERO);
-    let poll = rho_ui_core::JobFeed::POLL;
-    work_ends_with_no_turn(
-        "background-held-older",
-        JobLists::PushedWithoutActivity,
-        poll,
-    );
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("background-held", script);
+    ui.wait_until("the running job", |window, _, _| {
+        says(window, "session-local-tui-1", "Working")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.open_working();
+    ui.wait_for_label("session-local-tui-1-status", "Waiting");
+    ui.fake()
+        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
+    ui.wait_for_label("session-local-tui-1-status", "Done");
 }
 
 /// Such work ends the wait too while a session it started works, so its own
@@ -6459,26 +6391,6 @@ fn awaited_work_that_ends_unsaid_ends_the_wait_on_a_busy_machine() {
     // The clock stands still: a quiet spell would end the wait anyway.
     ui.wait_until("the wait over", |window, _, _| {
         says(window, "session-local-tui-1", "Done")
-    });
-}
-
-fn work_ends_with_no_turn(name: &'static str, jobs: JobLists, step: Duration) {
-    let script = Script {
-        tui_job: TuiJob::Running,
-        jobs,
-        ..Script::default()
-    };
-    let mut ui = Harness::start(name, script);
-    ui.wait_until("the running job", |window, _, _| {
-        says(window, "session-local-tui-1", "Working")
-    });
-    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
-    ui.open_working();
-    ui.wait_for_label("session-local-tui-1-status", "Waiting");
-    ui.fake()
-        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
-    advance_until(&mut ui, step, "the wait over", |ui| {
-        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });
 }
 
@@ -7882,17 +7794,7 @@ fn open_pr_session(
     gh: Option<&StubGh>,
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
-    open_pr_session_on(name, Script::default(), gh, open)
-}
-
-/// [`open_pr_session`], on a daemon that does as `script` says.
-fn open_pr_session_on(
-    name: &'static str,
-    script: Script,
-    gh: Option<&StubGh>,
-    open: impl FnOnce(&FakeDaemon, &SessionId),
-) -> (Harness, SessionKey) {
-    let daemon = FakeDaemon::start(script);
+    let daemon = FakeDaemon::start(Script::default());
     if let Some(gh) = gh {
         gh.install(&daemon);
     }
@@ -8683,51 +8585,6 @@ fn a_turn_end_reads_the_pr_afresh_and_refresh_lists_forges() {
     );
 }
 
-/// A daemon from before pull requests is asked once a connection: its
-/// rows have no marks and its panel says to update rho, and it is asked
-/// again only once it reconnects.
-#[test]
-fn an_older_daemon_serves_no_pull_requests() {
-    let script = Script {
-        pull_requests: PullRequestMethods::Unserved,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("pull-request-unserved", script);
-    let local = MachineId::local();
-    ui.wait_until("the daemon's refusal", |_, cx, app| {
-        app.pull_requests().read(cx).serving(&local) == Some(Serving::Unserved)
-    });
-    assert_eq!(ui.fake().pull_request_lists(), 1);
-
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
-    ui.click("session-local-old");
-    ui.wait_for_session("old", |_| true);
-    ui.toggle_panel_key();
-    ui.click("open-surface-pull-request");
-    ui.wait_until("the advice to update rho", |window, _, _| {
-        is_visible(window, "pull-request-unserved")
-    });
-    ui.act(|window, _| assert!(!is_visible(window, "session-local-old-pr")));
-    ui.shot("panel");
-
-    ui.cx.advance_clock(Duration::from_mins(3));
-    ui.frame();
-    let old = SessionKey::local("old");
-    assert_eq!(ui.fake().pull_request_lists(), 1, "asked once");
-    assert_eq!(
-        shows(&ui, &old),
-        Vec::<PullRequestRead>::new(),
-        "and never to show"
-    );
-
-    ui.fake().restart();
-    ui.wait_for_daemon("a list on the next connection", |fake| {
-        fake.pull_request_lists() == 2
-    });
-}
-
 /// The Diff surface shows the uncommitted changes where the session on
 /// screen works, read through its machine's daemon, and reads them again
 /// when the session's turn ends; past 8 MiB it shows the whole files that
@@ -8883,73 +8740,6 @@ fn the_files_surface_opens_the_sessions_files() {
             "the folder stays open"
         );
     });
-}
-
-/// A machine whose rho is older than 3.11 has no host calls, so the Files
-/// surface says which rho it needs in place of the files.
-#[test]
-fn files_need_rho_3_11() {
-    let folder = tempfile::tempdir().unwrap();
-    std::fs::write(folder.path().join("README.md"), "# Hi\n").unwrap();
-    let daemon = FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    });
-    keep(&daemon, &["s1"]);
-    let mut ui = Harness::open_with(
-        "files-older-rho",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            dir: Some(LaunchDir::Given(folder.path().to_path_buf())),
-            ..Machines::default()
-        },
-    );
-    ui.choose_new("Session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
-    ui.send("background");
-    ui.wait_for_session("the session", |_| true);
-    ui.toggle_panel_key();
-    ui.click("open-surface-files");
-    ui.wait_until("rho 3.11 asked for", |window, cx, app| {
-        let label = app.machine_list().read(cx).label(&MachineId::local());
-        matches!(
-            app.files_failure(cx),
-            Some(ReadError::NoHost(NoHost::Older { machine, version, .. }))
-                if machine == label && version == OLDER_RHO
-        ) && is_visible(window, "files-refresh")
-            && !is_visible(window, "files-entry-README.md")
-    });
-    ui.shot("files");
-}
-
-/// A machine whose rho serves host calls but runs no terminal (3.11) says
-/// which rho the terminal needs in its place, and starts no shell.
-#[test]
-fn the_terminal_needs_rho_3_12() {
-    let mut ui = Harness::start(
-        "terminal-older-rho",
-        Script {
-            host: HostMethods::NoShell,
-            ..Script::default()
-        },
-    );
-    ui.choose_new("Session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
-    ui.send("background");
-    ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
-    ui.toggle_panel_key();
-    ui.click("open-surface-terminal");
-    ui.wait_until("rho 3.12 asked for", |window, cx, app| {
-        matches!(
-            app.no_shell(&MachineId::local(), cx),
-            Some(NoHost::Older { version, needs, .. })
-                if version == RHO_WITHOUT_SHELL && needs == SHELL_RHO
-        ) && is_visible(window, "terminal-error")
-            && !is_visible(window, "terminal")
-    });
-    assert_eq!(ui.daemon.as_ref().map(FakeDaemon::running_shells), Some(0));
-    ui.shot("notice");
 }
 
 /// The Terminal surface runs a shell in the session's folder: what the
@@ -11588,8 +11378,9 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.click("add-machine");
     add_setup::leave_setup(&mut ui);
     ui.wait_until("the box's sessions", |window, _, _| {
-        is_visible(window, "session-box-s1") && is_visible(window, "remove-machine-box")
+        is_visible(window, "session-box-s1")
     });
+    sync::reveal(&mut ui, "remove-machine-box");
     ui.cx.update(|cx| {
         let hosts: Vec<String> = cx
             .global::<Settings>()
@@ -11744,6 +11535,7 @@ fn a_model_setting_picks_from_the_daemons_models() {
             model: model.to_owned(),
         }))
     };
+    sync::reveal(&mut ui, picker);
     ui.wait_until("the default model picked", shows("Small"));
 
     // Opens the picker and clicks `model`'s row once it is listed.

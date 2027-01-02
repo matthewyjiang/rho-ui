@@ -96,7 +96,7 @@ impl SettingsView {
             .configured
             .read(cx)
             .reading(&self.machine(cx))
-            .is_some_and(|read| !matches!(read.extensions, Answer::TooOld))
+            .is_some()
     }
 
     pub(super) fn extensions_page(&mut self, cx: &Context<'_, Self>) -> Destination {
@@ -109,10 +109,6 @@ impl SettingsView {
         let machine = &head.spot.machine;
         let inventory = match &head.reading.extensions {
             Answer::Listed(entries) => entries,
-            Answer::TooOld => {
-                let status = super::configured::too_old(&head.shown(), "extensions");
-                return head.page([Section::new().item(status)]);
-            }
             Answer::Failed(error) => {
                 let error = format!("Couldn't load extensions: {error}");
                 let machine = machine.clone();

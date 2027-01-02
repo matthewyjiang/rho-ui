@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::machines::{fit, Fit};
+use rho_ui_core::fake_daemon::FakeCheck;
 
 /// A Rho older than any rho-ui from now on needs.
 const OLDER: &str = "3.29.0";
@@ -56,6 +57,9 @@ esac
     );
     let daemon = FakeDaemon::start(Script::default());
     daemon.run_version(running);
+    if let Check::Out(latest) | Check::Refused(latest) = check {
+        daemon.answer_update_checks(FakeCheck::Latest(latest.to_owned()));
+    }
     daemon.run_another_build(RestartCost {
         in_progress: 0,
         clients: 0,

@@ -235,8 +235,6 @@ enum Linkable {
     Asleep,
     /// Rho UI doesn't reach it now, and it isn't asleep.
     Unreached,
-    /// Its Rho can't link machines.
-    TooOld,
     /// Rho UI doesn't have it.
     NotInRhoUi,
 }
@@ -255,14 +253,15 @@ impl Rules {
         let linkable = ids
             .iter()
             .map(|id| {
-                let linkable = if view.machines.links.links_machines(id, cx) {
+                let linkable = if view.machines.links.connected(id, cx) {
                     Linkable::Ready
+                } else if matches!(
+                    list::state(machines, id, cx),
+                    list::State(Presence::Asleep(_))
+                ) {
+                    Linkable::Asleep
                 } else {
-                    match list::state(machines, id, cx) {
-                        list::State(Presence::Online) => Linkable::TooOld,
-                        list::State(Presence::Asleep(_)) => Linkable::Asleep,
-                        _ => Linkable::Unreached,
-                    }
+                    Linkable::Unreached
                 };
                 (Item::Machine(id.clone()), (linkable, list::label(id, cx)))
             })
@@ -302,7 +301,6 @@ impl Rules {
                 Linkable::Ready => {}
                 Linkable::Asleep => return refuse(format!("Link when {name} is awake")),
                 Linkable::Unreached => return refuse(format!("Link once Rho UI reaches {name}")),
-                Linkable::TooOld => return refuse(format!("Update Rho on {name} first")),
                 Linkable::NotInRhoUi => return refuse(format!("Add {name} to Rho UI first")),
             }
         }
@@ -310,7 +308,6 @@ impl Rules {
             Some((Linkable::Ready, _)) => Verdict::Allow,
             Some((Linkable::Asleep, name)) => refuse(format!("Link when {name} is awake")),
             Some((Linkable::Unreached, name)) => refuse(format!("Link once Rho UI reaches {name}")),
-            Some((Linkable::TooOld, _)) => refuse("Update Rho there first".to_owned()),
             Some((Linkable::NotInRhoUi, name)) => refuse(format!("Add {name} to Rho UI first")),
             None => refuse(String::new()),
         }
@@ -553,7 +550,6 @@ pub(super) fn machine_graph(
         },
         labels,
     } = arranged;
-    let any_mesh = view.machines.links.any_links_machines(cx);
     let owing = Rc::new(view.owing(cx));
     let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
     let listed: HashMap<MachineId, Vec<PairedDevice>> = ids
@@ -589,8 +585,6 @@ pub(super) fn machine_graph(
                 let card = Card {
                     id,
                     item: &state,
-                    rules: &render_rules,
-                    any_mesh,
                     mcp: &shown,
                 };
                 marked(card.render(machines_entity.read(cx), cx), item, &owing, cx)
@@ -822,10 +816,6 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
 struct Card<'a> {
     id: &'a MachineId,
     item: &'a ItemState,
-    rules: &'a Rules,
-    /// Whether a machine's Rho links machines, so one whose can't is
-    /// worth saying so of.
-    any_mesh: bool,
     /// What the graph shows of the machines' MCP servers: its tag, and
     /// whether a client of its server is selected.
     mcp: &'a McpShown,
@@ -838,25 +828,15 @@ impl Card<'_> {
     /// and one already linked says so. In the ring colour while a client
     /// of its MCP server is selected.
     fn render(self, machines: &Machines, cx: &App) -> AnyElement {
-        let Self {
-            id,
-            item,
-            rules,
-            any_mesh,
-            mcp,
-        } = self;
+        let Self { id, item, mcp } = self;
         let theme = cx.theme();
         let state = list::state(machines, id, cx);
-        let this = Item::Machine(id.clone());
         let asleep = matches!(state, State(Presence::Asleep(_)));
-        let linkable = rules.linkable.get(&this).map(|(linkable, _)| linkable);
         let refused = matches!(item.connect, Some(ConnectRole::Target(Verdict::Refuse(_))));
-        let too_old = state.online() && matches!(linkable, Some(Linkable::TooOld)) && any_mesh;
         let (words, color): (Option<SharedString>, Hsla) = match &item.connect {
             Some(ConnectRole::Target(Verdict::Refuse(why))) => {
                 (Some(why.clone()), theme.muted_foreground)
             }
-            _ if too_old => (Some("Update Rho to link".into()), theme.warning),
             _ if state.online() && id.is_local() => {
                 (THIS_MACHINE_TAG.map(Into::into), state.text_color(cx))
             }
@@ -869,7 +849,7 @@ impl Card<'_> {
         // card's label.
         let brief = item.detail() == Detail::Brief;
         let named = !(brief && refused);
-        let flag = brief && (too_old || state.wrong() || asleep);
+        let flag = brief && (state.wrong() || asleep);
         let flagged = words
             .clone()
             .filter(|_| flag)

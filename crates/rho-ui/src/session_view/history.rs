@@ -101,9 +101,6 @@ enum Tree {
     /// session, and it is read again at the session's next change.
     Failed,
     Read(Rc<SessionTree>),
-    /// The daemon serves no tree, as rho older than 3.9: asked again only
-    /// once attached again, as after an upgrade.
-    Unserved,
     /// The daemon refuses this session's tree, saying why: asked again only
     /// once attached again.
     Refused(String),
@@ -113,7 +110,7 @@ impl Tree {
     fn read(&self) -> Option<&SessionTree> {
         match self {
             Self::Read(tree) => Some(tree),
-            Self::Unread | Self::Failed | Self::Unserved | Self::Refused(_) => None,
+            Self::Unread | Self::Failed | Self::Refused(_) => None,
         }
     }
 }
@@ -158,8 +155,6 @@ pub(crate) enum HistoryShown {
     Waiting,
     /// The last read failed; it is read again at the session's next change.
     Failed,
-    /// This machine's rho serves no tree.
-    Unserved,
     /// The daemon refuses this session's tree, saying why.
     Refused(SharedString),
     Read {
@@ -192,8 +187,7 @@ impl HistoryShown {
             (Self::Subagent, Self::Subagent)
             | (Self::Reading, Self::Reading)
             | (Self::Waiting, Self::Waiting)
-            | (Self::Failed, Self::Failed)
-            | (Self::Unserved, Self::Unserved) => true,
+            | (Self::Failed, Self::Failed) => true,
             _ => false,
         }
     }
@@ -286,9 +280,9 @@ impl Back {
     /// machine no longer has. When the machine can't say, all stay.
     async fn without_gone(daemon: &Daemon, prompt: Prompt) -> Self {
         let paths: Vec<String> = prompt.attachments().iter().filter_map(sent_path).collect();
-        let there = match daemon.host() {
-            Some(host) if !paths.is_empty() => host.is_file(&paths).await.unwrap_or_default(),
-            _ => Vec::new(),
+        let there = match paths.as_slice() {
+            [] => Vec::new(),
+            paths => daemon.host().is_file(paths).await.unwrap_or_default(),
         };
         let mut there = there.into_iter();
         let mut gone = Vec::new();
@@ -422,7 +416,6 @@ impl SessionView {
             }
             Tree::Unread => HistoryShown::Waiting,
             Tree::Failed => HistoryShown::Failed,
-            Tree::Unserved => HistoryShown::Unserved,
             Tree::Refused(why) => HistoryShown::Refused(why.clone().into()),
             Tree::Read(tree) => HistoryShown::Read {
                 tree: Rc::clone(tree),
@@ -474,7 +467,7 @@ impl SessionView {
     /// The view attached to the session again, perhaps to a daemon that
     /// now serves its tree.
     pub(super) fn history_attached(&mut self, cx: &mut Context<'_, Self>) {
-        if matches!(self.history.tree, Tree::Unserved | Tree::Refused(_)) {
+        if matches!(self.history.tree, Tree::Refused(_)) {
             self.history.tree = Tree::Unread;
         }
         self.rail.ask_again();
@@ -493,8 +486,8 @@ impl SessionView {
             return;
         }
         let idle = matches!(self.history.phase, Phase::Idle);
-        let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
-        if !self.has_tree() || unserved {
+        let refused = matches!(self.history.tree, Tree::Refused(_));
+        if !self.has_tree() || refused {
             return;
         }
         if !self.history.stale || !idle || !self.rests() {
@@ -512,10 +505,6 @@ impl SessionView {
                         history.stale = false;
                         history.tree = Tree::Read(Rc::clone(&tree));
                         this.rail.read(tree);
-                    }
-                    Err(TreeError::Unserved) => {
-                        history.stale = false;
-                        history.tree = Tree::Unserved;
                     }
                     Err(TreeError::Refused(why)) => {
                         history.stale = false;

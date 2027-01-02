@@ -110,19 +110,17 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
 
 /// Updating rho over ssh has the daemon there do it, saying how it goes,
 /// also one that refuses rho-ui for being older; `rho update`, which says
-/// nothing, runs only where the daemon is from before rho 3.11.
+/// nothing, runs only where no daemon answers.
 #[cfg(unix)]
 #[test]
 fn an_update_over_ssh_goes_through_the_daemon_that_can() {
     use futures::{channel::mpsc, StreamExt as _};
     use rho_ui_core::{
-        fake_daemon::{FakeDaemon, FakeUpdate, HostMethods, Script},
+        fake_daemon::{FakeDaemon, FakeUpdate, Script},
         DaemonUpdate, RestartCost, RhoInstall, UpdateProgress,
     };
 
-    let update = |home: &std::path::Path, fake: &FakeDaemon| {
-        install_rho(home, fake);
-        fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+    let update = |home: &std::path::Path| {
         let sshd = FakeSshd::start(home);
         let (progress, said) = mpsc::unbounded();
         let updated = block_on(RhoInstall::Ssh(sshd.target()).update(None, progress));
@@ -130,6 +128,12 @@ fn an_update_over_ssh_goes_through_the_daemon_that_can() {
         let runs = std::fs::read_to_string(home.join("rho-runs")).unwrap_or_default();
         let by_hand = runs.lines().any(|run| run == "update");
         (updated.expect("the update"), said, by_hand)
+    };
+    let daemon = |home: &std::path::Path| {
+        let fake = FakeDaemon::start(Script::default());
+        install_rho(home, &fake);
+        fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+        fake
     };
     let by_daemon = (
         Some(DaemonUpdate::Installed {
@@ -141,25 +145,22 @@ fn an_update_over_ssh_goes_through_the_daemon_that_can() {
     );
     let dir = tempfile::tempdir().expect("a temporary directory");
 
-    let fake = FakeDaemon::start(Script::default());
-    assert_eq!(update(&dir.path().join("accepts"), &fake), by_daemon);
+    let home = dir.path().join("accepts");
+    let _accepts = daemon(&home);
+    assert_eq!(update(&home), by_daemon);
 
-    let fake = FakeDaemon::start(Script::default());
+    let home = dir.path().join("refuses");
+    let refuses = daemon(&home);
     let idle = RestartCost {
         in_progress: 0,
         clients: 0,
     };
-    fake.speak_older_protocol(idle, &dir.path().join("never"));
-    assert_eq!(update(&dir.path().join("refuses"), &fake), by_daemon);
+    refuses.speak_older_protocol(idle, &dir.path().join("never"));
+    assert_eq!(update(&home), by_daemon);
 
-    let fake = FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    });
-    assert_eq!(
-        update(&dir.path().join("before-3.11"), &fake),
-        (None, Vec::new(), true)
-    );
+    let home = dir.path().join("stopped");
+    drop(daemon(&home));
+    assert_eq!(update(&home), (None, Vec::new(), true));
 }
 
 /// An update over an ssh link that goes quiet ends, saying so, rather than

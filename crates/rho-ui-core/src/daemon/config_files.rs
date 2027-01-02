@@ -5,7 +5,7 @@
 //! back; a stale one is refused as [`DaemonError::Conflict`].
 
 use rho_protocol::{
-    methods, ConfigRevision, ConfigTable, ConfigTableGetParams, ConfigTableSetParams, ErrorCode,
+    methods, ConfigRevision, ConfigTable, ConfigTableGetParams, ConfigTableSetParams,
     HooksFileGetParams, HooksFileSetParams, TableChange, TableEntry,
 };
 
@@ -30,27 +30,22 @@ pub struct HooksFileRead {
 }
 
 impl Daemon {
-    /// `table`'s entries and revision. `None` from a daemon older than
-    /// tables.
+    /// `table`'s entries and revision.
     ///
     /// # Errors
     ///
     /// Fails if the daemon can't read `config.toml`, or the connection is
     /// gone.
-    pub async fn config_table(&self, table: ConfigTable) -> Result<Option<TableRead>, DaemonError> {
+    pub async fn config_table(&self, table: ConfigTable) -> Result<TableRead, DaemonError> {
         let params = ConfigTableGetParams::new(table);
-        match self
+        let read = self
             .client
             .request::<methods::ConfigTableGet>(&params)
-            .await
-        {
-            Ok(read) => Ok(Some(TableRead {
-                revision: read.revision,
-                entries: read.entries,
-            })),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+            .await?;
+        Ok(TableRead {
+            revision: read.revision,
+            entries: read.entries,
+        })
     }
 
     /// Writes `changes` to `table`, all of them or none, against
@@ -75,21 +70,21 @@ impl Daemon {
         Ok(written.revision)
     }
 
-    /// The user's hooks file. `None` from a daemon older than reading it.
+    /// The user's hooks file.
     ///
     /// # Errors
     ///
     /// Fails if the daemon can't read the file, or the connection is gone.
-    pub async fn hooks_file(&self) -> Result<Option<HooksFileRead>, DaemonError> {
+    pub async fn hooks_file(&self) -> Result<HooksFileRead, DaemonError> {
         let params = HooksFileGetParams::new();
-        match self.client.request::<methods::HooksFileGet>(&params).await {
-            Ok(read) => Ok(Some(HooksFileRead {
-                revision: read.revision,
-                text: read.text,
-            })),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let read = self
+            .client
+            .request::<methods::HooksFileGet>(&params)
+            .await?;
+        Ok(HooksFileRead {
+            revision: read.revision,
+            text: read.text,
+        })
     }
 
     /// Replaces the user's hooks file with `text`, or deletes it when

@@ -2,11 +2,11 @@
 title: Every linked machine at once
 ---
 
-From Rho 3.19 on each machine (see [Rho versions](./versions)), what you do on one [linked machine](./linked-machines) can reach every machine it's linked with: a device paired with one is paired with the rest on its word, and a device or a machine can be revoked or removed on all of them at once. It reaches the machines linked with that one, not the machines linked with those.
+What you do on one [linked machine](./linked-machines) can reach every machine it's linked with: a device paired with one is paired with the rest on its word, and a device or a machine can be revoked or removed on all of them at once. It reaches the machines linked with that one, not the machines linked with those.
 
 ## Linking a new machine with all of them
 
-Linking a machine that has no links yet with one that has some offers to link it with each of those too. Each link is its own, with the access a new link gets both ways, and is made in full or not at all. A machine that's asleep is linked once it's online while Rho UI is open, even if Rho UI restarted meanwhile; one on an older Rho, or that takes no vouched machine, isn't.
+Linking a machine that has no links yet with one that has some offers to link it with each of those too. Each link is its own, with the access a new link gets both ways, and is made in full or not at all. A machine that's asleep is linked once it's online while Rho UI is open, even if Rho UI restarted meanwhile; one that takes no vouched machine isn't.
 
 ## Vouched devices
 

@@ -8,12 +8,12 @@ use rho_protocol::{
     methods, BotAccount, BotAddParams, BotChannelApprovalParams, BotChannelCanReadParams,
     BotChannelDefaultModeParams, BotChannelLeadParams, BotChannelLevelParams, BotChannelParams,
     BotChannelShellAccessParams, BotChannelWebAccessParams, BotChannelsParams, BotDiscordAddParams,
-    BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart,
-    BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState, BotVisibleChannel,
-    DaemonFeature, DaemonId, Place, SecretValue,
+    BotDiscordRemoveParams, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval,
+    BotRemovalParams, BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonId, Place,
+    SecretValue,
 };
 
-use super::{Daemon, DaemonError, DaemonInfo, SessionId};
+use super::{Daemon, DaemonError, SessionId};
 use crate::PermissionMode;
 use rho_protocol::methods::{BotLook, BotPicture};
 
@@ -24,52 +24,6 @@ pub enum DiscordPicture {
     Save(BotPicture),
     /// Also replace the picture on the Discord account.
     Replace(BotPicture),
-}
-
-impl DaemonInfo {
-    /// Whether it can sign in as a bot (`bot`).
-    pub fn keeps_bot(&self) -> bool {
-        self.features.contains(&DaemonFeature::Bot)
-    }
-
-    /// Whether this connection can save a bot's look.
-    pub fn bot_look(&self) -> bool {
-        self.features.contains(&DaemonFeature::BotLook)
-    }
-
-    /// Whether Rho can keep a PNG for Discord with a bot's look.
-    pub fn bot_discord_picture(&self) -> bool {
-        self.features.contains(&DaemonFeature::BotDiscordPicture)
-    }
-
-    fn check_bot_look(
-        &self,
-        look: Option<&BotLook>,
-        picture: Option<&BotPicture>,
-    ) -> Result<(), DaemonError> {
-        if picture.is_some() && !self.bot_discord_picture() {
-            return Err(DaemonError::Refused(
-                "Rho there is too old to save a Discord picture.".to_owned(),
-            ));
-        }
-        if look.is_some() && !self.bot_look() {
-            return Err(DaemonError::Refused(
-                "Rho there is too old to save a bot's look.".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Whether every bot request needs a stable identity.
-    pub fn multiple_bots(&self) -> bool {
-        self.features.contains(&DaemonFeature::MultipleBots)
-    }
-
-    /// Whether its bot can use folders of the machines linked with it, and
-    /// theirs its own (`linked_bot`).
-    pub fn shares_folders(&self) -> bool {
-        self.features.contains(&DaemonFeature::LinkedBot)
-    }
 }
 
 /// One change to a channel the bot answers in.
@@ -130,8 +84,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects the request, as one whose
-    /// [`DaemonInfo::keeps_bot`] is false, or the connection is gone.
+    /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn bot(&self) -> Result<BotState, DaemonError> {
         Ok(self
             .client
@@ -139,47 +92,32 @@ impl Daemon {
             .await?)
     }
 
-    /// Adds a bot in Rho alone with a face but no custom look.
+    /// Adds a bot in Rho alone.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses the bot or disconnects.
-    pub async fn add_bot(&self, name: String, face: BotFace) -> Result<(), DaemonError> {
-        self.add_bot_with_look(name, face, None, None).await
-    }
-
-    /// Adds a bot in Rho alone. A look supplies its own fallback face.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon can't save the look, refuses the bot, or disconnects.
-    pub async fn add_bot_with_look(
+    pub async fn add_bot(
         &self,
         name: String,
-        face: BotFace,
-        look: Option<BotLook>,
+        look: BotLook,
         picture: Option<BotPicture>,
     ) -> Result<(), DaemonError> {
-        self.info.check_bot_look(look.as_ref(), picture.as_ref())?;
-        let mut params = BotAddParams::new(name, look.as_ref().map_or(face, BotLook::face));
-        params.look = look;
+        let mut params = BotAddParams::new(name, look.face());
+        params.look = Some(look);
         params.picture = picture;
-        let params = if self.info.multiple_bots() {
-            params.additional()
-        } else {
-            params
-        };
-        self.client.request::<methods::BotAdd>(&params).await?;
+        self.client
+            .request::<methods::BotAdd>(&params.additional())
+            .await?;
         Ok(())
     }
 
-    /// Bind requests to this connection. An older daemon could silently
-    /// ignore an explicit selector; a new one must never get an implicit one.
-    pub fn bot_client(&self, id: Option<BotId>) -> Option<BotClient> {
-        (self.info.multiple_bots() == id.is_some()).then(|| BotClient {
+    /// Binds requests for the bot `id` to this connection.
+    pub fn bot_client(&self, id: BotId) -> BotClient {
+        BotClient {
             daemon: self.clone(),
             id,
-        })
+        }
     }
 }
 
@@ -187,17 +125,7 @@ impl Daemon {
 #[derive(Clone, Debug)]
 pub struct BotClient {
     daemon: Daemon,
-    id: Option<BotId>,
-}
-
-macro_rules! target {
-    ($client:expr, $params:expr) => {{
-        let params = $params;
-        match &$client.id {
-            Some(id) => params.for_bot(id.clone()),
-            None => params,
-        }
-    }};
+    id: BotId,
 }
 
 impl BotClient {
@@ -206,20 +134,11 @@ impl BotClient {
         self.daemon.is_same_connection(daemon)
     }
 
-    /// Names the machine's bot anew in Rho.
-    ///
-    /// # Errors
-    ///
-    /// Fails if it has none, or the connection is gone.
-    pub async fn rename_bot(&self, name: String) -> Result<(), DaemonError> {
-        self.edit(Some(name), None, None).await
-    }
-
     /// Changes the name, look or both in one request. Omitted fields stay as they are.
     ///
     /// # Errors
     ///
-    /// Fails if the daemon can't save the look, refuses the edit, or disconnects.
+    /// Fails if the daemon refuses the edit or disconnects.
     pub async fn edit(
         &self,
         name: Option<String>,
@@ -230,22 +149,18 @@ impl BotClient {
         let picture = picture.map(|choice| match choice {
             DiscordPicture::Save(png) | DiscordPicture::Replace(png) => png,
         });
-        self.daemon
-            .info
-            .check_bot_look(look.as_ref(), picture.as_ref())?;
         let mut params = BotSetParams::new(name, None);
         params.look = look;
         params.picture = picture;
         params.on_discord = on_discord;
         self.daemon
             .client
-            .request::<methods::BotSet>(&target!(self, params))
+            .request::<methods::BotSet>(&params.for_bot(self.id.clone()))
             .await?;
         Ok(())
     }
 
-    /// Puts the bot at `place` among the bots, on a daemon that keeps an
-    /// order ([`DaemonInfo::keeps_order`]).
+    /// Puts the bot at `place` among the bots.
     ///
     /// # Errors
     ///
@@ -254,7 +169,7 @@ impl BotClient {
     pub async fn place_bot(&self, place: Place) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotSet>(&target!(self, BotSetParams::at_place(place)))
+            .request::<methods::BotSet>(&BotSetParams::at_place(place).for_bot(self.id.clone()))
             .await?;
         Ok(())
     }
@@ -269,7 +184,9 @@ impl BotClient {
     pub async fn add_bot_to_discord(&self, token: SecretValue) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotDiscordAdd>(&target!(self, BotDiscordAddParams::new(token)))
+            .request::<methods::BotDiscordAdd>(
+                &BotDiscordAddParams::new(token).for_bot(self.id.clone()),
+            )
             .await?;
         Ok(())
     }
@@ -281,7 +198,7 @@ impl BotClient {
     ///
     /// Fails if it isn't on Discord, or the connection is gone.
     pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
-        let params = target!(self, BotDiscordRemoveParams::default());
+        let params = BotDiscordRemoveParams::default().for_bot(self.id.clone());
         self.daemon
             .client
             .request::<methods::BotDiscordRemove>(&params)
@@ -299,7 +216,7 @@ impl BotClient {
         let opened = self
             .daemon
             .client
-            .request::<methods::BotOpen>(&target!(self, BotOpenParams::default()))
+            .request::<methods::BotOpen>(&BotOpenParams::default().for_bot(self.id.clone()))
             .await?;
         Ok((opened.session.into(), opened.folder))
     }
@@ -313,7 +230,7 @@ impl BotClient {
     ///
     /// Fails if there is no bot, or the connection is gone.
     pub async fn bot_removal(&self, part: BotPart) -> Result<BotRemoval, DaemonError> {
-        let params = target!(self, BotRemovalParams::new(part));
+        let params = BotRemovalParams::new(part).for_bot(self.id.clone());
         Ok(self
             .daemon
             .client
@@ -330,7 +247,7 @@ impl BotClient {
     pub async fn remove_bot(&self) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotRemove>(&target!(self, BotRemoveParams::default()))
+            .request::<methods::BotRemove>(&BotRemoveParams::default().for_bot(self.id.clone()))
             .await?;
         Ok(())
     }
@@ -346,7 +263,7 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannels>(&target!(self, BotChannelsParams::default()))
+            .request::<methods::BotChannels>(&BotChannelsParams::default().for_bot(self.id.clone()))
             .await?;
         Ok(answer.channels)
     }
@@ -362,7 +279,9 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannelWriters>(&target!(self, BotChannelParams::new(channel)))
+            .request::<methods::BotChannelWriters>(
+                &BotChannelParams::new(channel).for_bot(self.id.clone()),
+            )
             .await?;
         Ok(answer.accounts)
     }
@@ -377,7 +296,9 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannelOpen>(&target!(self, BotChannelParams::new(channel)))
+            .request::<methods::BotChannelOpen>(
+                &BotChannelParams::new(channel).for_bot(self.id.clone()),
+            )
             .await?;
         Ok(answer.session.into())
     }
@@ -386,22 +307,16 @@ impl BotClient {
     ///
     /// # Errors
     ///
-    /// Fails if the bot doesn't answer there, Rho is older than designated
-    /// leads, or the connection is gone.
+    /// Fails if the bot doesn't answer there, or the connection
+    /// is gone.
     pub async fn bot_channel_lead(&self, channel: &str) -> Result<Option<SessionId>, DaemonError> {
         let params = BotChannelLeadParams::Status {
-            bot_id: self.named()?,
+            bot_id: self.id.clone(),
             channel: channel.to_owned(),
         };
         let client = &self.daemon.client;
         let answer = client.request::<methods::BotChannelLead>(&params).await?;
         Ok(answer.session.map(Into::into))
-    }
-
-    /// The bot's id, for a request that can't do without.
-    fn named(&self) -> Result<BotId, DaemonError> {
-        let missing = || DaemonError::Refused("Rho there is too old for this.".to_owned());
-        self.id.clone().ok_or_else(missing)
     }
 
     /// Makes `change` to `channel`, by its id.
@@ -410,9 +325,7 @@ impl BotClient {
     ///
     /// Fails if the bot can't see the channel or doesn't answer there, the
     /// daemon refuses the change, as of the owner's level, a folder of
-    /// Rho's own or a busy lead, or the connection is gone; also of a
-    /// linked machine's folder if [`DaemonInfo::shares_folders`] is false:
-    /// that daemon would drop the machine and take the same path on its own.
+    /// Rho's own or a busy lead, or the connection is gone.
     pub async fn change_bot_channel(
         &self,
         channel: &str,
@@ -421,41 +334,42 @@ impl BotClient {
         let client = &self.daemon.client;
         match change {
             BotChannelChange::Add => {
-                let params = target!(self, BotChannelParams::new(channel));
+                let params = BotChannelParams::new(channel).for_bot(self.id.clone());
                 client.request::<methods::BotChannelAdd>(&params).await?
             }
             BotChannelChange::Remove => {
-                let params = target!(self, BotChannelParams::new(channel));
+                let params = BotChannelParams::new(channel).for_bot(self.id.clone());
                 client.request::<methods::BotChannelRemove>(&params).await?
             }
             BotChannelChange::Level { account, level } => {
-                let params = target!(self, BotChannelLevelParams::new(channel, account, level));
+                let params =
+                    BotChannelLevelParams::new(channel, account, level).for_bot(self.id.clone());
                 client
                     .request::<methods::BotChannelSetLevel>(&params)
                     .await?
             }
             BotChannelChange::WorkApproval { revision, required } => {
-                let (bot, channel) = (self.named()?, channel.to_owned());
+                let (bot, channel) = (self.id.clone(), channel.to_owned());
                 let params = BotChannelApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
                     .await?
             }
             BotChannelChange::PostApproval { revision, required } => {
-                let (bot, channel) = (self.named()?, channel.to_owned());
+                let (bot, channel) = (self.id.clone(), channel.to_owned());
                 let params = BotChannelApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetPostApproval>(&params)
                     .await?
             }
             BotChannelChange::WebAccess(allowed) => {
-                let params = BotChannelWebAccessParams::new(self.named()?, channel, allowed);
+                let params = BotChannelWebAccessParams::new(self.id.clone(), channel, allowed);
                 client
                     .request::<methods::BotChannelSetWebAccess>(&params)
                     .await?
             }
             BotChannelChange::ShellAccess(allowed) => {
-                let mut params = BotChannelShellAccessParams::new(self.named()?, channel);
+                let mut params = BotChannelShellAccessParams::new(self.id.clone(), channel);
                 params.allowed = Some(allowed);
                 client
                     .request::<methods::BotChannelSetShellAccess>(&params)
@@ -464,7 +378,7 @@ impl BotClient {
             }
             BotChannelChange::DefaultMode(mode) => {
                 let params = BotChannelDefaultModeParams::new(
-                    self.named()?,
+                    self.id.clone(),
                     channel.to_owned(),
                     mode.to_wire(),
                 );
@@ -473,7 +387,7 @@ impl BotClient {
                     .await?
             }
             BotChannelChange::Lead(session) => {
-                let (bot_id, channel) = (self.named()?, channel.to_owned());
+                let (bot_id, channel) = (self.id.clone(), channel.to_owned());
                 let params = match session {
                     Some(session) => BotChannelLeadParams::Set {
                         bot_id,
@@ -490,12 +404,9 @@ impl BotClient {
                 path,
                 allowed,
             } => {
-                let params = target!(self, BotChannelCanReadParams::new(channel, path, allowed));
+                let params =
+                    BotChannelCanReadParams::new(channel, path, allowed).for_bot(self.id.clone());
                 let params = match machine {
-                    Some(_) if !self.daemon.info.shares_folders() => {
-                        let why = "Rho there is too old for folders of linked machines.";
-                        return Err(DaemonError::Refused(why.to_owned()));
-                    }
                     Some(machine) => params.on(machine),
                     None => params,
                 };

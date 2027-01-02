@@ -393,20 +393,16 @@ impl Place {
 #[derive(Clone, Debug)]
 enum Part<T> {
     Read(T),
-    /// Its rho is older than the method that reads it.
-    Lacks,
     /// The read failed, in the daemon's words.
     Failed(String),
 }
 
 impl<T> Part<T> {
-    /// A read's part: one an older rho lacks, or one that failed, is
-    /// still a part, so the rest can be compared. Only a lost connection
-    /// fails the whole read.
-    fn of(read: Result<Option<T>, DaemonError>) -> Result<Self, DaemonError> {
+    /// A read's part: one that failed is still a part, so the rest can be
+    /// compared. Only a lost connection fails the whole read.
+    fn of(read: Result<T, DaemonError>) -> Result<Self, DaemonError> {
         match read {
-            Ok(Some(read)) => Ok(Self::Read(read)),
-            Ok(None) => Ok(Self::Lacks),
+            Ok(read) => Ok(Self::Read(read)),
             Err(DaemonError::Closed) => Err(DaemonError::Closed),
             Err(error) => Ok(Self::Failed(error.to_string())),
         }
@@ -415,7 +411,7 @@ impl<T> Part<T> {
     fn read(&self) -> Option<&T> {
         match self {
             Self::Read(read) => Some(read),
-            Self::Lacks | Self::Failed(_) => None,
+            Self::Failed(_) => None,
         }
     }
 }
@@ -426,9 +422,9 @@ pub struct Side {
     /// The machine's name, for the rows' notes and reasons.
     label: String,
     settings: AgentSettings,
-    /// The user's plugins; `None` from a rho older than plugins.
-    plugins: Option<Vec<Plugin>>,
-    /// Each table read; one left out is as one an older rho lacks.
+    /// The user's plugins.
+    plugins: Vec<Plugin>,
+    /// Each of [`Table::ALL`].
     tables: BTreeMap<Table, Part<TableRead>>,
     hooks: Part<HooksFileRead>,
     /// Its auth profiles, signed in or not.
@@ -444,7 +440,7 @@ pub struct Side {
 impl Side {
     /// `table` as this machine holds it.
     fn table(&self, table: Table) -> &Part<TableRead> {
-        self.tables.get(&table).unwrap_or(&Part::Lacks)
+        &self.tables[&table]
     }
 
     /// What this machine holds of `part`, or why it can't say, and so
@@ -452,7 +448,6 @@ impl Side {
     fn take<'a, T>(&self, part: &'a Part<T>) -> Result<&'a T, String> {
         match part {
             Part::Read(read) => Ok(read),
-            Part::Lacks => Err(format!("Rho on {} is too old to take this", self.label)),
             Part::Failed(why) => Err(format!("Couldn't read it on {}: {why}", self.label)),
         }
     }
@@ -483,8 +478,7 @@ impl Side {
 /// # Errors
 ///
 /// Fails if its rho settings or plugins can't be read, or the connection
-/// is gone. A table or file that an older rho lacks, or that fails to
-/// read, is kept as such, and its rows say so.
+/// is gone. A table or file that fails to read is kept as such, and its rows say so.
 pub async fn read(label: String, daemon: &Daemon) -> Result<Side, DaemonError> {
     let tables =
         futures::future::join_all(Table::ALL.map(|table| daemon.config_table(table.config())));
@@ -509,10 +503,10 @@ pub async fn read(label: String, daemon: &Daemon) -> Result<Side, DaemonError> {
         plugins: plugins?,
         tables,
         hooks: Part::of(hooks)?,
-        auths: Part::of(auths.map(Some))?,
+        auths: Part::of(auths)?,
         mcp: Part::of(mcp)?,
         instructions: Part::of(instructions)?,
-        templates: Part::of(templates.map(|listed| listed.map(Template::files)))?,
+        templates: Part::of(templates.map(Template::files))?,
     })
 }
 
@@ -552,11 +546,12 @@ pub struct Diff {
 /// Compares what `source` holds with what `target` does, their secrets as
 /// `secrets` compared them.
 pub fn diff(source: &Side, target: &Side, secrets: &Secrets) -> Diff {
-    let plugins = match (&source.plugins, &target.plugins) {
-        (Some(from), Some(to)) => plugins::rows(from, to, &source.label, &target.label),
-        // A rho older than plugins has none to compare.
-        _ => Vec::new(),
-    };
+    let plugins = plugins::rows(
+        &source.plugins,
+        &target.plugins,
+        &source.label,
+        &target.label,
+    );
     let models = [Table::Aliases, Table::Favorites]
         .into_iter()
         .flat_map(|table| tables::rows(table, source, target))
@@ -763,21 +758,12 @@ pub struct LeftSecrets {
     pub server: String,
     /// The secrets' names, never none.
     pub names: Vec<String>,
-    /// Why they don't come.
-    pub because: LeftBecause,
+    /// The source, by name, which has no value stored for them.
+    pub unset_on: String,
     /// Where the copied server points, for people, unless the target's own
     /// server of its name is known to run just the same: a value the target
     /// has stored under one of the names goes there from then on.
     pub goes_to: Option<String>,
-}
-
-/// Why a copy leaves a server's stored secrets behind.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LeftBecause {
-    /// The rho of these machines, by name, is too old to copy them.
-    TooOld(Vec<String>),
-    /// The source, by name, has no value stored for them.
-    NoValue(String),
 }
 
 /// An MCP server as the daemon reads it: its entry, without `headers` and
@@ -1346,7 +1332,7 @@ pub fn review_revert(snapshot: &Snapshot, target: &Side, journal: &Journal) -> R
                 before,
                 after,
             } => {
-                let found = Found::of(name, target.plugins.as_deref().unwrap_or_default());
+                let found = Found::of(name, &target.plugins);
                 plugins::revert_row(item, name, before.as_ref(), after.as_ref(), &found)
             }
             Change::Entry {

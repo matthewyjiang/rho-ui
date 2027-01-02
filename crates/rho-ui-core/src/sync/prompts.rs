@@ -150,7 +150,6 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
             source,
             why,
         )),
-        Part::Lacks => {}
     }
     rows
 }
@@ -167,7 +166,6 @@ fn instructions_row(source: &Side, target: &Side) -> Option<Row> {
                 why,
             ))
         }
-        Part::Lacks => return None,
     };
     let to = target.take(&target.instructions);
     let there = to.as_ref().ok().and_then(|file| file.text.as_deref());

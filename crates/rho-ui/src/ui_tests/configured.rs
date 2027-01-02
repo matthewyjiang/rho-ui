@@ -3,8 +3,8 @@
 //! (`fake_daemon/configured.rs`).
 
 use rho_ui_core::fake_daemon::{
-    ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, McpStartup,
-    INVALID_HOOKS_WORKSPACE, MCP_GITHUB_SECRET, MCP_NOTES_SECRET,
+    ConfiguredList, ConfiguredRead, McpConfigSeed, McpStartup, INVALID_HOOKS_WORKSPACE,
+    MCP_GITHUB_SECRET, MCP_NOTES_SECRET,
 };
 
 use super::*;
@@ -221,45 +221,6 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
         picked,
         "Refresh reads the same project"
     );
-}
-
-/// A rho from before the listings says so in one quiet line, not as a
-/// failure.
-#[test]
-fn an_older_rho_says_it_is_too_old_to_list_them() {
-    let script = Script {
-        configured: ConfiguredMethods::Unserved,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("configured-old", script);
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Tools");
-    ui.wait_until("the too-old line", |window, _, _| {
-        is_visible(window, "configured-too-old")
-    });
-    ui.act(|window, _| {
-        assert!(
-            window.try_find("mcp-config-docs").is_none()
-                && window.try_find("configured-failed-MCP servers").is_none(),
-            "no servers, and no failure"
-        );
-        assert!(
-            is_visible(window, "copy-rho-update-local"),
-            "with no update known, the command to run"
-        );
-    });
-    // No project on screen: it read for none.
-    assert_eq!(
-        ui.fake().configured_reads().len(),
-        2,
-        "one read of each, refused"
-    );
-    assert!(ui
-        .fake()
-        .configured_reads()
-        .iter()
-        .all(|read| read.workspace.is_none()));
-    ui.shot("too-old");
 }
 
 /// A lead's draft is in no project yet: it and the page read for none, not for

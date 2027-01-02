@@ -12,8 +12,8 @@ use std::{
 };
 
 use rho_ui_core::{
-    pull_requests_every, rest_after, Daemon, DaemonError, FeedWait, JobFeed, Jobs,
-    PullRequestError, SessionId, SessionListing, SessionPullRequests, PULL_REQUESTS_EVERY,
+    pull_requests_every, rest_after, Daemon, DaemonError, FeedWait, JobFeed, Jobs, SessionId,
+    SessionListing, SessionPullRequests, PULL_REQUESTS_EVERY,
 };
 use tokio::sync::{watch, Notify};
 
@@ -281,7 +281,6 @@ struct PullRequestReads {
     /// The sessions the last list named: a row new to the list is read at
     /// once, not when the last list's minute runs out.
     listed: BTreeSet<SessionId>,
-    unserved: bool,
     /// How often they are listed, by what was last answered.
     every: Duration,
 }
@@ -291,15 +290,13 @@ impl PullRequestReads {
         Self {
             last: None,
             listed: BTreeSet::new(),
-            unserved: false,
             every: PULL_REQUESTS_EVERY,
         }
     }
 
-    /// When the next list is due; never from a daemon that doesn't serve
-    /// it. The follow loop wakes for it even while the jobs push nothing.
+    /// When the next list is due. The follow loop wakes for it even while no job changes.
     fn due_in(&self) -> Option<Duration> {
-        if self.unserved || self.listed.is_empty() {
+        if self.listed.is_empty() {
             return None;
         }
         Some(match self.last {
@@ -324,7 +321,7 @@ impl PullRequestReads {
             self.listed = listed;
             self.last = None;
         }
-        if self.unserved || self.listed.is_empty() {
+        if self.listed.is_empty() {
             return None;
         }
         if self.last.is_some_and(|last| last.elapsed() < self.every) {
@@ -338,11 +335,7 @@ impl PullRequestReads {
                 self.every = pull_requests_every(sets.iter().map(|(_, set)| set));
                 Some(PullRequestList { asked, sets })
             }
-            Err(PullRequestError::Unserved) => {
-                self.unserved = true;
-                None
-            }
-            Err(PullRequestError::Invalid(_) | PullRequestError::Daemon(_)) => None,
+            Err(_) => None,
         }
     }
 }

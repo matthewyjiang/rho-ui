@@ -46,7 +46,7 @@ fn a_channels_default_mode_asks_before_bypass() {
     // The mode is below the switches, out of sight in a lower window.
     scale_window(&mut ui, 100, (1200., 1000.));
     ui.click(CHANNEL);
-    ui.wait_until("an older Rho", |window, _, _| {
+    ui.wait_until("a channel with no mode", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
             && window.try_find(MODE).is_none()
     });

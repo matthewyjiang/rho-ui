@@ -315,7 +315,7 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
     };
     open_another(&mut ui);
     std::fs::write(&pipe, "").expect("cat reads the pipe's end");
-    wait_for_file(&mut ui, &ended, "cat ended");
+    ui.wait_until("cat ended", |_, _, _| ended.exists());
     assert_eq!(ui.label("panel-tab-terminal").as_deref(), Some("cat"));
     ui.act(|window, cx| window.hover("panel-tab-terminal", cx));
     ui.click("close-panel-tab-terminal");

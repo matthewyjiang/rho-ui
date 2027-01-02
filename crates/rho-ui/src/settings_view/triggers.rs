@@ -29,15 +29,13 @@ use rho_ui_core::{ListedTrigger, TriggerTarget};
 use super::{
     controls::more_button,
     navigation::{add_button, refresh_button},
-    nothing, outdated_item, unreachable_section, value, AppState, Destination, Section,
-    SettingsView, Tone,
+    nothing, unreachable_section, value, AppState, Destination, Section, SettingsView, Tone,
 };
 use crate::{
     design::space,
     machines::{MachineId, Place, SessionKey},
     menus::DropdownMenu as _,
     projects::Projects,
-    pull_requests,
     repo::folder_name,
     sidebar::SidebarView,
     triggers::{ask_to_delete, last_ran, next_runs, when, Ask, Listing, Standing, Triggers},
@@ -137,11 +135,6 @@ impl SettingsView {
                             triggers.update(cx, |triggers, cx| triggers.read_again(&machine, cx));
                         }))
                     })
-            }
-            Some(Listing::TooOld) => {
-                let on = pull_requests::on(&machine);
-                let text = format!("Update Rho on {on} to see its triggers here.");
-                page.group(Section::new().item(outdated_item("triggers-too-old", text, &machine)))
             }
             Some(Listing::Listed(listed)) => {
                 let view = cx.entity().downgrade();

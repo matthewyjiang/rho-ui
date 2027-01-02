@@ -205,7 +205,6 @@ impl Transcript {
         Grouping {
             timeline: &self.timeline,
             plain_chat: self.is_plain_chat(),
-            tells_ends: self.tells_ends,
             view: self,
         }
     }

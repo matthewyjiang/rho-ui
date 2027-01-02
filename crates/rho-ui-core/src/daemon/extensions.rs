@@ -1,41 +1,29 @@
 //! Extension declarations, approvals and settings on the connected machine.
 
 use rho_protocol::{
-    methods, ClientError, ErrorCode, ExtensionsApplyParams, ExtensionsListParams,
-    ExtensionsListResponse, ExtensionsPrepareParams, ExtensionsPrepareResponse,
-    ExtensionsSetEnabledParams, ExtensionsSetSettingParams,
+    methods, ExtensionsApplyParams, ExtensionsListParams, ExtensionsListResponse,
+    ExtensionsPrepareParams, ExtensionsPrepareResponse, ExtensionsSetEnabledParams,
+    ExtensionsSetSettingParams,
 };
 
 use super::{Daemon, DaemonError};
 
-// Listing and preparing changes arrived in separate Rho releases.
-fn if_supported<T>(response: Result<T, ClientError>) -> Result<Option<T>, DaemonError> {
-    match response {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
 impl Daemon {
     /// Lists the user's extensions and those that ship with Rho.
-    /// `None` means the daemon predates extension management.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses or the connection is gone.
-    pub async fn extensions(&self) -> Result<Option<ExtensionsListResponse>, DaemonError> {
+    pub async fn extensions(&self) -> Result<ExtensionsListResponse, DaemonError> {
         let params = ExtensionsListParams::default();
-        if_supported(
-            self.client
-                .request::<methods::ExtensionsList>(&params)
-                .await,
-        )
+        Ok(self
+            .client
+            .request::<methods::ExtensionsList>(&params)
+            .await?)
     }
 
     /// Asks the machine to preview an add, update or removal. This can fetch
     /// a repository, so only prepare a change the user requested.
-    /// `None` means Rho predates previews, even if it can list extensions.
     ///
     /// # Errors
     ///
@@ -43,12 +31,11 @@ impl Daemon {
     pub async fn prepare_extension(
         &self,
         params: &ExtensionsPrepareParams,
-    ) -> Result<Option<ExtensionsPrepareResponse>, DaemonError> {
-        if_supported(
-            self.client
-                .request::<methods::ExtensionsPrepare>(params)
-                .await,
-        )
+    ) -> Result<ExtensionsPrepareResponse, DaemonError> {
+        Ok(self
+            .client
+            .request::<methods::ExtensionsPrepare>(params)
+            .await?)
     }
 
     /// Confirms the exact request and revision the user reviewed.

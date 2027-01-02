@@ -83,21 +83,6 @@ impl fmt::Debug for PairingCode {
     }
 }
 
-/// A machine's paired devices ([`Client::devices`]), and whether revoking
-/// one there shuts it out.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct PairedDevices {
-    /// Each device, by name.
-    pub devices: Vec<PairedDevice>,
-    /// Whether a revoke deletes the device's token from the credential
-    /// store the bridge reads, so the bridge refuses it from then on. Not
-    /// on a rho before 3.14, which pairs, lists and revokes in its own
-    /// store: where the bridge's service reads another, as with
-    /// `RHO_CREDENTIAL_STORE`, a revoked device may still get in, and the
-    /// list may not be the bridge's.
-    pub revokes_on_the_bridge: bool,
-}
-
 impl PairingCode {
     fn minted(response: DevicePairResponse, asked: SystemTime) -> Self {
         let expires = asked + std::time::Duration::from_secs(PAIRING_CODE_TTL_SECS);
@@ -122,10 +107,6 @@ impl From<DeviceError> for ClientError {
     fn from(error: DeviceError) -> Self {
         match error {
             DeviceError::Daemon(error) => error.into(),
-            // A rho before paired devices, in rho-ui-core's words.
-            DeviceError::Unserved => Self::Daemon {
-                message: error.to_string(),
-            },
             // The daemon's message, which says what to run.
             DeviceError::NoBridge(message) => Self::Daemon { message },
         }
@@ -135,23 +116,15 @@ impl From<DeviceError> for ClientError {
 #[uniffi::export]
 impl Client {
     /// The devices paired with `machine`'s bridge, by name, with the one
-    /// the app runs on marked, and whether a revoke there shuts a device
-    /// out.
+    /// the app runs on marked.
     ///
     /// # Errors
     ///
-    /// If the machine isn't connected, or the daemon refuses: one from
-    /// before paired devices, or with no bridge set up, says so.
-    // rho-ui-core: the fake daemon can't act as a rho 3.12 or 3.13, which
-    // serves devices from its own store, so no test reads
-    // `revokes_on_the_bridge` false.
-    pub async fn devices(&self, machine: &str) -> Result<PairedDevices, ClientError> {
-        let daemon = self.daemon(machine)?;
-        let devices = daemon.devices().await?;
-        Ok(PairedDevices {
-            devices: devices.into_iter().map(PairedDevice::of).collect(),
-            revokes_on_the_bridge: daemon.info().revokes_on_the_bridge(),
-        })
+    /// If the machine isn't connected, or the daemon refuses: one with no
+    /// bridge set up says so.
+    pub async fn devices(&self, machine: &str) -> Result<Vec<PairedDevice>, ClientError> {
+        let devices = self.daemon(machine)?.devices().await?;
+        Ok(devices.into_iter().map(PairedDevice::of).collect())
     }
 
     /// Mints a one-time pairing for a new device on `machine`, which names
@@ -167,8 +140,7 @@ impl Client {
     }
 
     /// Unpairs device `name` of `machine`, as [`Self::devices`] names it,
-    /// deleting its token: on a machine whose
-    /// [`PairedDevices::revokes_on_the_bridge`], the bridge refuses it and
+    /// deleting its token: the bridge refuses it and
     /// closes its connections within seconds, the app's own when it is
     /// this device. One not paired is no error, so a revoke may be sent
     /// again.

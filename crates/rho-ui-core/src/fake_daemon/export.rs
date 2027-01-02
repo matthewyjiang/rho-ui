@@ -10,16 +10,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::FakeDaemon;
 
-/// Whether this daemon offers export.
-#[derive(Clone, Copy, Debug, Default)]
-pub enum Exports {
-    /// A daemon from before Rho 3.25.
-    #[default]
-    Absent,
-    /// A download controlled by the test.
-    Held,
-}
-
 /// Producer side of the daemon's stream.
 pub type Reply = mpsc::Sender<Result<TranscriptPart, RpcError>>;
 

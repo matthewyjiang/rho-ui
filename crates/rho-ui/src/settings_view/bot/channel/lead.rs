@@ -8,10 +8,10 @@ use crate::{design::problem_line, machines::SessionKey, workspaces::tilde};
 use rho_ui_core::{Kind, Runtime};
 
 impl ChannelSettings {
-    /// Whether Rho has leads for channels: 3.36 brought them together with the
-    /// work approval setting, which the channel itself reports.
+    /// Whether it can have a lead: not without a work approval setting, whose
+    /// revision says that the lead changed.
     pub(super) fn has_lead(&self) -> bool {
-        self.key.id.is_some() && self.channel.work_approval.is_some()
+        self.channel.work_approval.is_some()
     }
 
     /// The lead, or that there is none, in the button that changes it.

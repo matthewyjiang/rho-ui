@@ -18,24 +18,20 @@
 //! defines `project:fmt`, and is trusted as a session the client opens;
 //! but the project's file in [`INVALID_HOOKS_WORKSPACE`] is trusted, and
 //! doesn't parse, which disables the user's.
-//! With [`Script::configured`] [`ConfiguredMethods::Unserved`] it is a
-//! daemon from before both, which answers `MethodNotFound`.
 
 use std::path::{Path, PathBuf};
 
 use rho_protocol::{
-    ConfiguredMcpServer, ErrorCode, HooksListParams, HooksListResponse, McpListParams,
-    McpListResponse, McpSecretKind, McpSecretSlot, McpSeenOutcome, McpServerSeen, McpServerSource,
-    McpTransport, PluginStatus, RpcError, HOOKS_LIST, MCP_LIST,
+    ConfiguredMcpServer, HooksListParams, HooksListResponse, McpListParams, McpListResponse,
+    McpSecretKind, McpSecretSlot, McpSeenOutcome, McpServerSeen, McpServerSource, McpTransport,
+    PluginStatus,
 };
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::{
-    hook_trust, FakeDaemon, Script, State, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_NOTES,
-};
+use super::{hook_trust, FakeDaemon, State, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_NOTES};
 use crate::platform;
 
 /// Which MCP servers the fake's `config.toml` starts with.
@@ -230,17 +226,6 @@ fn cleartext_ok(url: &str, value: &Value) -> bool {
 /// The workspace whose project's hooks file is invalid.
 pub const INVALID_HOOKS_WORKSPACE: &str = "/w/broken-hooks";
 
-/// Whether the fake daemon serves `rho/mcp/list`, `rho/hooks/list` and
-/// `rho/plugins/*` and `rho/extensions/*`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ConfiguredMethods {
-    /// It serves them.
-    #[default]
-    Served,
-    /// As a daemon from before them: each answers `MethodNotFound`.
-    Unserved,
-}
-
 /// Which listing a client asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfiguredList {
@@ -260,42 +245,18 @@ pub struct ConfiguredRead {
 }
 
 /// How the fake answers both listings, and what it was asked.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct FakeConfigured {
-    methods: ConfiguredMethods,
     reads: Vec<ConfiguredRead>,
 }
 
 impl FakeConfigured {
-    pub(super) fn new(script: &Script) -> Self {
-        Self {
-            methods: script.configured,
-            reads: Vec::new(),
-        }
-    }
-
-    /// Notes the request, and refuses it as an older daemon would.
-    fn read(
-        &mut self,
-        list: ConfiguredList,
-        workspace: Option<&Path>,
-        method: &str,
-    ) -> Result<(), RpcError> {
+    /// Notes the request.
+    fn read(&mut self, list: ConfiguredList, workspace: Option<&Path>) {
         self.reads.push(ConfiguredRead {
             list,
             workspace: workspace.map(Path::to_path_buf),
         });
-        self.served(method)
-    }
-
-    pub(super) fn served(&self, method: &str) -> Result<(), RpcError> {
-        match self.methods {
-            ConfiguredMethods::Served => Ok(()),
-            ConfiguredMethods::Unserved => Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            )),
-        }
     }
 }
 
@@ -315,12 +276,9 @@ pub(super) fn rho_home() -> PathBuf {
 
 impl State {
     /// Answers `rho/mcp/list`.
-    pub(super) fn configured_mcp(
-        &mut self,
-        params: &McpListParams,
-    ) -> Result<McpListResponse, RpcError> {
+    pub(super) fn configured_mcp(&mut self, params: &McpListParams) -> McpListResponse {
         self.configured
-            .read(ConfiguredList::Mcp, params.workspace.as_deref(), MCP_LIST)?;
+            .read(ConfiguredList::Mcp, params.workspace.as_deref());
         let stdio = |command: &str, args: &[&str]| {
             Some(McpTransport::Stdio {
                 command: command.to_owned(),
@@ -354,7 +312,7 @@ impl State {
             })
             .collect();
         let config = self.secrets.mcp_config().servers.into_iter();
-        Ok(McpListResponse::new(
+        McpListResponse::new(
             rho_home().join("config.toml"),
             config
                 .map(|entry| {
@@ -363,21 +321,15 @@ impl State {
                 })
                 .chain(plugin_servers)
                 .collect(),
-        ))
+        )
     }
 
     /// Answers `rho/hooks/list`.
-    pub(super) fn configured_hooks(
-        &mut self,
-        params: &HooksListParams,
-    ) -> Result<HooksListResponse, RpcError> {
-        self.configured.read(
-            ConfiguredList::Hooks,
-            params.workspace.as_deref(),
-            HOOKS_LIST,
-        )?;
+    pub(super) fn configured_hooks(&mut self, params: &HooksListParams) -> HooksListResponse {
+        self.configured
+            .read(ConfiguredList::Hooks, params.workspace.as_deref());
         let trust = hook_trust::of(&params.environment, self.config.hook_trust());
-        Ok(self.hooks_files.list(params.workspace.as_deref(), trust))
+        self.hooks_files.list(params.workspace.as_deref(), trust)
     }
 }
 

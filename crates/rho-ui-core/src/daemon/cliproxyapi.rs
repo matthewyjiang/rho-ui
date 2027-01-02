@@ -12,9 +12,6 @@ use super::Daemon;
 /// fresh read, never an automatic retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProxySetupError {
-    /// The daemon needs an update.
-    #[error("Rho there needs an update.")]
-    Unsupported,
     /// This client cannot administer this feature.
     #[error("This client cannot administer this feature.")]
     Denied,
@@ -41,7 +38,6 @@ pub enum ProxySetupError {
 impl From<ClientError> for ProxySetupError {
     fn from(error: ClientError) -> Self {
         match error.error_code() {
-            Some(ErrorCode::MethodNotFound) => Self::Unsupported,
             Some(
                 ErrorCode::CapabilityRequired
                 | ErrorCode::LocalOnly

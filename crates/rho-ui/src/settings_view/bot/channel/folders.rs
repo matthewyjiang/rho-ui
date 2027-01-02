@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{machines::Place, repo::folder_name, workspaces::tilde};
 use rho_ui_core::{
-    folders::PathStyle, BotFolder, Daemon, DaemonId, DaemonIdentity, Folders, Kind, LinkState,
+    folders::PathStyle, BotFolder, DaemonId, DaemonIdentity, Folders, Kind, LinkState,
 };
 
 impl BotFields {
@@ -128,7 +128,6 @@ impl ChannelSettings {
     /// Why the bot can't use the folder at `path` on the linked machine `on`,
     /// as far as is known.
     fn unusable(&self, on: &DaemonId, path: &Path, cx: &App) -> Option<SharedString> {
-        const OLD: &str = "Needs a newer Rho there";
         let mut may_there = None;
         if let Some(links) = self.machines.read(cx).links_of(&self.key.machine) {
             let Some(link) = links.into_iter().find(|link| link.machine == *on) else {
@@ -140,7 +139,7 @@ impl ChannelSettings {
                     let own = self.machines.read(cx).label(&self.key.machine);
                     return Some(format!("Update Rho on {own}").into());
                 }
-                LinkState::NeedsUpdate { .. } => return Some(OLD.into()),
+                LinkState::NeedsUpdate { .. } => return Some("Needs a newer Rho there".into()),
                 _ if link.may_there.as_ref().is_some_and(|may| !may.sessions) => {
                     return Some("Its link allows no sessions".into());
                 }
@@ -152,13 +151,11 @@ impl ChannelSettings {
             may_there = link.may_there;
         }
         let known_as = self.known_as(on, cx);
-        let there = self.bots.read(cx).daemon(&known_as)?;
-        // Known once it is connected.
+        // What it allows is checked once it is connected.
+        self.bots.read(cx).daemon(&known_as)?;
         let style = self.workspaces.read(cx).path_style(&known_as);
-        if may_there.is_some_and(|may| !allows(&may.folders, path, style)) {
-            return Some("Not allowed by its link".into());
-        }
-        (!there.info().shares_folders()).then(|| OLD.into())
+        let allowed = may_there.is_none_or(|may| allows(&may.folders, path, style));
+        (!allowed).then(|| "Not allowed by its link".into())
     }
 
     /// The projects and leads to pick from, that the bot can use: of its own
@@ -171,10 +168,8 @@ impl ChannelSettings {
         };
         let own = identity(&self.key.machine);
         let machines = self.machines.read(cx);
-        let shares = |daemon: Daemon| daemon.info().shares_folders();
-        let uses_theirs = bots.daemon(&self.key.machine).is_some_and(shares)
-            && machines.links_of(&self.key.machine).is_some();
-        let others = machines.iter().filter(|_| uses_theirs);
+        let has_links = machines.links_of(&self.key.machine).is_some();
+        let others = machines.iter().filter(|_| has_links);
         let others = others.filter_map(|machine| {
             let on = identity(&machine.id)?;
             // One may be reached as two machines.

@@ -2,7 +2,7 @@
 //! step of first-run setup, and what a settings search finds
 //! (`settings_view/machines.rs`).
 
-use super::machine_links::{chip, linking, node, open_machines};
+use super::machine_links::{chip, node, open_machines};
 use super::narrow_window::is_in_settings;
 use super::*;
 
@@ -14,8 +14,8 @@ const PHONE: (f32, f32) = (390., 844.);
 /// The page in a wide window, with this machine linked with "box", and
 /// both daemons, which the test keeps running.
 fn two_linked(name: &'static str) -> (Harness, [FakeDaemon; 2]) {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     let mut ui = open_machines(
         name,

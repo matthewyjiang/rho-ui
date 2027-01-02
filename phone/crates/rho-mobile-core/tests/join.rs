@@ -8,7 +8,7 @@ use rho_mobile_core::{
 };
 use rho_ui_core::{
     fake_bridge::FakeBridge,
-    fake_daemon::{FakeDaemon, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, Script},
     AwayReason, LinkState, VouchSetting,
 };
 use smol::block_on;
@@ -22,11 +22,8 @@ struct TestMachine {
     bridge: FakeBridge,
 }
 
-fn test_machine(name: &str, mesh: MeshMethods) -> TestMachine {
-    let fake = FakeDaemon::start(Script {
-        mesh,
-        ..Script::default()
-    });
+fn test_machine(name: &str) -> TestMachine {
+    let fake = FakeDaemon::start(Script::default());
     fake.name_machine(name);
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     TestMachine { fake, bridge }
@@ -116,29 +113,6 @@ fn step_of(rows: &[JoinRow], name: &str) -> JoinStep {
         .clone()
 }
 
-#[test]
-fn links_machines_reflects_daemon_capability() {
-    let plain = test_machine("plain", MeshMethods::Missing);
-    let mesh = test_machine("workstation", MeshMethods::JoinOnce);
-    block_on(async {
-        let client = Client::new();
-        pair_and_connect(&client, "plain", &plain).await;
-        pair_and_connect(&client, "workstation", &mesh).await;
-        assert!(
-            !client.links_machines("plain"),
-            "daemon without mesh should report false"
-        );
-        assert!(
-            client.links_machines("workstation"),
-            "daemon with mesh should report true"
-        );
-        assert!(
-            !client.links_machines("unknown"),
-            "unknown machine should report false"
-        );
-    });
-}
-
 async fn wait_resynced(client: &Client, machine_id: &str) {
     within("resync", async {
         loop {
@@ -168,17 +142,21 @@ fn online_state() -> LinkState {
 
 #[test]
 fn join_adds_linked_machines_skips_already_paired_and_retries_when_links_change() {
-    let workstation = test_machine("workstation", MeshMethods::JoinOnce);
-    let already = test_machine("already", MeshMethods::JoinOnce);
-    let mac = test_machine("mac", MeshMethods::JoinOnce);
-    let lab = test_machine("lab-gpu", MeshMethods::JoinOnce);
-    let vps = test_machine("vps", MeshMethods::Served);
-    let nas = test_machine("nas", MeshMethods::JoinOnce);
+    let workstation = test_machine("workstation");
+    let already = test_machine("already");
+    let mac = test_machine("mac");
+    let lab = test_machine("lab-gpu");
+    let vps = test_machine("vps");
+    let nas = test_machine("nas");
 
     for other in [&already, &mac, &lab, &vps, &nas] {
         workstation.fake.link_with(&other.fake);
     }
     workstation.fake.set_link(&lab.fake, &asleep_state(), None);
+    let older = LinkState::NeedsUpdate {
+        version: "0.0.1".to_owned(),
+    };
+    workstation.fake.set_link(&vps.fake, &older, None);
     nas.fake.set_vouch_setting(VouchSetting::Refuse);
 
     block_on(async {
@@ -267,8 +245,8 @@ fn join_adds_linked_machines_skips_already_paired_and_retries_when_links_change(
 
 #[test]
 fn retry_and_dismiss_join() {
-    let workstation = test_machine("workstation", MeshMethods::JoinOnce);
-    let mac = test_machine("mac", MeshMethods::JoinOnce);
+    let workstation = test_machine("workstation");
+    let mac = test_machine("mac");
     workstation.fake.link_with(&mac.fake);
 
     block_on(async {
@@ -336,8 +314,8 @@ fn retry_and_dismiss_join() {
 
 #[test]
 fn token_paired_machine_gets_pair_directly() {
-    let workstation = test_machine("workstation", MeshMethods::JoinOnce);
-    let mac = test_machine("mac", MeshMethods::JoinOnce);
+    let workstation = test_machine("workstation");
+    let mac = test_machine("mac");
     workstation.fake.link_with(&mac.fake);
 
     block_on(async {
@@ -377,9 +355,9 @@ fn token_paired_machine_gets_pair_directly() {
 
 #[test]
 fn remembered_paired_machine_is_skipped_before_it_connects_and_offered_after_remove() {
-    let workstation = test_machine("workstation", MeshMethods::JoinOnce);
-    let already = test_machine("already", MeshMethods::JoinOnce);
-    let mac = test_machine("mac", MeshMethods::JoinOnce);
+    let workstation = test_machine("workstation");
+    let already = test_machine("already");
+    let mac = test_machine("mac");
     workstation.fake.link_with(&already.fake);
     workstation.fake.link_with(&mac.fake);
 

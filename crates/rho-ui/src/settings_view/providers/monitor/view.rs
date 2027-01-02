@@ -2,7 +2,7 @@ use gpui_kit::StatefulInteractiveElement as _;
 use std::cell::RefCell;
 
 use super::*;
-use crate::{settings_view::reverting, updates::UpdateRho};
+use crate::settings_view::reverting;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::div;
 
@@ -31,8 +31,6 @@ pub(super) enum Prompt {
     Recovery(String),
     Problem(String),
     Message(String),
-    /// A message that asks to update Rho there.
-    OlderRho(String),
     Busy(&'static str),
 }
 
@@ -167,14 +165,6 @@ impl Form {
                 fields.push(summary(text, ""));
                 "Done"
             }
-            Prompt::OlderRho(text) => {
-                let machine = visit.machine.clone();
-                fields.push(summary(text, ""));
-                fields.push(SettingItem::render(move |_, _, _| {
-                    UpdateRho::new("cp", &machine)
-                }));
-                "Done"
-            }
             Prompt::Offer(text, association) => {
                 fields.push(summary(text, SCOPE));
                 if matches!(association, Association::Off) {
@@ -234,7 +224,7 @@ impl Form {
 
     fn actions(&self, submit: Submit, action: &'static str) -> SettingItem {
         let cancel = match self.prompt {
-            Prompt::Message(_) | Prompt::OlderRho(_) => None,
+            Prompt::Message(_) => None,
             _ => Some("Cancel"),
         };
         let back = matches!(self.prompt, Prompt::Management { .. } | Prompt::Ready(..));

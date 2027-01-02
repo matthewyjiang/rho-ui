@@ -3,9 +3,7 @@
 //! environment, lists its tools and stops it, storing nothing. A server
 //! not saved yet is sent as its draft, with the values typed for it.
 
-use rho_protocol::{
-    methods, ClientEnvironment, ErrorCode, McpProbeOutcome, McpProbeParams, McpProbeServer,
-};
+use rho_protocol::{methods, ClientEnvironment, McpProbeOutcome, McpProbeParams, McpProbeServer};
 
 use super::{Daemon, DaemonError};
 use crate::mcp_draft::{DraftProblem, DraftSource, McpServerDraft};
@@ -13,9 +11,6 @@ use crate::mcp_draft::{DraftProblem, DraftSource, McpServerDraft};
 /// Why a test didn't run.
 #[derive(Debug, thiserror::Error)]
 pub enum McpProbeError {
-    /// The daemon predates testing a server (`rho/mcp/probe`).
-    #[error("Rho there is too old to test a server")]
-    TooOld,
     /// The draft lacks something it needs to start; the form says what.
     #[error("the server lacks something: {0:?}")]
     Draft(Vec<DraftProblem>),
@@ -35,8 +30,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the draft lacks what it needs to start, the daemon predates
-    /// the test, or the connection is gone.
+    /// Fails if the draft lacks what it needs to start, or the connection is gone.
     pub async fn probe_mcp_draft(
         &self,
         draft: &McpServerDraft,
@@ -46,7 +40,6 @@ impl Daemon {
             None => self
                 .mcp_config()
                 .await?
-                .ok_or(McpProbeError::TooOld)?
                 .servers
                 .into_iter()
                 .map(|it| it.identity)
@@ -74,7 +67,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon predates the test, has no server `identity`, or
+    /// Fails if the daemon has no server `identity`, or
     /// the connection is gone.
     pub async fn probe_mcp_server(&self, identity: &str) -> Result<McpProbeOutcome, McpProbeError> {
         let server = McpProbeServer::Saved {
@@ -85,12 +78,7 @@ impl Daemon {
 
     async fn probe_mcp(&self, server: McpProbeServer) -> Result<McpProbeOutcome, McpProbeError> {
         let params = McpProbeParams::new(server, ClientEnvironment::clone(&self.environment));
-        match self.client.request::<methods::McpProbe>(&params).await {
-            Ok(answer) => Ok(answer.outcome),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                Err(McpProbeError::TooOld)
-            }
-            Err(error) => Err(DaemonError::from(error).into()),
-        }
+        let answer = self.client.request::<methods::McpProbe>(&params).await;
+        Ok(answer.map_err(DaemonError::from)?.outcome)
     }
 }

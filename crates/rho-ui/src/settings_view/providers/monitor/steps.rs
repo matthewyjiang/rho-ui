@@ -13,7 +13,6 @@ pub(crate) type Inspection = (String, Association);
 pub(crate) enum Availability {
     Available(Inspection),
     Inapplicable,
-    UpdateRequired,
     Unavailable,
 }
 pub(crate) struct Coverage {
@@ -214,7 +213,6 @@ impl Visit {
                 return None;
             }
             Availability::Inapplicable => "Monitoring requires a current local inference profile.",
-            Availability::UpdateRequired => "Update Rho there to set up quotas.",
             Availability::Unavailable => {
                 "Can’t check monitoring. Check the connection and try again."
             }
@@ -224,11 +222,7 @@ impl Visit {
         } else {
             format!("{context} · {reason}")
         };
-        let prompt = match inspected {
-            Availability::UpdateRequired => Prompt::OlderRho(text),
-            _ => Prompt::Message(text),
-        };
-        self.ask(cx, prompt).await;
+        self.ask(cx, Prompt::Message(text)).await;
         None
     }
 

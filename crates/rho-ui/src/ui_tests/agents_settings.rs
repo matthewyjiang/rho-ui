@@ -4,7 +4,7 @@
 
 use rho_ui_core::{
     agent_settings::ModelSelection,
-    fake_daemon::{AgentMethods, ClaudeCode, ConversationModel},
+    fake_daemon::{ClaudeCode, ConversationModel},
     AgentInfo, ReasoningLevel,
 };
 
@@ -358,22 +358,6 @@ fn new_agent_starts_in_the_checkout_not_a_new_worktree() {
     assert_eq!(ui.fake().cwd(session.as_str()), Some(main));
     assert_eq!(ui.fake().worktrees(), 0, "no worktree for the creator");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A rho from before agents says so in one quiet line, not as a failure.
-#[test]
-fn an_older_rho_is_too_old_to_list_agents() {
-    let script = Script {
-        agents: AgentMethods::Missing,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("agents-settings-old", script);
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Agents");
-    click_label(&mut ui, "Your agents");
-    ui.wait_until("the too-old line", |window, _, _| {
-        is_visible(window, "configured-too-old")
-    });
 }
 
 /// A setting's model list has its field's edges, hangs under it where a few

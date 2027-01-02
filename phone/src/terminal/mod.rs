@@ -112,7 +112,7 @@ pub(crate) fn page(
         .child(header(
             selected,
             move || {
-                if selected.get().is_some_and(|s| s.opened_at().is_some()) {
+                if selected.get().is_some() {
                     label.get()
                 } else {
                     format!("{} · {}", label.get(), folder_name(&folder.get()))
@@ -178,17 +178,6 @@ pub(crate) fn page(
                             .get()
                             .machine_terminals(&machine.get(), &session.get())
                             .await;
-                        let result = result.or_else(|message| {
-                            // Older machines lose their shells on disconnect, but their last screens remain readable.
-                            let local = shells();
-                            if !local.is_empty()
-                                && local.iter().all(|shell| shell.opened_at().is_none())
-                            {
-                                Ok(local)
-                            } else {
-                                Err(message)
-                            }
-                        });
                         listing.set(Some(result));
                     });
                 };
@@ -234,11 +223,7 @@ enum Start {
 }
 
 fn shell_title(shell: &Terminal) -> String {
-    if shell.opened_at().is_some() {
-        folder_name(shell.folder()).to_owned()
-    } else {
-        format!("Terminal {}", shell.number())
-    }
+    folder_name(shell.folder()).to_owned()
 }
 
 /// The software keyboard is open on a phone on its side: too little height
@@ -247,8 +232,8 @@ fn typing_sideways() -> bool {
     keyboard_height() > px(0.) && window().width > window().height
 }
 
-/// What the list calls each of `shells`: a kept one by its program, as a tab
-/// on the desktop, else by its folder. The same name again gets a number, the
+/// What the list calls each of `shells`: its program, as a tab on the
+/// desktop, else its folder. The same name again gets a number, the
 /// oldest shell first.
 fn listed_titles(shells: &[Arc<Terminal>]) -> Vec<String> {
     let mut oldest: Vec<_> = (0..shells.len()).rev().collect();
@@ -426,7 +411,7 @@ fn switcher<E: IntoElement + 'static>(
 ) -> impl IntoElement {
     dynamic(move || {
         let mut content = view().max_h(|| window().height * 0.65);
-        let mut shells = match listing.get() {
+        let shells = match listing.get() {
             None => {
                 return content.child(text("Loading…").text_color(quiet).text_size(SMALL));
             }
@@ -447,10 +432,7 @@ fn switcher<E: IntoElement + 'static>(
             }
             Some(Ok(shells)) => shells,
         };
-        if shells.iter().all(|s| s.opened_at().is_none()) {
-            shells.sort_by_key(|s| s.number());
-        }
-        let mut kept = Vec::new();
+        let mut ends = Vec::new();
         let mut rows = Vec::new();
         let titles = listed_titles(&shells);
         for (shell, title) in shells.into_iter().zip(titles) {
@@ -458,15 +440,13 @@ fn switcher<E: IntoElement + 'static>(
                 .get_untracked()
                 .is_some_and(|s| Arc::ptr_eq(&s, &shell));
             let ended = watch_end(shell.clone());
-            if shell.opened_at().is_some() {
-                kept.push(ended);
-            }
+            ends.push(ended);
             rows.push(row(shell, title, checked, ended, busy, select, close));
         }
         content = content.child(scroll().min_h(px(0.)).flex_shrink(1.).children(rows));
         content.child(
             when(
-                move || kept.iter().filter(|ended| !ended.get()).count() >= SHELL_LIMIT,
+                move || ends.iter().filter(|ended| !ended.get()).count() >= SHELL_LIMIT,
                 || {
                     view().min_h(px(56.)).justify_center().child(
                         text(format!("Limit of {SHELL_LIMIT} running shells"))
@@ -509,22 +489,12 @@ fn row(
 ) -> impl IntoElement {
     let number = shell.number();
     let folder = folder_name(shell.folder()).to_owned();
-    let detail = match shell.opened_at() {
-        Some(time) => {
-            let time = opened_at(time).unwrap_or_default();
-            match shell.listed_program() {
-                Some(_) => format!("{folder} · {time}"),
-                None => time,
-            }
-        }
-        None => folder,
+    let time = opened_at(shell.opened_at()).unwrap_or_default();
+    let detail = match shell.listed_program() {
+        Some(_) => format!("{folder} · {time}"),
+        None => time,
     };
     let action = format!("Close {title}");
-    let program = signal(None);
-    if shell.opened_at().is_none() && !shell.ended() {
-        let shell = shell.clone();
-        spawn(async move { program.set(shell.foreground().await) });
-    }
     let pick = shell.clone();
     let checking = signal(false);
     view()
@@ -549,11 +519,9 @@ fn row(
                         .child(
                             row_detail(move || {
                                 if ended.get() {
-                                    return "Shell ended".to_owned();
-                                }
-                                match program.get() {
-                                    Some(name) => format!("{name} · {detail}"),
-                                    None => detail.clone(),
+                                    "Shell ended".to_owned()
+                                } else {
+                                    detail.clone()
                                 }
                             })
                             .number_of_lines(1),
@@ -661,7 +629,7 @@ mod tests {
     /// Clearing the selection must not cancel the clipboard write.
     #[test]
     fn copy_survives_dismissing_the_selection() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
+        let desk = FakeMachine::start();
         let mut app = open(&desk)?;
         desk.shells().print_shell("shell-1", b"pears");
         app.long_press_at("id:terminal-grid", point(px(32.), px(24.)))?;
@@ -676,7 +644,7 @@ mod tests {
     /// link.
     fn listed<E: IntoElement>(show: impl Fn(Arc<Terminal>) -> E + 'static) -> impl IntoElement {
         use rho_mobile_core::Client;
-        let desk = FakeMachine::start_kept();
+        let desk = FakeMachine::start();
         desk.save_pictures_session("atlas", "Chart routes");
         let shell = signal_with(None, SignalEquals::Never);
         spawn(async move {
@@ -763,7 +731,7 @@ mod tests {
     #[test]
     fn kept_shell_recovers_with_the_keyboard_open() -> Result<(), String> {
         for refused in [false, true] {
-            let desk = FakeMachine::start_kept();
+            let desk = FakeMachine::start();
             let mut app = open(&desk)?;
             app.press("id:terminal-grid")?;
             app.wait_for("id:terminal-keys")?;
@@ -815,7 +783,7 @@ mod tests {
     /// Without the key, a phone on its side has no way back to the header.
     #[test]
     fn hiding_the_keyboard_sideways_brings_the_header_back() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
+        let desk = FakeMachine::start();
         let mut app = open(&desk)?;
         app.press("id:terminal-grid")?;
         app.wait_for("id:terminal-keys")?;
@@ -844,7 +812,7 @@ mod tests {
     /// Shells of one folder must be told apart before one is closed.
     #[test]
     fn listed_shells_have_names_of_their_own() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
+        let desk = FakeMachine::start();
         let mut app = open(&desk)?;
         let timeout = std::time::Duration::from_secs(5);
         for _ in 0..2 {
@@ -872,7 +840,7 @@ mod tests {
     /// At capacity, ending another shell must free a slot without losing the active one.
     #[test]
     fn kept_shell_limit_allows_closing_a_background_shell() -> Result<(), String> {
-        let desk = FakeMachine::start_kept();
+        let desk = FakeMachine::start();
         let mut app = open(&desk)?;
         let timeout = std::time::Duration::from_secs(5);
         let ready = |screen: &nsh_testing::Screen| {

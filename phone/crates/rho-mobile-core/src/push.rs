@@ -52,9 +52,9 @@ impl From<PushError> for ClientError {
     fn from(error: PushError) -> Self {
         match error {
             PushError::Daemon(error) => error.into(),
-            // A rho before push, or a connection on no paired device's own
-            // token, in rho-ui-core's words.
-            PushError::Unserved | PushError::NotABridgeDevice => Self::Daemon {
+            // A connection on no paired device's own token, in rho-ui-core's
+            // words.
+            PushError::NotABridgeDevice => Self::Daemon {
                 message: error.to_string(),
             },
             // The daemon's message, which says what to run, or which of the

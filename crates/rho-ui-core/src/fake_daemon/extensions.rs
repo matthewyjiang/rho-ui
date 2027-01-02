@@ -7,8 +7,6 @@ use rho_protocol::{
     ErrorCode, ExtensionEntry, ExtensionSettingValue, ExtensionStatus, ExtensionsApplyParams,
     ExtensionsListParams, ExtensionsListResponse, ExtensionsPrepareParams,
     ExtensionsPrepareResponse, ExtensionsSetEnabledParams, ExtensionsSetSettingParams, RpcError,
-    EXTENSIONS_APPLY, EXTENSIONS_LIST, EXTENSIONS_PREPARE, EXTENSIONS_SET_ENABLED,
-    EXTENSIONS_SET_SETTING,
 };
 
 use super::{FakeDaemon, State};
@@ -77,19 +75,14 @@ impl State {
             .ok_or_else(|| invalid("unknown extension"))
     }
 
-    pub(super) fn extensions_list(
-        &self,
-        _params: &ExtensionsListParams,
-    ) -> Result<ExtensionsListResponse, RpcError> {
-        self.configured.served(EXTENSIONS_LIST)?;
-        Ok(self.inventory())
+    pub(super) fn extensions_list(&self, _params: &ExtensionsListParams) -> ExtensionsListResponse {
+        self.inventory()
     }
 
     pub(super) fn extensions_prepare(
         &mut self,
         params: &ExtensionsPrepareParams,
     ) -> Result<ExtensionsPrepareResponse, RpcError> {
-        self.configured.served(EXTENSIONS_PREPARE)?;
         self.extensions.reviewed = None;
         let change = self
             .extensions
@@ -114,7 +107,6 @@ impl State {
         &mut self,
         params: &ExtensionsApplyParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
-        self.configured.served(EXTENSIONS_APPLY)?;
         let (_, after) = self
             .extensions
             .reviewed
@@ -129,7 +121,6 @@ impl State {
         &mut self,
         params: &ExtensionsSetEnabledParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
-        self.configured.served(EXTENSIONS_SET_ENABLED)?;
         let entry = self.extension_mut(&params.id)?;
         if params.enabled {
             if params.revision.is_none() || params.revision != entry.revision {
@@ -160,7 +151,6 @@ impl State {
         &mut self,
         params: ExtensionsSetSettingParams,
     ) -> Result<ExtensionsListResponse, RpcError> {
-        self.configured.served(EXTENSIONS_SET_SETTING)?;
         let entry = self.extension_mut(&params.id)?;
         let settings = entry
             .settings

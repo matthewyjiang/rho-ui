@@ -10,7 +10,7 @@ use std::{
 use futures::{executor::block_on, StreamExt as _};
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, FakeUpdate, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, FakeUpdate, Script},
     server::{LinkedError, SharedNews},
     DaemonEvents, DaemonUpdate, LinkedTarget, ServerTarget,
 };
@@ -33,10 +33,7 @@ struct Machine {
 impl Machine {
     fn start() -> Self {
         // It names itself, as rho does from 3.16 on.
-        let daemon = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let daemon = FakeDaemon::start(Script::default());
         Self {
             bridge: FakeBridge::set_up(&daemon, KEY),
             daemon,
@@ -410,34 +407,36 @@ fn a_new_code_renews_only_its_own_machine() {
     connect(&server, &id).expect("the page connects there");
 }
 
-/// Two servers of one user add different machines at once, both of which have
-/// a Rho too old to say which machine it is, so they get the same ID. The one
-/// that is listed has its own key, and the other's goes.
+/// Two servers of one user add a machine at once, each by another address of
+/// it. The address that is listed has its own key, and the other's goes.
 #[test]
 fn machines_added_at_once_never_share_a_key() {
-    let old = [(); 2].map(|()| FakeDaemon::start(Script::default()));
-    let bridges = [0, 1].map(|n| Arc::new(FakeBridge::start(old[n].socket(), KEY)));
+    let daemon = FakeDaemon::start(Script::default());
+    // The daemon ends the keys of the last set up: the address left out.
+    let [second, first] = [(); 2].map(|()| Arc::new(FakeBridge::set_up(&daemon, KEY)));
+    let bridges = [first, second];
+    let id = MachineId::remote(daemon.daemon_id().as_str());
     let one = InProcess::start();
     let two = one.beside();
 
     // The second adds its machine just before the first keeps its key.
     let (paired, page) = (Arc::clone(&bridges[0]), two.target);
     let pairing = code(&bridges[1], "devbox");
+    let listed = done(id.clone());
     let began = AtomicBool::new(false);
     one.keychain.watch(move |_| {
         if !paired.paired().is_empty() && !began.swap(true, Ordering::Relaxed) {
             let added = block_on(page.ask_linked(add(pairing.clone())));
-            assert_eq!(added.ok(), Some(done(MachineId::remote("devbox"))));
+            assert_eq!(added.ok(), Some(listed.clone()));
         }
         Ok(())
     });
     let first = ask(&one, add(code(&bridges[0], "devbox")));
-    let duplicate = LinkedProblem::Duplicate(KeyThere::Stays);
-    assert_eq!(first, Err(duplicate), "that Rho can't say whose the key is");
+    assert_eq!(first, Err(LinkedProblem::Duplicate(KeyThere::Gone)));
 
     let watch = KeyWatch::start(&one.settings, &one.keychain, &bridges.each_ref(), None);
     watch.assert_each_address_had_its_token();
-    let unused = MachineId::remote("devbox").token_account(&bridges[0].address());
+    let unused = id.token_account(&bridges[0].address());
     assert_eq!(one.keychain.token(&unused), Ok(None), "it goes");
 }
 

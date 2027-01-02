@@ -107,17 +107,14 @@ impl From<AgentError> for Unsaved {
 /// What one listing said.
 pub(crate) enum Answer<T> {
     Listed(T),
-    /// The daemon is older than the listing.
-    TooOld,
     /// The daemon's reason, as a `config.toml` that doesn't load.
     Failed(SharedString),
 }
 
-impl<T> From<Result<Option<T>, DaemonError>> for Answer<T> {
-    fn from(answer: Result<Option<T>, DaemonError>) -> Self {
+impl<T> From<Result<T, DaemonError>> for Answer<T> {
+    fn from(answer: Result<T, DaemonError>) -> Self {
         match answer {
-            Ok(Some(listed)) => Self::Listed(listed),
-            Ok(None) => Self::TooOld,
+            Ok(listed) => Self::Listed(listed),
             Err(error) => Self::Failed(error.to_string().into()),
         }
     }
@@ -649,12 +646,6 @@ impl Configured {
             installed
         }))
     }
-}
-
-/// Only a machine whose Rho was replaced by an older one since the page read
-/// it gets here.
-fn too_old() -> DaemonError {
-    DaemonError::Refused("Rho there is too old for this.".to_owned())
 }
 
 /// What an update came to for `target`: nothing to say when it didn't

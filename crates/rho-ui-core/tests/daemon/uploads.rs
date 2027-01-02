@@ -28,10 +28,7 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         vec![picked(&path), inline.clone(), picked(&path)],
     );
     assert!(!format!("{original:?}").contains("Küste"));
-    let fake = FakeDaemon::start(Script {
-        mesh: super::MeshMethods::Served,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
         let mut session = new_session(&daemon).await;

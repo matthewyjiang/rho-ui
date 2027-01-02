@@ -8,8 +8,8 @@
 //! through A, and A keeps nothing of the join: a [`Join`] is the client's
 //! own record of it, which says which machines to try when
 //! ([`Join::due`]). A machine asleep or unreachable is tried again once
-//! A's links show it online, and one whose Rho takes no vouch once they
-//! show it reports whether it accepts one, as a Rho 3.19 does. A code that
+//! A's links show it online, and one whose Rho can't talk to A's once they
+//! can. A code that
 //! expires before the client redeems it is asked for again, once.
 
 use rho_protocol::{DaemonId, DaemonIdentity, DeviceClientId, LinkState, VouchRefusal};
@@ -38,8 +38,8 @@ pub enum NotAdded {
     /// It is asleep or unreachable from the machine vouching, or not
     /// connected to it yet: tried again once it is online.
     Asleep,
-    /// Its Rho takes no vouch: tried again once it reports that it does,
-    /// as after an update to 3.19.
+    /// Its Rho and the one vouching can't talk until the older is updated:
+    /// tried again then.
     NeedsUpdate,
     /// The link reports that it won't accept a vouch. Retry only when
     /// it explicitly reports that it will.

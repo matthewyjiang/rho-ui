@@ -161,17 +161,31 @@ fn machine(
         errors: Vec::new(),
     };
     let schema = ConfigSchemaAnswer::new(schema, Vec::new());
-    let settings = AgentSettings::new(schema, read, ListedModels::Unsupported);
+    let settings = AgentSettings::new(schema, read, ListedModels::Failed("offline".to_owned()));
+    let empty = Part::Read(TableRead {
+        revision: ConfigRevision::new("r0"),
+        entries: Vec::new(),
+    });
     Side {
         label: label.to_owned(),
         settings,
-        plugins: Some(plugins),
-        tables: BTreeMap::new(),
-        hooks: Part::Lacks,
-        auths: Part::Lacks,
-        mcp: Part::Lacks,
-        instructions: Part::Lacks,
-        templates: Part::Lacks,
+        plugins,
+        tables: Table::ALL.map(|table| (table, empty.clone())).into(),
+        hooks: Part::Read(HooksFileRead {
+            revision: ConfigRevision::new("r0"),
+            text: None,
+        }),
+        auths: Part::Read(Vec::new()),
+        mcp: Part::Read(McpConfigGetResponse::new(
+            ConfigRevision::new("r0"),
+            Vec::new(),
+        )),
+        instructions: Part::Read(InstructionsFileGetResponse::new(
+            PathBuf::from("/rho/AGENTS.md"),
+            ConfigRevision::new("r0"),
+            None,
+        )),
+        templates: Part::Read(Vec::new()),
     }
 }
 
@@ -646,8 +660,8 @@ fn a_snapshot_keeps_what_a_sync_first_overwrote() {
 }
 
 /// A table entry or hooks file is listed only when it differs: one only
-/// the target has starts unchecked, and none can go to a rho too old to
-/// write its store, or that couldn't read it. Two provider profiles with
+/// the target has starts unchecked, and none can go to a rho that
+/// couldn't read its store. Two provider profiles with
 /// the same endpoint still show apart.
 #[test]
 fn a_table_or_hooks_row_follows_the_copy_policy() {
@@ -708,6 +722,9 @@ fn a_table_or_hooks_row_follows_the_copy_policy() {
     );
     let mut old = base("box");
     old.hooks = Part::Failed("not UTF-8".to_owned());
+    for table in old.tables.values_mut() {
+        *table = Part::Failed("not TOML".to_owned());
+    }
     assert_eq!(
         rows(&diff(&source, &old, &Secrets::none())),
         [

@@ -160,8 +160,8 @@ async fn override_reasoning(
         .await
         .map_err(|error| SharedString::from(error.to_string()))?;
     let set = listed
+        .agents
         .iter()
-        .flat_map(|listed| &listed.agents)
         .find(|agent| agent.id == key.id)
         .and_then(|agent| agent.model_override.as_ref());
     Ok(set

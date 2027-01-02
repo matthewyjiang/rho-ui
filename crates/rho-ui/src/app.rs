@@ -112,7 +112,7 @@ use crate::{
     kinetic::Kinetic,
     machines::{
         local_label, DaemonAction, Fit, JoinToast, KnownDaemons, Listing, Machine, MachineId,
-        MachineStatus, Machines, Place, ServerName, Serves, SessionKey, Targets,
+        MachineStatus, Machines, Place, ServerName, SessionKey, Targets,
     },
     missing_hooks::{self, OpenHooksFile},
     motion::{self, Anchor, Pace},
@@ -1276,9 +1276,8 @@ impl RhoApp {
             ServerName::set(daemon.info().identity(), cx);
             self.sync_machines(window, cx);
         }
-        let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
-            workspaces.set_host(machine, &label, epoch, daemon, cx);
+            workspaces.set_host(machine, epoch, daemon, cx);
             if !workspaces::reads_here(machine) {
                 workspaces.connected(machine, daemon, cx);
             }
@@ -1293,9 +1292,6 @@ impl RhoApp {
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
             fit: Fit::of(info),
-            serves: Serves::of(info),
-            updates_rho: info.updates_rho(),
-            keeps_order: info.keeps_order(),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {
@@ -2419,13 +2415,10 @@ impl RhoApp {
         }
         // It may be on screen by now.
         self.sync_following(window, cx);
-        if !daemon.says_missing_hooks() {
-            return;
-        }
         let (daemon, cwd) = (daemon.clone(), view.read(cx).cwd().path.clone());
         let token = Rc::clone(&attempt.token);
         cx.spawn(async move |this, cx| {
-            let Ok(Some(list)) = daemon.configured_hooks(Some(&cwd)).await else {
+            let Ok(list) = daemon.configured_hooks(Some(&cwd)).await else {
                 return;
             };
             if !(missing_hooks::listed(list).iter()).any(|hook| hook.may_block) {
@@ -4951,11 +4944,6 @@ impl RhoApp {
             .map(|row| (row.id.clone(), row.folds_under().cloned()))
             .collect()
     }
-    /// Why `machine`'s terminals can't run, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn no_shell(&self, machine: &MachineId, cx: &App) -> Option<crate::folders::NoHost> {
-        self.workspaces.read(cx).shells(machine).err()
-    }
     /// The files the right panel's Diff surface shows, if it is open, for
     /// UI tests.
     pub(crate) fn diff_paths(&self, cx: &App) -> Option<Vec<String>> {
@@ -4997,12 +4985,6 @@ impl RhoApp {
     #[cfg(test)]
     pub(crate) fn file_top_line(&self, cx: &App) -> Option<String> {
         self.panel.read(cx).file_top_line(cx)
-    }
-    /// Why the right panel's Files surface's last listing failed, if it
-    /// did, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn files_failure(&self, cx: &App) -> Option<crate::folders::ReadError> {
-        self.panel.read(cx).files_failure(cx)
     }
     /// Where the Files surface's caret is in the open file, from 0, and
     /// which file its tree selects, for UI tests.

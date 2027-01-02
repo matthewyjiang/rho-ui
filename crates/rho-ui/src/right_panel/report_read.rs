@@ -14,19 +14,16 @@ use gpui_kit::{
 };
 use rho_ui_core::ReportError;
 
-use super::{message, message_with_action};
-use crate::{design::space, machines::MachineId, updates::UpdateRho};
+use super::message;
+use crate::design::space;
 
 /// What a surface says in place of its report until a read finds it.
+#[derive(Clone, Copy)]
 pub(super) struct Placeholder {
     /// While the first read is under way.
     pub(super) reading: &'static str,
     /// When a turn runs, as the daemon reads reports between turns only.
     pub(super) busy: &'static str,
-    /// When the session's rho is too old to serve the report.
-    pub(super) unserved: String,
-    /// The session's machine, whose rho to update then.
-    pub(super) machine: MachineId,
 }
 
 /// The reads of a report `T`, which a surface holds.
@@ -123,10 +120,6 @@ impl<T: 'static> ReportRead<T> {
             // It reads again once the session is loaded.
             Some(ReportError::NotLoaded) => {
                 message("Waiting for Rho to load the session…", spinner())
-            }
-            Some(ReportError::Unserved) => {
-                let update = UpdateRho::new("report", &says.machine).into_any_element();
-                message_with_action(says.unserved, None, Some(update))
             }
             Some(ReportError::Daemon(error)) => message(error.to_string(), None),
         }

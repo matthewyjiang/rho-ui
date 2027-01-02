@@ -342,13 +342,13 @@ jobs:
       # (release.yml), so check them on each change.
       - name: Check install.sh
         if: runner.os == 'Linux'
-        run: shellcheck scripts/install.sh crates/rho-ui-core/src/guest_pack/install.sh
+        run: shellcheck scripts/install.sh scripts/install-guest.sh
       - name: Check the install.ps1 scripts
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           $failed = 0
-          foreach ($script in "scripts\install.ps1", "crates\rho-ui-core\src\guest_pack\install.ps1") {
+          foreach ($script in "scripts\install.ps1", "scripts\install-guest.ps1") {
               $errors = $null
               [System.Management.Automation.Language.Parser]::ParseFile("$pwd\$script", [ref]$null, [ref]$errors) | Out-Null
               $errors
@@ -397,8 +397,8 @@ jobs:
           if ($ended -or $left.Count -ne 3) { throw "expected three programs, all running" }
       # As a person runs it, over a pack the daemon has open, from a made-up
       # release: the newest, then one whose pack isn't the one it lists.
-      # install.sh's tests are guest_pack_tests.rs.
-      - name: Install the guest page with install.ps1
+      # install-guest.sh's test is in guest_pack_tests.rs.
+      - name: Install the guest page with install-guest.ps1
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -422,7 +422,7 @@ jobs:
           $daemon = [IO.File]::Open($pack, "Open", "Read", "Read, Write, Delete")
           foreach ($version in "", "v0.31.0") {
               $env:RHO_UI_VERSION = $version
-              Get-Content -Raw crates/rho-ui-core/src/guest_pack/install.ps1 | Invoke-Expression
+              Get-Content -Raw scripts/install-guest.ps1 | Invoke-Expression
               $there = [IO.File]::ReadAllText($pack) + " " + [IO.File]::ReadAllText("$guest\rho-ui-guest-v1.release")
               if ($there -ne "new pack 0.30.0`n") { throw "after '$version' there is: $there" }
               $left = [IO.Directory]::GetFileSystemEntries($guest)

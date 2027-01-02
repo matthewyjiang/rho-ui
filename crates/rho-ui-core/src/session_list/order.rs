@@ -127,9 +127,9 @@ impl Row {
         }
     }
 
-    /// The place it has among the leads, if it heads a family as one. An
-    /// earlier Rho doesn't say when it was made: it goes by its last activity
-    /// then.
+    /// The place it has among the leads, if it heads a family as one. Without
+    /// one, it goes by when it was made, or by its last activity until the
+    /// daemon says that.
     pub(super) fn lead_place(&self) -> Option<RowPlace> {
         let is_lead = self.among() == Among::Leads && matches!(self.family, Family::Top(_));
         let since = || {
@@ -163,11 +163,10 @@ pub(super) fn unix(time: i64) -> u64 {
     u64::try_from(time).unwrap_or_default()
 }
 
-/// The place of the bot `id`, whose chat is `chat` and whose daemon says it
-/// is at `place`. Before places, a daemon says none, and before it could have
-/// several bots, no `id`.
-fn bot_place(id: Option<&BotId>, chat: &SessionKey, place: Option<&RowPlace>) -> RowPlace {
-    let since = || RowPlace::since(0, id.map_or(chat.id.as_str(), BotId::as_str));
+/// The place of the bot `id`, whose daemon says it is at `place`. Without
+/// one, it goes by its id, before those with a place.
+fn bot_place(id: &BotId, place: Option<&RowPlace>) -> RowPlace {
+    let since = || RowPlace::since(0, id.as_str());
     place.cloned().unwrap_or_else(since)
 }
 
@@ -314,18 +313,17 @@ impl SessionList {
         let Spot::Own(ix) = lift.to else {
             return Some(Landing::Unpin);
         };
-        let id = lift.id.id.as_str();
         let above = ix.checked_sub(1).map(|ix| &lift.own[ix]);
         // Next to the row above it, whatever a filter hides between that
         // and the one below.
         if lift.among == Among::Bots {
-            let owner = self.row(&lift.id).and_then(|row| row.bot_id.as_ref());
+            let id = self.row(&lift.id)?.bot_id.as_ref()?.as_str();
             let below = (self.others_placed(&lift.id, lift.among))
                 .filter(|place| above.is_none_or(|above| place > above))
                 .min();
-            let id = owner.map_or(id, BotId::as_str);
             return RowPlace::between(above, below.as_ref(), id).map(Landing::Bot);
         }
+        let id = lift.id.id.as_str();
         let place = match above {
             None => Some(self.top_among(lift.among, &lift.id, now)),
             Some(above) => {
@@ -412,9 +410,9 @@ impl SessionList {
 
     /// Where the bot whose chat `row` is stands, if it is one's.
     fn place_of_bot(&self, row: &Row) -> Option<RowPlace> {
-        row.bot?;
-        let bot = self.bots.get(&row.id.machine)?.get(&row.bot_id)?;
-        Some(bot_place(row.bot_id.as_ref(), &row.id, bot.place.as_ref()))
+        let id = row.bot_id.as_ref()?;
+        let bot = self.bots.get(&row.id.machine)?.get(id)?;
+        Some(bot_place(id, bot.place.as_ref()))
     }
 
     /// Pins session `id` at `place`, as the user just did, until the
@@ -448,8 +446,8 @@ impl SessionList {
         let mut bots: Vec<(RowPlace, &MachineId, SessionKey)> = (self.bots.iter())
             .flat_map(|(machine, roster)| {
                 roster.iter().map(move |(id, bot)| {
-                    let chat = super::bot::chat_key(machine, id.as_ref(), bot);
-                    let place = bot_place(id.as_ref(), &chat, bot.place.as_ref());
+                    let chat = super::bot::chat_key(machine, id, bot);
+                    let place = bot_place(id, bot.place.as_ref());
                     (place, machine, chat)
                 })
             })

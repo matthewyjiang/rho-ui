@@ -7,7 +7,6 @@ use std::{path::Path, sync::Arc};
 use futures::FutureExt as _;
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::MeshMethods,
     BridgeAddress, KeychainError,
 };
 
@@ -48,10 +47,7 @@ impl Shared {
 
     /// As [`Self::before`], with one bridge, whose Rho can revoke a token.
     pub(super) fn revoking() -> (Self, Arc<FakeBridge>) {
-        let remote = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let remote = FakeDaemon::start(Script::default());
         let bridge = Arc::new(FakeBridge::set_up(&remote, TOKEN));
         (
             Self::reaching(remote, std::slice::from_ref(&bridge)),
@@ -101,8 +97,8 @@ pub(super) fn open_with(
     projects: Projects,
 ) -> Harness {
     let local = FakeDaemon::start(Script::default());
-    // Else the page turns from the list to the graph as devbox connects, if
-    // its Rho links machines, and devbox's settings move out of sight.
+    // Else the page turns from the list to the graph as devbox connects,
+    // and devbox's settings move out of sight.
     let state = StateDb::in_memory();
     state.set(Key::MachinesView, "list");
     let mut ui = Harness::open_on(
@@ -308,10 +304,7 @@ fn a_token_being_saved_is_not_ended_by_another_code() {
     save_code(&mut ui, &bridge);
     ui.wait_until("the code is redeemed", |_, _, _| bridge.paired().len() == 1);
 
-    let other = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let other = FakeDaemon::start(Script::default());
     let other = FakeBridge::set_up(&other, OTHER);
     open_add_machine(&mut ui);
     choose_reach(&mut ui, "Pairing code");

@@ -2,8 +2,8 @@
 //! the daemon keeps, as the user was shown them.
 
 use rho_ui_core::{
-    fake_daemon::WorktreeMethods, WorktreeContents, WorktreeDeletion, WorktreeFolder, WorktreeHead,
-    WorktreeLoss, WorktreeRefusal, WorktreeToDelete,
+    WorktreeContents, WorktreeDeletion, WorktreeFolder, WorktreeHead, WorktreeLoss,
+    WorktreeRefusal, WorktreeToDelete,
 };
 
 use super::*;
@@ -802,17 +802,11 @@ fn a_tick_lasts_while_its_worktree_can_be_deleted() {
 
 /// Settings → Worktrees lists the daemon's session worktrees with what a
 /// prune would do with each; Remove prunes the merged one on the daemon,
-/// which leaves the list, and keeps the rest. A daemon that only prunes
-/// offers no delete.
+/// which leaves the list, and keeps the rest.
 #[test]
 fn worktrees_prune_the_merged_ones() {
-    let mut ui = Harness::start(
-        "worktrees",
-        Script {
-            worktrees: WorktreeMethods::PruneOnly,
-            ..Script::default()
-        },
-    );
+    let mut ui = Harness::start("worktrees", Script::default());
+    scale_window(&mut ui, 100, TALL);
     let main = || "main".to_owned();
     let fake = ui.fake();
     fake.add_session_worktree(
@@ -829,25 +823,16 @@ fn worktrees_prune_the_merged_ones() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Git");
     click_label(&mut ui, "Worktrees");
-    let row = |name: &str| format!("worktree-/rho/worktrees/rho-{name}");
     ui.wait_until("the worktrees listed", |window, _, _| {
-        ["merged", "dirty", "unmerged"]
+        ["rho-merged", "rho-dirty", "rho-unmerged"]
             .into_iter()
             .all(|name| is_visible(window, row(name)))
     });
     // s1's worktree goes by its session's title; the others by branch.
     assert_eq!(
-        ui.label(row("merged")).as_deref(),
+        ui.label("worktree-status-rho-merged").as_deref(),
         Some("first: Merged into main")
     );
-    ui.act(|window, _| {
-        let named = window.elements();
-        let named = named.iter().filter_map(|element| element.label());
-        let offers: Vec<_> = named
-            .filter(|label| label.starts_with("Delete") || label.starts_with("Select"))
-            .collect();
-        assert_eq!(offers, Vec::<&str>::new());
-    });
     ui.shot("listed");
 
     ask(&mut ui, "worktrees-remove");
@@ -858,8 +843,11 @@ fn worktrees_prune_the_merged_ones() {
     });
     assert_eq!(ui.fake().worktree_folders(), ["rho-dirty", "rho-unmerged"]);
     ui.act(|window, _| {
-        assert!(!is_visible(window, row("merged")), "the removed one leaves");
-        assert!(is_visible(window, row("dirty")), "the kept ones stay");
+        assert!(
+            !is_visible(window, row("rho-merged")),
+            "the removed one leaves"
+        );
+        assert!(is_visible(window, row("rho-dirty")), "the kept ones stay");
     });
     ui.shot("pruned");
 }

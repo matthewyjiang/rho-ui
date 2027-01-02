@@ -30,8 +30,8 @@ use rho_mobile_core::{
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{
-        Answers, Delivered, FakeDaemon, JobLists, NextHandoff, Pose, Script, SessionLists, Started,
-        TuiJob, COMPACTED, LEAD_CARDS, TUI_SESSION,
+        Answers, Delivered, FakeDaemon, NextHandoff, Pose, Script, Started, TuiJob, COMPACTED,
+        LEAD_CARDS, TUI_SESSION,
     },
     Attachment, BridgeTarget, Daemon, DaemonEvent, DaemonId, DaemonIdentity, DaemonTarget, Image,
     ImageFormat, LinkedPullRequest, MachineStarter, ModelRef, NewSessionMark, OptionChange,
@@ -394,11 +394,14 @@ fn a_failed_list_keeps_rows_then_turns_current() {
         Script {
             tui_job: TuiJob::Running,
             failed_job_reads: 1,
-            jobs: JobLists::PushedWithoutActivity,
             ..Script::default()
         },
     ] {
         let machine = Machine1::start(script);
+        // At rest with a worker at work, s1 has its background work read.
+        machine
+            .fake
+            .start_session("s1", "w1", "Worker", Started::Working);
         let client = Client::new();
         client
             .connect(&machine.machine(TOKEN))
@@ -1106,7 +1109,6 @@ fn ordinary_rows_survive_another_machines_roster_while_offline() {
 
 fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
     let machine = Machine1::start(Script {
-        bot: rho_ui_core::fake_daemon::BotMethods::Served,
         replay_turns: 1,
         ..Script::default()
     });
@@ -1128,10 +1130,7 @@ fn ordinary_rows_survive_roster_refresh(refreshing: &str) {
         client.begin_suspend();
         client.suspend().await;
         machine.fake.hold(Answers::BotCalls);
-        let other = Machine1::start(Script {
-            bot: rho_ui_core::fake_daemon::BotMethods::Served,
-            ..Script::default()
-        });
+        let other = Machine1::start(Script::default());
         if refreshing == "other" {
             drop(machine.bridge);
             client
@@ -2352,10 +2351,7 @@ fn an_uploaded_prompt_shows_the_picked_name() {
 fn an_upload_right_after_a_reconnect_goes_before_the_roster_is_read() {
     use rho_mobile_core::{Messaging, UploadPart};
 
-    let machine = Machine1::start(Script {
-        bot: rho_ui_core::fake_daemon::BotMethods::Served,
-        ..Script::default()
-    });
+    let machine = Machine1::start(Script::default());
     let client = Client::new();
     client.connect(&machine.machine(TOKEN)).unwrap();
     block_on(async {
@@ -2414,10 +2410,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
     });
     for answers in [Answers::PromptAnswers, Answers::Steers] {
         let kept = matches!(answers, Answers::PromptAnswers);
-        let machine = Machine1::start(Script {
-            mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
-            ..Script::default()
-        });
+        let machine = Machine1::start(Script::default());
         let client = Client::new();
         client.connect(&machine.machine(TOKEN)).unwrap();
         block_on(async {
@@ -3829,36 +3822,6 @@ fn a_handshake_under_way_at_the_deadline_connects() {
     });
 }
 
-/// A daemon from before rho 3.10 pushes nothing of its jobs: the list is
-/// read again on a timer, so a turn that starts shows.
-#[test]
-fn a_daemon_that_pushes_nothing_is_listed_again() {
-    let machine = Machine1::start(Script {
-        jobs: JobLists::Polled,
-        ..Script::default()
-    });
-    let client = Client::new();
-    client
-        .connect(&machine.machine(TOKEN))
-        .expect("a valid machine");
-    block_on(async {
-        connected(&client).await;
-        until(&client, "the first list", |event| {
-            matches!(event, ClientEvent::SessionsChanged { .. }).then_some(())
-        })
-        .await;
-        client.attach("devbox", "s1").await.expect("s1 attaches");
-        client
-            .prompt("devbox", "s1", "list files", Vec::new(), &PromptKey::new())
-            .await
-            .expect("the prompt starts a turn");
-        listed(&client, "s1 needs you", |list| {
-            status(list, "s1") == Some(MarkKind::NeedsYou)
-        })
-        .await;
-    });
-}
-
 /// A screen can go away with a replay queued, or already in Swift but not
 /// applied. Neither may reach a new screen even when its attach is refused.
 #[test]
@@ -4133,13 +4096,12 @@ fn a_discarded_response_marks_its_entries_truncated() {
     });
 }
 
-/// A machine removed takes its rows with it for good: its list, read on a
-/// timer, writes none after.
+/// A machine removed takes its rows with it for good: what changes there
+/// after is never listed.
 #[test]
 fn a_removed_machine_lists_nothing_more() {
     let first = Machine1::start(Script::default());
     let second = Machine1::start(Script {
-        jobs: JobLists::Polled,
         tui_job: TuiJob::Running,
         ..Script::default()
     });
@@ -4161,8 +4123,10 @@ fn a_removed_machine_lists_nothing_more() {
         listed(&client, "the list without the laptop", |list| !laptop(list)).await;
         // A read already sent may still land.
         smol::Timer::after(Duration::from_millis(200)).await;
-        let lists = second.fake.job_lists();
-        // Past a few of the laptop's polls.
+        let lists = second.fake.detailed_lists();
+        second
+            .fake
+            .start_session("s1", "w1", "Worker", Started::Working);
         let after = async {
             smol::Timer::after(Duration::from_secs(3)).await;
             None
@@ -4178,7 +4142,11 @@ fn a_removed_machine_lists_nothing_more() {
         };
         let listed = smol::future::or(listed, after).await;
         assert_eq!(listed, None, "rows of a removed machine");
-        assert_eq!(second.fake.job_lists(), lists, "it isn't read any more");
+        assert_eq!(
+            second.fake.detailed_lists(),
+            lists,
+            "it isn't read any more"
+        );
     });
     assert!(!laptop(&client.sessions()));
 }
@@ -4311,10 +4279,7 @@ fn pull_requests_mark_workstreams_and_watchers() {
 /// names it, as after removing its worktree.
 #[test]
 fn a_job_only_worker_contributes_its_link_without_a_row() {
-    let machine = Machine1::start(Script {
-        jobs: JobLists::Polled,
-        ..Script::default()
-    });
+    let machine = Machine1::start(Script::default());
     let fake = &machine.fake;
     fake.save_lead("lead", Path::new("/leads/ship"), "Ship the phone", &[]);
     fake.start_session("lead", "orch", "Wire the list", Started::Idle);
@@ -4342,6 +4307,8 @@ fn a_job_only_worker_contributes_its_link_without_a_row() {
             link.summary = Some(pr);
             set.linked.push(link);
         });
+        // A new job changes the PR read set without changing the saved list.
+        fake.start_session("orch", "second", "Second worker", Started::Idle);
         let list = listed(&client, "the job-only worker's failing PR", |list| {
             lead_activity(list).is_some_and(|a| a.total == 1 && a.failing == 1)
         })
@@ -4351,7 +4318,6 @@ fn a_job_only_worker_contributes_its_link_without_a_row() {
         fake.edit_pull_requests(&worker, |set| {
             set.linked[0].summary.as_mut().expect("the PR").rollup = PullRequestRollup::Passing;
         });
-        // A new job changes the PR read set without changing the saved list.
         fake.start_session("orch", "next", "Next worker", Started::Idle);
         let list = listed(&client, "the job-only worker's passing checks", |list| {
             lead_activity(list).is_some_and(|a| a.total == 1 && a.failing == 0)
@@ -5480,13 +5446,13 @@ fn a_session_settled_elsewhere_settles_here() {
     });
 }
 
-/// A daemon from before session marks refuses a move: the phone says so,
+/// A daemon that can't save a mark refuses a move: the phone says so,
 /// and the session goes back where the daemon has it, as its sessions are
 /// listed again.
 #[test]
 fn a_refused_move_puts_the_session_back() {
     let machine = Machine1::start(Script {
-        session_lists: SessionLists::Plain,
+        refuses_marks: true,
         ..Script::default()
     });
     let client = Client::new();

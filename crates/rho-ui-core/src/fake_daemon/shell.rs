@@ -3,7 +3,8 @@
 //! so the app's terminal runs as it would against rho. The program is the
 //! one a test names ([`super::FakeDaemon::set_shell`]), `sh` until then,
 //! started without the login shell's `-l`, so it reads no files of the
-//! user's. Kept shells instead run a test script (see [`super::FakeDaemon::enable_kept_shells`]).
+//! user's. A kept shell runs no program: a test supplies what it prints
+//! ([`super::FakeDaemon::print_shell`]).
 
 mod kept;
 
@@ -49,7 +50,7 @@ pub(super) enum TakeOutput {
 /// The fake's terminals: the program they run, and those running.
 #[derive(Debug)]
 pub(super) struct FakeShells {
-    pub(super) kept: Option<kept::Shells>,
+    pub(super) kept: kept::Shells,
     /// What a terminal runs.
     pub(super) program: PathBuf,
     /// Each running shell, by its connection and stream.
@@ -63,7 +64,7 @@ pub(super) struct FakeShells {
 impl Default for FakeShells {
     fn default() -> Self {
         Self {
-            kept: None,
+            kept: kept::Shells::default(),
             program: PathBuf::from(if cfg!(windows) { "cmd.exe" } else { "sh" }),
             running: Arc::default(),
             refuse_input: 0,
@@ -75,7 +76,7 @@ impl Default for FakeShells {
 impl FakeShells {
     /// How many shells run.
     pub(super) fn running(&self) -> usize {
-        lock(&self.running).len() + self.kept.as_ref().map_or(0, kept::Shells::len)
+        lock(&self.running).len() + self.kept.len()
     }
 }
 
@@ -165,9 +166,7 @@ impl ShellService for Fake {
         params: HostShellOpenParams,
     ) -> Result<HostShellOpenResponse, RpcError> {
         if params.keep {
-            if let Some(kept) = &mut self.lock().host.shells.kept {
-                return kept.open(caller, params);
-            }
+            return self.lock().host.shells.kept.open(caller, params);
         }
         let cwd = path(&params.cwd);
         if !cwd.is_absolute() {
@@ -259,13 +258,7 @@ impl ShellService for Fake {
         caller: Caller,
         params: HostShellAttachParams,
     ) -> Result<HostShellAttachResponse, RpcError> {
-        self.lock()
-            .host
-            .shells
-            .kept
-            .as_mut()
-            .ok_or_else(kept::unsupported)?
-            .attach(caller, &params)
+        self.lock().host.shells.kept.attach(caller, &params)
     }
 
     async fn list(
@@ -273,14 +266,7 @@ impl ShellService for Fake {
         _: Caller,
         _: HostShellListParams,
     ) -> Result<HostShellListResponse, RpcError> {
-        Ok(self
-            .lock()
-            .host
-            .shells
-            .kept
-            .as_ref()
-            .ok_or_else(kept::unsupported)?
-            .list())
+        Ok(self.lock().host.shells.kept.list())
     }
 
     async fn end(
@@ -288,13 +274,7 @@ impl ShellService for Fake {
         _: Caller,
         params: HostShellEndParams,
     ) -> Result<HostShellEndResponse, RpcError> {
-        self.lock()
-            .host
-            .shells
-            .kept
-            .as_mut()
-            .ok_or_else(kept::unsupported)?
-            .end(&params.id);
+        self.lock().host.shells.kept.end(&params.id);
         Ok(HostShellEndResponse::new())
     }
 

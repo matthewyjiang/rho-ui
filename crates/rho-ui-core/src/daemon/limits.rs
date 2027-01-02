@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use rho_protocol::{
-    methods::LimitsRead, ClientError, DaemonFeature, ErrorCode, LimitsFailure, LimitsReadParams,
-    LimitsSample, LimitsScope, LimitsSection, LimitsSectionId,
+    methods::LimitsRead, ClientError, ErrorCode, LimitsFailure, LimitsReadParams, LimitsSample,
+    LimitsScope, LimitsSection, LimitsSectionId,
 };
 
 use super::{Daemon, DaemonError};
@@ -15,9 +15,6 @@ use crate::Runtime;
 /// previous readings on all but [`Self::Unavailable`]: the access changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LimitsError {
-    /// The daemon predates limits.
-    #[error("Rho there does not support limits.")]
-    Unsupported,
     /// This connection cannot read limits.
     #[error("Access to limits was denied.")]
     Denied,
@@ -29,7 +26,6 @@ pub enum LimitsError {
 impl From<ClientError> for LimitsError {
     fn from(error: ClientError) -> Self {
         match error.error_code() {
-            Some(ErrorCode::MethodNotFound) => Self::Unsupported,
             Some(
                 ErrorCode::CapabilityRequired
                 | ErrorCode::LocalOnly
@@ -209,8 +205,7 @@ impl ProxyQuota {
 
 impl Daemon {
     /// All visible quota sources for the machine's saved credentials in
-    /// display order. Never probes providers. On a paired bridge, a daemon
-    /// without `device_limits` supplies at most an anonymous proxy monitor.
+    /// display order. Never probes providers.
     ///
     /// # Errors
     /// Fails if the request failed or the response is ambiguous.
@@ -223,12 +218,11 @@ impl Daemon {
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Vec<ProviderLimit>, LimitsError> {
         let params = stored(refresh);
-        let params =
-            if self.wire.is_some() && self.info.features.contains(&DaemonFeature::DeviceLimits) {
-                params.with_direct_providers()
-            } else {
-                params
-            };
+        let params = if self.wire.is_some() {
+            params.with_direct_providers()
+        } else {
+            params
+        };
         let sections = self.read_limits(params).await?.ok_or(LimitsError::Denied)?;
         let mut seen = HashSet::new();
         for section in &sections {

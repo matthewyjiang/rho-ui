@@ -44,7 +44,6 @@ use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
-use crate::updates::UpdateRho;
 
 /// The retained parts of the link inspector: each editable column's, by
 /// the machine that keeps the grant, for the link shown.
@@ -106,7 +105,7 @@ impl SettingsView {
                     (0..2)
                         .filter_map(|index| match link.kept(index) {
                             Kept::Here { keeper, grant, .. } => Some((keeper, grant)),
-                            Kept::Newer(_) | Kept::Reported(_) => None,
+                            Kept::Reported(_) => None,
                         })
                         .collect()
                 });
@@ -380,17 +379,6 @@ impl SettingsView {
         };
         let rows = match (link.kept(index), &link.ends[index]) {
             (Kept::Here { keeper, grant, .. }, _) => self.editable_rows(&keeper, &grant, view, cx),
-            (Kept::Newer(grant), end) => {
-                let mut rows = read_only(
-                    Some(grant),
-                    format!("Set by a newer Rho. Update Rho on {keeper_label} to change it."),
-                );
-                if let Item::Machine(keeper) = end {
-                    let place = format!("grant-{keeper}");
-                    rows.push(UpdateRho::new(&place, keeper).into_any_element());
-                }
-                rows
-            }
             (Kept::Reported(grant), Item::Peer(_)) => read_only(
                 grant,
                 format!("Kept on {keeper_label}. Add it to Rho UI to change it."),

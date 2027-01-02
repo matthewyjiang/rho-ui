@@ -6,7 +6,7 @@ use rho_ui_core::{fake_bridge::FakeBridge, KeychainError, LocalNetwork};
 
 use super::add_setup::leave_setup;
 use super::bridge::{choose_reach, kept_address, paste_into, paste_over, wait_connected};
-use super::machines::open_add_machine;
+use super::machines::{open_add_machine, show_machine_list};
 use super::narrow_window::is_in_settings;
 use super::*;
 use crate::serve::in_process::InProcess;
@@ -26,10 +26,7 @@ struct Rig {
 /// The page on its Add machine form for a pairing code.
 fn open(name: &'static str) -> Rig {
     let local = FakeDaemon::start(Script::default());
-    let remote = FakeDaemon::start(Script {
-        host: HostMethods::Served,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     let server = InProcess::start();
     let mut ui = Harness::open_with(
         name,
@@ -43,6 +40,7 @@ fn open(name: &'static str) -> Rig {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    show_machine_list(&mut ui);
     open_add_machine(&mut ui);
     choose_reach(&mut ui, "Pairing code");
     Rig {

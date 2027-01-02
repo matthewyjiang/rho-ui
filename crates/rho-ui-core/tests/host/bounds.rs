@@ -31,7 +31,7 @@ impl Peer {
             );
             peer.reply(methods::HELLO, json!({
                 "protocol": PROTOCOL_VERSION, "daemon": {"version":"test", "pid":1, "build":"test"},
-                "features":["host", "host_fs", "host_git", "host_forge", "host_stream_queued_reads"],
+                "features":[],
                 "host_info":info,
             })).await;
             peer
@@ -69,7 +69,7 @@ impl Peer {
 fn the_caller_limits_both_inline_and_streamed_bytes() {
     block_on(within(WAIT, "bounded reads", async {
         let (mut peer, daemon, _events) = Peer::connect().await;
-        let host = daemon.host().unwrap();
+        let host = daemon.host();
         let read = || host.read(Path::new("/"), "clip", 2);
         let (inline, ()) = zip(read(), peer.file(json!({"kind":"inline", "data":"YWJj"}))).await;
         let (stream, ()) = zip(read(), async {
@@ -107,7 +107,7 @@ fn cancellation_closes_even_a_delivered_but_unread_stream() {
     }
     block_on(within(WAIT, "closing the unread stream", async {
         let (mut peer, daemon, _events) = Peer::connect().await;
-        let host = daemon.host().unwrap();
+        let host = daemon.host();
         let (wake, ready) = smol::channel::bounded(1);
         let waker = Waker::from(Arc::new(Ready(wake)));
         let mut read = Box::pin(host.read(Path::new("/"), "clip", 2));
@@ -129,7 +129,7 @@ fn cancellation_closes_even_a_delivered_but_unread_stream() {
 fn a_bad_chunk_stops_and_closes_only_its_read() {
     block_on(within(WAIT, "closing a refused stream", async {
         let (mut peer, daemon, _events) = Peer::connect().await;
-        let host = daemon.host().unwrap();
+        let host = daemon.host();
         for (chunk, expected) in [
             (json!({"offset":1,"data":"YQ=="}), Err(HostError::Unknown)),
             (json!({"data":"YQ=="}), Err(HostError::Unknown)),

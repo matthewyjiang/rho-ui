@@ -43,9 +43,6 @@ impl Binding {
         let session = source.key();
         let (workspace, attachment) = source.export_attachment()?;
         let (daemon, epoch) = app.upgrade()?.read(cx).ready(&session.machine)?;
-        if !daemon.supports_export() {
-            return None;
-        }
         let binding = Self {
             app,
             view: view.clone(),
