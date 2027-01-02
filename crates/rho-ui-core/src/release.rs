@@ -478,7 +478,7 @@ fn newest_listed(releases: &str) -> Result<semver::Version, String> {
 }
 
 /// The version `redirect`, where GitHub sends [`LATEST`], names.
-pub(crate) fn named(redirect: &str) -> Result<semver::Version, String> {
+fn named(redirect: &str) -> Result<semver::Version, String> {
     let (_, tag) = redirect
         .trim()
         .rsplit_once("/tag/v")
