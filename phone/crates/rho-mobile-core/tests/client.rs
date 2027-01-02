@@ -5488,6 +5488,8 @@ fn a_snooze_shelves_a_session_and_restore_brings_it_back() {
         machine
             .fake
             .set_mark("fresh", &NewSessionMark::Snoozed { until: later });
+        // The phone doesn't follow the session, and may have read the list already.
+        machine.fake.say_sessions_changed();
         listed(&client, "newer snooze", |list| {
             list.rows
                 .iter()
