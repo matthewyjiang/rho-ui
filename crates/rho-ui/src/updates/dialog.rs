@@ -28,8 +28,8 @@ use rho_ui_core::{ReleaseChannel, RESTART_DEADLINE};
 
 use self::line::{Line, Said};
 use super::{
-    switch::Switch, AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together,
-    UpdateRho, Updates, CHECKING,
+    checks::CHECKING, switch::Switch, AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row,
+    RowState, Together, UpdateRho, Updates,
 };
 use crate::{
     design,

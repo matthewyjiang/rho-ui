@@ -463,10 +463,26 @@ fn pass_transition(ui: &mut Harness) {
     ui.frame();
 }
 
+/// Writes a fake rho 3.2.0 at `rho` whose checks find a beta once a file
+/// `go` is next to it, and each add a line to `checks` there.
+fn write_rho_with_a_beta_out(rho: &Path) {
+    write_program(
+        rho,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+[ "$1" = --version ] && { echo rho 3.2.0; exit; }
+echo >> "$dir/checks"
+while [ ! -e "$dir/go" ]; do sleep 0.01; done
+echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method":"script","command":"rho update","needs_terminal":false}'
+"#,
+    );
+}
+
 /// Opening Updates asks for news: rho-ui and the machine's Rho are checked
 /// then, once however often it opens meanwhile. A run that ended before
 /// neither stands in for the answer nor lends it its versions, and what is
-/// known stays, in the same room, while another check is under way.
+/// known stays, in the same room, while another check is under way, and
+/// after one that failed.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn opening_updates_checks_then_and_shows_what_is_new() {
@@ -503,16 +519,7 @@ fn opening_updates_checks_then_and_shows_what_is_new() {
     ui.frame();
 
     // Since then a beta of each came out, which the checks find once told.
-    write_program(
-        &rho,
-        r#"#!/bin/sh
-dir=$(dirname "$0")
-[ "$1" = --version ] && { echo rho 3.2.0; exit; }
-echo >> "$dir/checks"
-while [ ! -e "$dir/go" ]; do sleep 0.01; done
-echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method":"script","command":"rho update","needs_terminal":false}'
-"#,
-    );
+    write_rho_with_a_beta_out(&rho);
     let before = checked.get();
     show_about(&mut ui);
     for _ in 0..2 {
@@ -559,6 +566,10 @@ echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method
     shots(&mut ui, "offer");
     let size = ui.bounds_of("updates-dialog").size;
 
+    write_program(
+        &rho,
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo rho 3.2.0 || { echo 'Error: refused' >&2; exit 1; }\n",
+    );
     ui.click("updates-later");
     pass_transition(&mut ui);
     ui.click("about-updates");
@@ -570,6 +581,10 @@ echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "checking-again");
     assert_eq!(ui.bounds_of("updates-dialog").size, size);
+    ui.wait_until("the failed check of Rho", |_, cx, app| {
+        !app.installs().read(cx).checking(&MachineId::local())
+    });
+    wait_for_row(&mut ui, RowState::Available);
 }
 
 /// A machine without Rho gets one of the releases rho-ui follows: on the

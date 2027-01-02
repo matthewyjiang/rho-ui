@@ -10,6 +10,7 @@
 //! every install ended, after a countdown the user can stop. The countdown
 //! waits for what the restart would cut short ([`Hold`]).
 
+mod checks;
 mod dialog;
 mod row;
 mod run;
@@ -30,7 +31,7 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{server::wire::Check, OfferState, ReleaseChannel};
+use rho_ui_core::{OfferState, ReleaseChannel};
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
@@ -55,9 +56,6 @@ pub(crate) const RESTART_COUNTDOWN: Duration = Duration::from_secs(5);
 /// How long the footer says "Up to date" after a run: as long as GPUI Kit
 /// shows a notification (`gpui-component` 1.1.0, `NotificationList::push`).
 const DONE_SHOWN: Duration = Duration::from_secs(5);
-
-/// What says that checks are under way.
-const CHECKING: &str = "Checking for updates…";
 
 /// How often it looks whether the countdown has ended, or what holds it
 /// has.
@@ -509,13 +507,6 @@ impl Updates {
         rows
     }
 
-    /// Whether a check for a newer Rho failed on a connected machine, which
-    /// no other row says.
-    fn check_failed(&self, cx: &App) -> bool {
-        let rows = self.rows(cx);
-        rows.iter().any(|row| row.state == RowState::CheckFailed)
-    }
-
     /// Whether `machine`'s Rho is in a run under way, or one that ended just
     /// now: it may yet restart into its update, though the old one still runs.
     fn settling(&self, machine: &MachineId, cx: &App) -> bool {
@@ -847,42 +838,6 @@ impl Updates {
         match self.app_update.read(cx).server() {
             Some(server) => server.hold(),
             None => (self.work)(cx),
-        }
-    }
-
-    /// Checks rho-ui and the Rho of each connected machine now, for a person
-    /// who opens the Updates dialog. The rows of a run that ended before go:
-    /// they say nothing of what is out now.
-    fn check_now(&mut self, cx: &mut Context<'_, Self>) {
-        let now = cx.background_executor().now();
-        (self.run).take_if(|run| matches!(run.stage, Stage::Done(until) if until <= now));
-        self.app_update.update(cx, AppUpdate::check_now);
-        self.installs.update(cx, Installs::check_connected);
-        cx.notify();
-    }
-
-    /// Whether a check of rho-ui or of a connected machine's Rho is under
-    /// way.
-    pub(crate) fn checking(&self, cx: &App) -> bool {
-        self.app_update.read(cx).check() == Check::Pending
-            || self.installs.read(cx).checking_connected(cx)
-    }
-
-    /// What to say while no update is out: that there is nothing to update
-    /// only once every check ended and none failed.
-    pub(crate) fn none_out(&self, cx: &App) -> &'static str {
-        let check = if self.checking(cx) {
-            Check::Pending
-        } else if self.check_failed(cx) {
-            Check::Failed
-        } else {
-            self.app_update.read(cx).check()
-        };
-        match check {
-            Check::Done => "Nothing to update",
-            Check::Pending => CHECKING,
-            Check::Failed => "Couldn't check for updates",
-            Check::Never => "This Rho UI doesn't update itself",
         }
     }
 

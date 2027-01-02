@@ -2,7 +2,7 @@
 title: Updating Rho UI
 ---
 
-A release build checks GitHub for a newer release on startup, every hour, and whenever you open **Updates** (from the sidebar or **Settings → General → About**). The dialog lists Rho UI alongside each machine's Rho. Updating runs that release's install script over the running Rho UI, in the folder it's in, so it needs `curl` on Linux and macOS. Running the install script again updates Rho UI too.
+A release build checks GitHub for a newer release on startup, every hour, and whenever you open **Updates** (from the sidebar or **Settings → General → About**). Updating runs that release's install script over the running Rho UI, in the folder it's in, so it needs `curl` on Linux and macOS. Running the install script again updates Rho UI too.
 
 - **Rho UI and Rho update together.** Rho UI installs everything you leave checked. Each machine's Rho restarts into its update once nothing would be cut short, and Rho UI restarts into its own last, 5 seconds after every install ends.
 - **The restart keeps your messages and files.** Your sessions keep running in the daemon, and [text and form input you haven't sent](./sessions#things-to-know), or text not saved in **Files**, comes back. The restart waits for an upload, a file being saved, a message still waiting to go, a side chat in use, a machine you're adding, Rho being installed or updated, a pull request comment you haven't posted, an answer you've started typing, or a file you're editing in Settings. A password in a form is lost.
