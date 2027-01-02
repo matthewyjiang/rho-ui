@@ -1,31 +1,18 @@
-//! A session's agents as the app takes them: rho-ui's desktop Agents tab,
-//! of rho-ui-core's [`SessionList`], as records ([`AgentsListing`]). A lead
-//! lists its whole tree ([`SessionList::lead_tree`]): what under it waits
-//! on the person, the questions first, then each workstream over its
-//! workers, then its own subagents at work, then the finished workstreams
-//! and subagents. Any other session lists its children
-//! ([`SessionList::children_of`]) by what they need: the person, nothing
-//! yet as they work, or nothing more. The session list never draws a
+//! A session's agents as the app takes them: rho-ui-core's
+//! [`SessionList::agents_parts`], which the desktop's Agents tab draws too,
+//! as records ([`AgentsListing`]). The session list never draws a
 //! workstream's workers; this is where they show.
-
-// rho-ui-core: the tab is rho-ui's (`right_panel/agents.rs`), restated
-// here until rho-ui-core has it: which sessions it offers the tab for
-// (`RightPanel::offer_agents`), what its label counts
-// (`AgentsSurface::label`), its parts and their words (`Part::label`), how
-// it lays them out (`AgentsSurface::rows`), and which part a child falls
-// in (`Agent::stage`) once its pull request's state weighs there. What
-// rho-ui-core could hold is `AgentsSurface::rows` as row indices.
 
 use std::collections::HashMap;
 
 use rho_ui_core::{
-    session_list::{AskLine, Named, Row, SessionList, Status, Stream, StreamKind},
-    ChildRole, Kind, PullRequestState, SessionKey, SessionPullRequests,
+    session_list::{self as core, AgentsLine, Named, Row, SessionList, Stream, StreamKind},
+    ChildRole, Kind, SessionKey, SessionPullRequests,
 };
 
 use super::listing::{
-    asked, count, line_key, list_row, pr_state, pr_summary, rollup_mark, stream_id, stream_mark,
-    ListRow, Mark,
+    count, line_key, list_row, pr_state, pr_summary, rollup_mark, stream_id, stream_mark, ListRow,
+    Mark,
 };
 
 /// A session's agents, as rho-ui's desktop lists them in its Agents tab:
@@ -64,19 +51,24 @@ pub enum AgentPart {
     Workstreams,
     /// Agents at work.
     InProgress,
+    /// The leads it started; under a bot, each over its own work.
+    Leads,
+    /// A bot's channels.
+    Channels,
     /// A subagent whose run is over, a session at rest, a lead's
     /// workstreams marked Done: folded, as the desktop starts it.
     Finished,
 }
 
-impl AgentPart {
-    /// rho-ui's words for it.
-    fn title(self) -> &'static str {
-        match self {
-            AgentPart::NeedsYou => "Needs you",
-            AgentPart::Workstreams => "Workstreams",
-            AgentPart::InProgress => "In progress",
-            AgentPart::Finished => "Finished",
+impl From<core::AgentsPart> for AgentPart {
+    fn from(part: core::AgentsPart) -> Self {
+        match part {
+            core::AgentsPart::NeedsYou => Self::NeedsYou,
+            core::AgentsPart::Workstreams => Self::Workstreams,
+            core::AgentsPart::InProgress => Self::InProgress,
+            core::AgentsPart::Leads => Self::Leads,
+            core::AgentsPart::Channels => Self::Channels,
+            core::AgentsPart::Finished => Self::Finished,
         }
     }
 }
@@ -86,6 +78,8 @@ impl AgentPart {
 pub struct AgentLine {
     /// Unique in the listing: what it is, and the session it is of.
     pub id: String,
+    /// Whether it is set in, under the lead before it.
+    pub nested: bool,
     /// What it shows.
     pub item: AgentItem,
 }
@@ -119,6 +113,13 @@ pub enum AgentItem {
         /// What it comes to on its own.
         mark: Mark,
     },
+    /// A lead the session started.
+    Lead {
+        /// The lead's session.
+        row: u32,
+        /// What it comes to.
+        mark: Mark,
+    },
     /// A child of the session: a subagent, or a session it started. Its
     /// row says what it is doing.
     Agent {
@@ -141,9 +142,8 @@ pub enum ChildRole {
     Started,
 }
 
-/// Session `id`'s agents in `list`, as rho-ui's desktop lists them; `None`
-/// when the desktop offers no Agents tab for it: the list doesn't hold it,
-/// or it is no lead and started nothing.
+/// Session `id`'s agents in `list`; `None` for one with no Agents: the list
+/// doesn't hold it, or it is no lead or bot and started nothing.
 pub(super) fn agents<'a>(
     list: &SessionList,
     named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
@@ -151,49 +151,30 @@ pub(super) fn agents<'a>(
     id: &SessionKey,
 ) -> Option<AgentsListing> {
     let session = list.row(id)?;
-    let mut agents: Vec<&Row> = list.agents_of(id).collect();
-    let children = agents.len();
-    if session.kind != Kind::Lead && children == 0 {
+    let children = list.agents_of(id).count();
+    if session.kind != Kind::Lead && session.bot.is_none() && children == 0 {
         return None;
     }
-    let mut rows = Rows::default();
-    let mut parts = Parts::default();
-    let tree = (session.kind == Kind::Lead)
-        .then(|| list.lead_tree(id))
-        .flatten();
-    if let Some(tree) = &tree {
-        // The sessions it started show in its tree.
-        agents.retain(|row| row.is_delegated());
-        for &line in &tree.asks {
-            if let Some(line) = ask_line(list, line, &mut rows) {
-                parts.needs_you.push(line);
-            }
-        }
-        for stream in &tree.active {
-            parts
-                .workstreams
-                .extend(stream_lines(list, stream, pull_requests, &mut rows));
-        }
-        for stream in &tree.done {
-            parts
-                .finished
-                .extend(stream_lines(list, stream, pull_requests, &mut rows));
-        }
-    }
-    for row in agents {
-        let Some(line) = agent_line(row, &mut rows) else {
-            continue;
-        };
-        match Stage::of(row, pull_requests) {
-            Stage::NeedsYou => parts.needs_you.push(line),
-            Stage::InProgress => parts.in_progress.push(line),
-            Stage::Finished => parts.finished.push(line),
-        }
-    }
+    let stages = list.stages(|id| pr_summary(pull_requests, id).map(|pr| pr.state));
+    let mut drawn = Lines {
+        list,
+        pull_requests,
+        rows: Rows::default(),
+    };
+    let parts = list.agents_parts(id, &stages);
+    let parts = parts
+        .into_iter()
+        .map(|(part, lines)| AgentsPart {
+            part: part.into(),
+            title: part.label().to_owned(),
+            count: count(lines.len()),
+            lines: (lines.iter()).flat_map(|line| drawn.of(line)).collect(),
+        })
+        .collect();
     Some(AgentsListing {
         count: count(children),
-        parts: parts.laid_out(),
-        rows: (rows.rows.iter())
+        parts,
+        rows: (drawn.rows.rows.iter())
             .map(|row| list_row(list, row, &named))
             .collect(),
     })
@@ -220,135 +201,99 @@ impl<'l> Rows<'l> {
     }
 }
 
-/// Each part's lines as they gather.
-#[derive(Default)]
-struct Parts {
-    needs_you: Vec<AgentLine>,
-    workstreams: Vec<AgentLine>,
-    in_progress: Vec<AgentLine>,
-    finished: Vec<AgentLine>,
-}
-
-impl Parts {
-    /// The parts with lines, in order, each counting its lines, workers
-    /// aside.
-    fn laid_out(self) -> Vec<AgentsPart> {
-        [
-            (AgentPart::NeedsYou, self.needs_you),
-            (AgentPart::Workstreams, self.workstreams),
-            (AgentPart::InProgress, self.in_progress),
-            (AgentPart::Finished, self.finished),
-        ]
-        .into_iter()
-        .filter(|(_, lines)| !lines.is_empty())
-        .map(|(part, lines)| AgentsPart {
-            part,
-            title: part.title().to_owned(),
-            count: count(
-                (lines.iter())
-                    .filter(|line| !matches!(line.item, AgentItem::Worker { .. }))
-                    .count(),
-            ),
-            lines,
-        })
-        .collect()
-    }
-}
-
-/// Which part a child of a session falls in, short of a lead's
-/// workstreams.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    NeedsYou,
-    InProgress,
-    Finished,
-}
-
-impl Stage {
-    /// The part child `row` falls in, as rho-ui's desktop places it:
-    /// waiting for the person first; then a run that is over, or a session
-    /// whose pull request merged or closed, is finished; a session at rest
-    /// with no open pull request is finished; anything else is in progress.
-    fn of(row: &Row, pull_requests: &HashMap<SessionKey, SessionPullRequests>) -> Self {
-        let pr = (!row.is_delegated())
-            .then(|| pr_summary(pull_requests, &row.id))
-            .flatten();
-        let pr_ended = pr.is_some_and(|pr| {
-            matches!(
-                pr.state,
-                PullRequestState::Merged | PullRequestState::Closed
-            )
-        });
-        match row.status() {
-            Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
-            Some(Status::Ended(_)) => Stage::Finished,
-            _ if pr_ended => Stage::Finished,
-            None | Some(Status::Done) if pr.is_none() => Stage::Finished,
-            Some(
-                Status::Working(_)
-                | Status::Asking
-                | Status::Background
-                | Status::Watching
-                | Status::Queued(_)
-                | Status::Failed
-                | Status::Done,
-            )
-            | None => Stage::InProgress,
-        }
-    }
-}
-
-/// The line of request `line` under a lead; `None` for one its row no
-/// longer has.
-fn ask_line<'l>(list: &'l SessionList, line: AskLine, rows: &mut Rows<'l>) -> Option<AgentLine> {
-    let asked = asked(list, line)?;
-    Some(AgentLine {
-        id: asked.id,
-        item: AgentItem::Ask {
-            row: rows.at(list.row_at(line.row)),
-            input: asked.input,
-            question: asked.question,
-        },
-    })
-}
-
-/// `stream`'s line, then its workers', each with what it comes to, as the
-/// session list's workstreams say it ([`stream_mark`]).
-fn stream_lines<'l>(
+/// Makes the app's lines of rho-ui-core's.
+struct Lines<'l> {
     list: &'l SessionList,
-    stream: &Stream,
-    pull_requests: &HashMap<SessionKey, SessionPullRequests>,
-    rows: &mut Rows<'l>,
-) -> Vec<AgentLine> {
-    let head = AgentLine {
-        id: stream_id(list, stream),
-        item: AgentItem::Stream {
-            row: rows.at(list.row_at(stream.row)),
-            kind: stream.kind,
-            mark: stream_mark(list, stream, pull_requests),
-        },
-    };
-    let workers = stream.workers.iter().map(|&ix| {
-        let worker = list.row_at(ix);
-        AgentLine {
-            id: format!("worker-{}", line_key(worker)),
-            item: AgentItem::Worker {
-                row: rows.at(worker),
-                mark: rollup_mark(list.session_rollup(worker, pr_state(pull_requests, &worker.id))),
-            },
-        }
-    });
-    std::iter::once(head).chain(workers).collect()
+    pull_requests: &'l HashMap<SessionKey, SessionPullRequests>,
+    rows: Rows<'l>,
 }
 
-/// Child `row`'s line; `None` for a row that is no child.
-fn agent_line<'l>(row: &'l Row, rows: &mut Rows<'l>) -> Option<AgentLine> {
-    let role = row.parent.as_ref()?.child.role();
-    Some(AgentLine {
-        id: format!("agent-{}", line_key(row)),
-        item: AgentItem::Agent {
-            row: rows.at(row),
-            role,
-        },
-    })
+impl<'l> Lines<'l> {
+    /// `line`, then those set in under it.
+    fn of(&mut self, line: &AgentsLine<'l>) -> Vec<AgentLine> {
+        match line {
+            AgentsLine::Ask(row, ask) => self.ask(row, *ask).into_iter().collect(),
+            AgentsLine::Stream(stream) => self.stream(stream),
+            AgentsLine::Agent(row) => self.agent(row).into_iter().collect(),
+            AgentsLine::Lead(row, under) => {
+                let mut lines = vec![AgentLine {
+                    id: format!("lead-{}", line_key(row)),
+                    nested: false,
+                    item: AgentItem::Lead {
+                        row: self.rows.at(row),
+                        mark: self.mark(row),
+                    },
+                }];
+                for line in under {
+                    let set_in = self.of(line).into_iter();
+                    lines.extend(set_in.map(|line| AgentLine {
+                        nested: true,
+                        ..line
+                    }));
+                }
+                lines
+            }
+        }
+    }
+
+    /// What `row`'s session comes to on its own.
+    fn mark(&self, row: &Row) -> Mark {
+        let pr = pr_state(self.pull_requests, &row.id);
+        rollup_mark(self.list.session_rollup(row, pr))
+    }
+
+    /// The line of request `ask` of `row`.
+    fn ask(&mut self, row: &'l Row, ask: usize) -> Option<AgentLine> {
+        let request = row.asks.get(ask)?;
+        let input = request.id().as_u64();
+        Some(AgentLine {
+            id: format!("ask-{}-{input}", line_key(row)),
+            nested: false,
+            item: AgentItem::Ask {
+                row: self.rows.at(row),
+                input,
+                question: request.title().to_owned(),
+            },
+        })
+    }
+
+    /// `stream`'s line, then its workers', each with what it comes to, as
+    /// the session list's workstreams say it ([`stream_mark`]).
+    fn stream(&mut self, stream: &Stream) -> Vec<AgentLine> {
+        let list = self.list;
+        let head = AgentLine {
+            id: stream_id(list, stream),
+            nested: false,
+            item: AgentItem::Stream {
+                row: self.rows.at(list.row_at(stream.row)),
+                kind: stream.kind,
+                mark: stream_mark(list, stream, self.pull_requests),
+            },
+        };
+        let workers = stream.workers.iter().map(|&ix| {
+            let worker = list.row_at(ix);
+            AgentLine {
+                id: format!("worker-{}", line_key(worker)),
+                nested: false,
+                item: AgentItem::Worker {
+                    row: self.rows.at(worker),
+                    mark: self.mark(worker),
+                },
+            }
+        });
+        std::iter::once(head).chain(workers).collect()
+    }
+
+    /// Child `row`'s line; `None` for a row that is no child.
+    fn agent(&mut self, row: &'l Row) -> Option<AgentLine> {
+        let role = row.parent.as_ref()?.child.role();
+        Some(AgentLine {
+            id: format!("agent-{}", line_key(row)),
+            nested: false,
+            item: AgentItem::Agent {
+                row: self.rows.at(row),
+                role,
+            },
+        })
+    }
 }

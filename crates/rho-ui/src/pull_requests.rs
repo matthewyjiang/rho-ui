@@ -18,7 +18,7 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    found_pr, same_pr,
+    found_pr, marking_prs, same_pr,
     session_list::{Check, PrTree, TreePr},
     set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
     ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestArtifact,
@@ -997,17 +997,9 @@ impl PullRequests {
     /// inside its folder belong to the panel alone.
     fn marks(&self, session: &SessionKey) -> impl Iterator<Item = &PullRequestSummary> {
         let left = || self.left.get(&session.machine)?.get(&session.id);
-        self.of(session).or_else(left).into_iter().flat_map(|set| {
-            let branch = set.branch_pull_request();
-            let links = set
-                .linked
-                .iter()
-                .rev()
-                .filter_map(|link| link.summary.as_ref());
-            branch
-                .into_iter()
-                .chain(links.filter(move |pr| branch.is_none_or(|own| !same_pr(&own.id, &pr.id))))
-        })
+        (self.of(session).or_else(left))
+            .into_iter()
+            .flat_map(marking_prs)
     }
 
     pub(crate) fn mark(&self, session: &SessionKey) -> Option<&PullRequestSummary> {

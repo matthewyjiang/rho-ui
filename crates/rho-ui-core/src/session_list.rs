@@ -35,6 +35,8 @@ use crate::{
     TurnInstant,
 };
 
+mod agents;
+pub use agents::{AgentsLine, AgentsPart, Stage, Stages};
 mod bot;
 pub use bot::{is_in_bot_folder, BotDoes, BotSeat, UNREAD};
 mod family;
