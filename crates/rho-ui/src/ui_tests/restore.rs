@@ -219,11 +219,14 @@ fn page(daemon: &FakeDaemon, own: &StateDb, shared: &StateDb) -> Harness {
 }
 
 /// Closes `ui`, a page of the tab `own` with session `old` on screen, once
-/// its daemon knows that nothing follows that session.
+/// its daemon knows that nothing follows that session, and has answered the
+/// attach of the one clicked instead: a hold after this would catch it.
 fn close_page(mut ui: Harness, daemon: &FakeDaemon, own: &StateDb) {
     let last = own.get(Key::LastSession).expect("the session on screen");
     ui.click("session-local-s1");
-    ui.wait_until("nothing follows it", |_, _, _| daemon.followers("old") == 0);
+    ui.wait_until("s1 followed instead", |_, _, _| {
+        daemon.followers("old") == 0 && daemon.followers("s1") == 1
+    });
     drop(ui);
     own.set(Key::LastSession, &last);
 }
