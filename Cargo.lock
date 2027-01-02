@@ -9015,7 +9015,6 @@ dependencies = [
  "bot-mascot-core",
  "bot-mascot-render",
  "chrono",
- "dunce",
  "embed-resource",
  "emojis",
  "futures",

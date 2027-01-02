@@ -3,25 +3,33 @@
 //! daemon read which repository it is in ([`Workspaces::take_unasked`]), then
 //! by that repository, so a linked worktree lists under its project.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
-use rho_ui_core::{session_list::Named, GitFolder, Kind, MachineId};
+use rho_ui_core::{
+    folders::{without_owner, FolderProject, PathStyle},
+    session_list::Named,
+    GitFolder, Kind, MachineId,
+};
 
 /// The folders sessions work in, each with an index the list keys by, as
 /// rho-ui's `Workspaces` gives them.
 #[derive(Debug, Default)]
-pub(super) struct Workspaces(Vec<Workspace>);
+pub(super) struct Workspaces {
+    list: Vec<Workspace>,
+    /// Where each machine keeps the folders of sessions in no project, once
+    /// found.
+    scratch_roots: HashMap<MachineId, PathBuf>,
+}
 
 #[derive(Debug)]
 struct Workspace {
     machine: MachineId,
     path: PathBuf,
-    /// The name of its project: until its daemon read its repository, its
-    /// folder's.
-    name: String,
-    /// Its project's folder: a linked worktree's is its repository's main
-    /// checkout, so the two are one project.
-    root: PathBuf,
+    /// Until its daemon read its repository, its folder.
+    project: FolderProject,
     /// Whether its daemon is to be asked which repository it is in.
     ask: Ask,
 }
@@ -33,8 +41,7 @@ enum Ask {
     Due,
     /// On this connection.
     Asked,
-    /// Never: the daemon reads absolute, UTF-8 paths, and one other fails
-    /// the whole call.
+    /// Never: a path that isn't UTF-8 can't be sent.
     Never,
 }
 
@@ -42,27 +49,26 @@ impl Workspaces {
     /// The index of folder `path` on `machine`, added if new.
     pub(super) fn index(&mut self, machine: &MachineId, path: &Path) -> usize {
         let known = |workspace: &Workspace| workspace.machine == *machine && workspace.path == path;
-        if let Some(ix) = self.0.iter().position(known) {
+        if let Some(ix) = self.list.iter().position(known) {
             return ix;
         }
-        self.0.push(Workspace {
+        self.list.push(Workspace {
             machine: machine.clone(),
             path: path.to_path_buf(),
-            name: folder_name(path),
-            root: path.to_path_buf(),
-            ask: if path.is_absolute() && path.to_str().is_some() {
+            project: FolderProject::own(path),
+            ask: if path.to_str().is_some() {
                 Ask::Due
             } else {
                 Ask::Never
             },
         });
-        self.0.len() - 1
+        self.list.len() - 1
     }
 
     /// The folders of `machine` its daemon wasn't asked about yet, which
     /// are asked now: once a connection, whatever the answer.
     pub(super) fn take_unasked(&mut self, machine: &MachineId) -> Vec<PathBuf> {
-        (self.0.iter_mut())
+        (self.list.iter_mut())
             .filter(|workspace| workspace.machine == *machine && workspace.ask == Ask::Due)
             .map(|workspace| {
                 workspace.ask = Ask::Asked;
@@ -73,7 +79,7 @@ impl Workspaces {
 
     /// Asks about `machine`'s folders again, as on each connection.
     pub(super) fn ask_anew(&mut self, machine: &MachineId) {
-        for workspace in &mut self.0 {
+        for workspace in &mut self.list {
             if workspace.machine == *machine && workspace.ask == Ask::Asked {
                 workspace.ask = Ask::Due;
             }
@@ -84,20 +90,27 @@ impl Workspaces {
     /// its repository (`read`).
     pub(super) fn learn(&mut self, machine: &MachineId, path: &Path, read: &GitFolder) {
         let ix = self.index(machine, path);
-        let (name, root) = project(path, read);
-        let workspace = &mut self.0[ix];
-        workspace.name = name;
-        workspace.root = root;
+        self.list[ix].project = FolderProject::of(path, read);
+    }
+
+    /// Takes where `machine` keeps the folders of sessions in no project.
+    pub(super) fn set_scratch_root(&mut self, machine: &MachineId, root: PathBuf) {
+        self.scratch_roots.insert(machine.clone(), root);
+    }
+
+    fn is_scratch(&self, workspace: &Workspace) -> bool {
+        self.scratch_roots
+            .get(&workspace.machine)
+            .is_some_and(|root| PathStyle::of(root).under(&workspace.path, root))
     }
 
     // rho-ui-core: the workspaces and the projects they name are rho-ui's
-    // (`workspaces.rs`, `project_stack::session_workspaces`, `distinct`):
-    // there a scratch folder names no project, which the phone doesn't
-    // tell apart.
+    // (`workspaces.rs`, `project_stack::session_workspaces`, `distinct`).
     /// The names and folders of the projects a session of a kind works in,
     /// by its own folder and its added directories, as rho-ui's
     /// `project_stack::session_workspaces` finds them: a lead's own folder
-    /// is in no project, and its projects are its added directories.
+    /// is in no project, nor is a scratch session's, and a lead's projects
+    /// are its added directories.
     // rho-ui-core: a plain session's added directories name its projects
     // only where they are the person's own (rho-ui's `Projects`), which
     // the phone doesn't know, so they name none here.
@@ -109,48 +122,14 @@ impl Workspaces {
             let added = if kind == Kind::Lead { added } else { &[] };
             own.into_iter()
                 .chain(added.iter().copied())
-                .filter_map(|ix| self.0.get(ix))
-                .map(|workspace| (workspace.name.as_str(), workspace.root.as_path()))
+                .filter_map(|ix| self.list.get(ix))
+                .filter(|workspace| kind == Kind::Lead || !self.is_scratch(workspace))
+                .map(|Workspace { project, .. }| {
+                    (without_owner(&project.name), project.root.as_path())
+                })
                 .collect()
         }
     }
-}
-
-// rho-ui-core: naming a folder's project from what its daemon read is
-// rho-ui's (`repo.rs`, `Repo::from_git`, `url_name`, `without_owner`),
-// restated here.
-/// The name and the folder of the project `folder` is in, as its daemon
-/// read it: the repository's name, from its origin remote, else its main
-/// checkout's folder, so a linked worktree is named as its repository is,
-/// not after its own folder. Outside a repository, the folder itself.
-fn project(folder: &Path, read: &GitFolder) -> (String, PathBuf) {
-    let Some(repo) = &read.repo else {
-        return (folder_name(folder), folder.to_path_buf());
-    };
-    let root = PathBuf::from(read.project.as_str());
-    let name = (repo.origin_url.as_deref())
-        .and_then(origin_name)
-        .unwrap_or_else(|| folder_name(&root));
-    (name, root)
-}
-
-/// The repository's name in a remote's URL, without its owner or `.git`:
-/// `git@github.com:owner/name.git` and `https://host/owner/name` both
-/// give `name`.
-fn origin_name(url: &str) -> Option<String> {
-    let path = url.trim_end_matches('/').trim_end_matches(".git");
-    let name = path
-        .rsplit(['/', ':'])
-        .find(|segment| !segment.is_empty())?;
-    Some(name.to_owned())
-}
-
-/// The last part of `path`, or all of it when it has none.
-fn folder_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.to_string_lossy().into_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -215,45 +194,43 @@ mod tests {
             &read(Some(origin), "/home/m/src/mobile"),
         );
         assert_eq!(names(&workspaces)[0].0, "rho-mobile", "by its origin");
-        let scratch = Path::new("/tmp/scratch");
+        let notes = Path::new("/srv/notes");
         workspaces.learn(
             &machine,
-            scratch,
-            &GitFolder::new(None, HostPath::new("/tmp/scratch"), None),
+            notes,
+            &GitFolder::new(None, HostPath::new("/srv/notes"), None),
         );
-        let ix = workspaces.index(&machine, scratch);
+        let ix = workspaces.index(&machine, notes);
         assert_eq!(
             (workspaces.named())(Kind::Session, Some(ix), &[])[0].0,
-            "scratch"
+            "notes"
         );
     }
 
+    /// A session started in no project names none, once its machine's
+    /// scratch root is known, by that machine's path rules.
+    #[test]
+    fn a_scratch_folder_is_in_no_project() {
+        let mut workspaces = Workspaces::default();
+        let machine = MachineId::from("windows");
+        let folder = Path::new(r"C:\Users\m\.rho\scratch\plan-a-trip");
+        let ix = workspaces.index(&machine, folder);
+        workspaces.set_scratch_root(&machine, PathBuf::from(r"C:\Users\m\.rho\scratch"));
+        assert_eq!((workspaces.named())(Kind::Session, Some(ix), &[]), []);
+    }
+
     /// A folder's daemon is asked once a connection which repository it is
-    /// in, and again on the next; a path it can't read, never.
+    /// in, and again on the next, whatever path rules its machine has.
     #[test]
     fn a_folder_is_asked_about_once_a_connection() {
         let mut workspaces = Workspaces::default();
         let machine = MachineId::from("devbox");
-        workspaces.index(&machine, Path::new("/home/m/rho"));
-        workspaces.index(&machine, Path::new("relative"));
+        workspaces.index(&machine, Path::new(r"C:\Users\m\rho"));
         workspaces.index(&MachineId::from("laptop"), Path::new("/home/m/ui"));
-        let asked = [PathBuf::from("/home/m/rho")];
+        let asked = [PathBuf::from(r"C:\Users\m\rho")];
         assert_eq!(workspaces.take_unasked(&machine), asked);
         assert!(workspaces.take_unasked(&machine).is_empty(), "asked");
         workspaces.ask_anew(&machine);
         assert_eq!(workspaces.take_unasked(&machine), asked, "connected again");
-    }
-
-    #[test]
-    fn an_origin_names_its_repository() {
-        for url in [
-            "git@github.com:owner/name.git",
-            "https://github.com/owner/name",
-            "https://github.com/owner/name.git/",
-            "ssh://git@host:22/owner/name",
-            "/srv/git/name.git",
-        ] {
-            assert_eq!(origin_name(url).as_deref(), Some("name"), "{url}");
-        }
     }
 }

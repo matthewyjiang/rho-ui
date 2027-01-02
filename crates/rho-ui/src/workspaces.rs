@@ -25,6 +25,7 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
+pub(crate) use rho_ui_core::folders::tilde;
 use rho_ui_core::{
     folders::PathStyle,
     platform,
@@ -197,31 +198,6 @@ impl Workspace {
         self.scratch = true;
         self
     }
-}
-
-/// `cwd` with a leading `home` written as `~`, as a shell shows it, and
-/// `~` joined to the rest with the separator `cwd` uses there: `~\.rho` on
-/// Windows, `~/.rho` for another machine's Unix path. A Windows verbatim
-/// path, which rho's daemon gives for a few, shows without its `\\?\`
-/// where it names the same file without.
-pub(crate) fn tilde(cwd: &Path, home: Option<&Path>) -> String {
-    let cwd = dunce::simplified(cwd);
-    let home = home.map(dunce::simplified);
-    let Some((home, rest)) = home.and_then(|home| Some((home, cwd.strip_prefix(home).ok()?)))
-    else {
-        return cwd.display().to_string();
-    };
-    if rest.as_os_str().is_empty() {
-        return "~".to_owned();
-    }
-    // The first separator from home's last character on: the one home
-    // ends with, else the one after it.
-    let separator = cwd
-        .to_string_lossy()
-        .get(home.as_os_str().len().saturating_sub(1)..)
-        .and_then(|after| after.chars().find(|c| matches!(c, '/' | '\\')))
-        .unwrap_or(std::path::MAIN_SEPARATOR);
-    format!("~{separator}{}", rest.display())
 }
 
 /// One workspace in a shared [`Workspaces`] table, for a view that shows it.
@@ -966,44 +942,4 @@ impl Workspaces {
 )]
 fn say_unread(machine: &MachineId, why: &str) {
     eprintln!("rho-ui couldn't read the repositories on {machine}: {why}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn home_shows_as_tilde() {
-        let home = Path::new("/home/me");
-        assert_eq!(
-            tilde(Path::new("/home/me/code/rho"), Some(home)),
-            "~/code/rho"
-        );
-        assert_eq!(tilde(home, Some(home)), "~");
-        assert_eq!(tilde(Path::new("/home/meg"), Some(home)), "/home/meg");
-        assert_eq!(tilde(Path::new("/srv/x"), None), "/srv/x");
-    }
-
-    /// A Windows path under home reads `~\…`, not `~/…\…`, even as the
-    /// verbatim path rho's daemon gives for the user's hooks file; another
-    /// machine's Unix path keeps its `/`.
-    #[cfg(windows)]
-    #[test]
-    fn windows_home_shows_as_tilde_with_its_separator() {
-        let home = Path::new(r"C:\Users\me");
-        let cases = [
-            (r"C:\Users\me\.rho\config.toml", r"~\.rho\config.toml"),
-            (r"\\?\C:\Users\me\.rho\hooks.toml", r"~\.rho\hooks.toml"),
-            (r"\\?\C:\Users\me", "~"),
-            (r"\\?\D:\code\rho", r"D:\code\rho"),
-        ];
-        for (path, shown) in cases {
-            assert_eq!(tilde(Path::new(path), Some(home)), shown, "{path}");
-        }
-        let unix = Path::new("/home/me");
-        assert_eq!(
-            tilde(Path::new("/home/me/.rho/config.toml"), Some(unix)),
-            "~/.rho/config.toml"
-        );
-    }
 }
