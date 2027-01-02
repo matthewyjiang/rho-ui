@@ -292,7 +292,7 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0,
-      "description": "The version of Rho UI's components it is made for, now 1.",
+      "description": "The version of Rho UI's components it is made for: 1, or 2 if it uses `Markdown`.",
       "default": 1
     }
   },

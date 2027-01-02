@@ -6,7 +6,7 @@ use oxc::{
     allocator::Allocator,
     ast::ast::{
         ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration,
-        ImportExpression, TSExternalModuleReference,
+        ImportExpression, StringLiteral, TSExternalModuleReference,
     },
     ast_visit::{walk, Visit},
     parser::Parser,
@@ -18,10 +18,7 @@ use oxc::{
 pub(super) fn check(source: &str) -> Result<(), String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
-    let mut imports = Imports {
-        source,
-        other: None,
-    };
+    let mut imports = Imports { other: None };
     if parsed.diagnostics.is_empty() {
         imports.visit_program(&parsed.program);
     }
@@ -36,41 +33,44 @@ pub(super) fn check(source: &str) -> Result<(), String> {
     ))
 }
 
-struct Imports<'s> {
-    source: &'s str,
-    /// The first that isn't `rho-ui`: its name as written.
+struct Imports {
+    /// Where the first that isn't `rho-ui` is named.
     other: Option<Span>,
 }
 
-impl Imports<'_> {
-    fn import(&mut self, at: Span) {
-        let name = at.source_text(self.source);
-        if !matches!(name, "\"rho-ui\"" | "'rho-ui'") {
-            self.other.get_or_insert(at);
+impl Imports {
+    fn import(&mut self, name: &StringLiteral<'_>) {
+        if name.value.as_str() != "rho-ui" {
+            self.other.get_or_insert(name.span);
         }
     }
 }
 
-impl<'a> Visit<'a> for Imports<'_> {
+impl<'a> Visit<'a> for Imports {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.import(it.source.span);
+        self.import(&it.source);
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
-        self.import(it.source.span);
+        self.import(&it.source);
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
-        self.import(it.source.span);
+        self.import(&it.source);
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
-        let source: &Expression<'a> = &it.source;
-        self.import(source.span());
+        match &it.source {
+            Expression::StringLiteral(name) => self.import(name),
+            // Worked out as the view runs.
+            other => {
+                self.other.get_or_insert(other.span());
+            }
+        }
         walk::walk_import_expression(self, it);
     }
 
     fn visit_ts_external_module_reference(&mut self, it: &TSExternalModuleReference<'a>) {
-        self.import(it.expression.span);
+        self.import(&it.expression);
     }
 }
