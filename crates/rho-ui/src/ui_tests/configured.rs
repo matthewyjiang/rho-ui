@@ -177,6 +177,9 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     // that file's hooks.
     scroll_page(&mut ui, End::Top);
     ui.click("configured-project");
+    ui.settle();
+    provider_forms::menu(&mut ui, "configured-project");
+    shots(&mut ui, "projects");
     ui.act(|window, cx| window.input(INVALID_HOOKS_WORKSPACE, cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the read for it", |window, _, _| {

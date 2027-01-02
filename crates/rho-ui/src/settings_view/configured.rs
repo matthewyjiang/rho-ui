@@ -38,8 +38,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, narrow::menu_width, navigation::refresh_button, outdated_item,
-    status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, navigation::refresh_button, outdated_item, status_mark,
+    unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -437,7 +437,7 @@ impl SelectItem for ProjectChoice {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.label(self.title.clone())
+        self.label(self.short.clone())
     }
 
     type Value = Option<PathBuf>;
@@ -560,7 +560,6 @@ fn project_picker(
             .child(
                 Select::new(&state)
                     .id("configured-project")
-                    .menu_width(menu_width(31.25, window))
                     .accessibility_label("Project")
                     .search_placeholder("Find a project…")
                     .small(),

@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, App, Context, Div, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    ParentElement as _, Pixels, Rems, Stateful, StyleRefinement, Styled, Window,
+    ParentElement as _, Pixels, Stateful, StyleRefinement, Styled, Window,
 };
 
 use super::{dialog_size, page_header, space, SettingsView, CLOSE_ROOM_REMS, PAGES_REMS};
@@ -262,9 +262,4 @@ pub(super) fn under_title(tools: Div, front: Front, window: &Window, cx: &App) -
 pub(super) fn row_width(window: &Window, cx: &App) -> Option<Pixels> {
     let padding = window.rem_size() * 2. * PAGE_REMS;
     (Room::of(window) == Room::Page).then(|| dialog_size(window, cx).width - padding)
-}
-
-/// How wide a menu opens: `most` rems, or what the window has room for.
-pub(super) fn menu_width(most: f32, window: &Window) -> Rems {
-    rems(most.min(window.viewport_size().width / window.rem_size() - 2.))
 }

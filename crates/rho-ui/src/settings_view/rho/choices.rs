@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, ClickEvent, Entity, IntoElement as _,
+    div, rems, AnyElement, App, AppContext as _, ClickEvent, Div, Entity, IntoElement,
     ParentElement as _, Rems, SharedString, Styled as _, Subscription, Task, Window,
 };
 
@@ -137,10 +137,20 @@ struct Picker {
 
 /// The widest picker. Choices a little wider than the trailing column can
 /// use a line under the label instead of requiring a menu.
-const PICKER_REMS: f32 = 20.;
+pub(in crate::settings_view) const PICKER_REMS: f32 = 20.;
 /// What a menu's row has beside its label: Kit's insets, and room for the
 /// check and the scrollbar.
 const ROW_REMS: f32 = 3.;
+
+/// `select` at `width`, and its menu with it: Kit opens one as wide as the
+/// box around its field.
+pub(in crate::settings_view) fn sized<D>(select: Select<D>, width: Rems) -> Div
+where
+    D: SelectDelegate + 'static,
+    Select<D>: IntoElement,
+{
+    div().w(width).max_w_full().child(select.w_full())
+}
 
 /// How wide a picker of `items` is beside its label, and so its menu: as the
 /// other controls, or wider for a longer label.
@@ -273,17 +283,12 @@ pub(in crate::settings_view) fn control(
                 unset.into()
             })
             .disabled(options.is_disabled())
-            .with_size(options.size())
-            .w_full();
-        // Kit opens the menu as wide as the box around the field.
-        div()
-            .w(if vertical {
-                rems(PICKER_REMS)
-            } else {
-                picker_width(&items, window, cx)
-            })
-            .max_w_full()
-            .child(select)
-            .into_any_element()
+            .with_size(options.size());
+        let width = if vertical {
+            rems(PICKER_REMS)
+        } else {
+            picker_width(&items, window, cx)
+        };
+        sized(select, width).into_any_element()
     }
 }

@@ -53,12 +53,12 @@ fn add(ui: &mut Harness, query: &str) {
     });
 }
 
-/// The names Add provider's open menu shows, each as far in from one side of
-/// its field as from the other.
-fn menu(ui: &mut Harness) -> Vec<String> {
+/// The names the open menu of field `id` shows, each as far in from one side
+/// of the field as from the other.
+pub(super) fn menu(ui: &mut Harness, id: &'static str) -> Vec<String> {
     let mut names = Vec::new();
     ui.act(|window, _| {
-        let field = window.find("providers-add").bounds();
+        let field = window.find(id).bounds();
         let rows = window
             .find_all_by_role(gpui_kit::Role::ListItem)
             .into_iter();
@@ -76,6 +76,7 @@ fn menu(ui: &mut Harness) -> Vec<String> {
             })
             .collect();
     });
+    assert!(!names.is_empty(), "{id} has no open menu");
     names
 }
 
@@ -143,7 +144,7 @@ fn a_custom_server_is_added_once_it_answers() {
         ui.click("providers-add");
         ui.settle();
         shots(&mut ui, &format!("list-{size}"));
-        let shown = menu(&mut ui);
+        let shown = menu(&mut ui, "providers-add");
         assert!(
             shown.is_sorted_by_key(|name| name.to_lowercase()),
             "{shown:?}"
@@ -156,7 +157,7 @@ fn a_custom_server_is_added_once_it_answers() {
     ui.settle();
     shots(&mut ui, "list-end-100");
     assert_eq!(
-        menu(&mut ui).last().map(String::as_str),
+        menu(&mut ui, "providers-add").last().map(String::as_str),
         Some("Custom server")
     );
     ui.act(|window, cx| window.press("escape", cx));
