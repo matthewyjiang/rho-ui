@@ -161,5 +161,6 @@ fn a_mode_picked_during_a_turn_waits_for_no_other() {
         ui.wait_for_daemon(&format!("{mode} asked"), |fake| {
             fake.waiting(Answers::Configures) == sent + 1
         });
+        ui.wait_for_label("config-mode", &format!("Mode, {mode}"));
     }
 }
