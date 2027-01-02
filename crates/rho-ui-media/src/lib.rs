@@ -28,7 +28,7 @@ mod test_decoder;
 
 pub use colors::Colors;
 pub use progress::progress;
-pub use supervisor::{reserve, Decode, Permit};
+pub use supervisor::{reserve, reserve_next, still, Decode, Permit};
 
 use crate::stream::{Plan, Stream};
 use crate::turn::Turn;
@@ -297,18 +297,34 @@ impl Request {
         let open = || native::Decoder::open(&movie, &job);
         // Not made earlier: dropping it after an error would say it was closed.
         stream.serve(&plan, open, || {
-            ready(Clip {
-                stream: Arc::clone(&stream),
-                pcm,
-                sound,
-                width: movie.width,
-                height: movie.height,
-                turn: movie.turn,
-                colors: movie.avcc.colors,
-                starts: movie.timeline.starts.clone(),
-            });
+            ready(Clip::of(&movie, &stream, pcm, sound));
         })
     }
+}
+
+/// Hands over a clip without its sound that stays at its first picture.
+fn first_picture(
+    bytes: &[u8],
+    cancel: &Arc<AtomicBool>,
+    ready: impl FnOnce(Clip),
+) -> Result<(), Error> {
+    let movie = mp4::Movie::parse(bytes, cancel)?;
+    // Closed apart from `cancel`, which would say that the clip isn't wanted.
+    let stream = Arc::new(Stream::new(Arc::default()));
+    let job = native::Job {
+        cancel,
+        stream: "still",
+    };
+    let plan = Plan {
+        packets: &movie.video,
+        keys: &movie.keys,
+        timeline: &movie.timeline,
+    };
+    let open = || native::Decoder::open(&movie, &job);
+    stream.serve(&plan, open, || {
+        stream.close();
+        ready(Clip::of(&movie, &stream, Vec::new(), Sound::Silent));
+    })
 }
 
 #[cfg(test)]
@@ -329,6 +345,19 @@ impl Clip {
 }
 
 impl Clip {
+    fn of(movie: &mp4::Movie<'_>, stream: &Arc<Stream>, pcm: Vec<i16>, sound: Sound) -> Self {
+        Self {
+            stream: Arc::clone(stream),
+            pcm,
+            sound,
+            width: movie.width,
+            height: movie.height,
+            turn: movie.turn,
+            colors: movie.avcc.colors,
+            starts: movie.timeline.starts.clone(),
+        }
+    }
+
     /// Frame size in pixels, upright.
     pub fn dimensions(&self) -> (u16, u16) {
         self.turn.shown(self.width, self.height)

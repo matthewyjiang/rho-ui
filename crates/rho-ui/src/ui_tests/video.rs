@@ -2,7 +2,7 @@ use super::{agents_tab::tab_to, sidebar_keys::press, *};
 use crate::desktop::Handed;
 use rho_ui_core::fake_daemon::StreamPart;
 
-const BARS: &[u8] = include_bytes!("../../../rho-ui-media/tests/bars.mp4");
+pub(super) const BARS: &[u8] = include_bytes!("../../../rho-ui-media/tests/bars.mp4");
 const REPLY: &str = "The white bar moves to the right.\n\n```video\nbars.mp4\n```";
 
 /// A streamed example never reads a file. Play reads the finished reply's
@@ -244,7 +244,7 @@ pub(super) fn turn() -> std::sync::MutexGuard<'static, ()> {
 /// Decodes a clip before a test times one. A process's first decode loads the
 /// system's codecs: on Windows CI that alone took up to 10.3 s, all of
 /// [`WAIT`]. Whether there is a decoder is the test's to find, not this one's.
-fn start_decoder() {
+pub(super) fn start_decoder() {
     /// Only a stuck decoder takes this long: over 5 times the slowest start seen.
     const STUCK: Duration = Duration::from_secs(60);
     let permit = rho_ui_media::reserve()
@@ -269,7 +269,7 @@ fn start_decoder() {
 
 /// Waits for the picture or an error. A timeout names the decode step that
 /// was running: a spinner looks the same whichever call is slow or stuck.
-fn wait_playback(ui: &mut Harness) {
+pub(super) fn wait_playback(ui: &mut Harness) {
     ui.poll(
         WAIT,
         "playback",
@@ -288,7 +288,7 @@ fn wait_playback(ui: &mut Harness) {
     );
 }
 
-fn unavailable(ui: &mut Harness) -> bool {
+pub(super) fn unavailable(ui: &mut Harness) -> bool {
     let mut failed = false;
     ui.act(|w, _| failed = is_visible(w, "video-error"));
     if failed {
@@ -316,7 +316,7 @@ fn unavailable(ui: &mut Harness) -> bool {
 }
 // A slow runner can present the last picture before we get to Pause.
 // Both Ended and Paused seek without starting output.
-fn pause_or_end(ui: &mut Harness) {
+pub(super) fn pause_or_end(ui: &mut Harness) {
     ui.act(|w, cx| {
         if is_visible(w, "video-pause") {
             w.click("video-pause", cx);
@@ -353,7 +353,7 @@ fn wait_control(ui: &mut Harness, id: &'static str) {
         Harness::labels_seen,
     );
 }
-fn released(ui: &mut Harness) {
+pub(super) fn released(ui: &mut Harness) {
     ui.wait_until("video released", |w, _, _| {
         !is_visible(w, "video-frame") && rho_ui_media::reserve().is_ok()
     });

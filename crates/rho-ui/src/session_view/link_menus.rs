@@ -116,6 +116,11 @@ impl SessionView {
         link_menu::fill(menu, entries, &Self::link_handler(cx))
     }
 
+    /// Plays the video at `path`, from its folder, over the window.
+    pub(crate) fn show_video(&self, path: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.transcript.show_video(path, window, cx);
+    }
+
     /// The pull requests its panel shows, as last read.
     pub(crate) fn known_pull_requests(&self, cx: &App) -> Vec<PullRequestSummary> {
         let Some((prs, tree)) = self.panel_pull_requests(cx) else {

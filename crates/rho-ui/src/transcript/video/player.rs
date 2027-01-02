@@ -2,10 +2,13 @@
 //! output's played-through sample.
 
 use super::{
-    bar::{self, Now, Stage},
-    Command, Failure, File, Viewer,
+    bar::{Now, Stage},
+    After, Command, Failure, File, Viewer,
 };
-use crate::folders::{self, NoHost, ReadError};
+use crate::{
+    folders::{self, NoHost, ReadError},
+    pictures::still::convert,
+};
 use gpui_kit::{
     img, App, BackgroundExecutor, Context, IntoElement as _, RenderImage, SharedString,
     Styled as _, StyledImage as _, Window,
@@ -13,7 +16,7 @@ use gpui_kit::{
 use rho_ui_core::HostFile;
 use rho_ui_media::{
     audio::{AudioError, Playback, State},
-    reserve, Clip, Component, Error, Payload, Permit, Picture, Refusal, INPUT_LIMIT,
+    reserve, reserve_next, Clip, Component, Error, Payload, Permit, Picture, Refusal, INPUT_LIMIT,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,19 +32,34 @@ pub(super) struct Shown {
     side: usize,
 }
 
-/// Reserves the one presentation slot, before anything is read.
-pub(super) fn claim() -> Result<Permit, Failure> {
-    reserve().map_err(message)
+/// The one presentation slot, reserved before anything is read.
+pub(super) enum Claim {
+    Held(Permit),
+    /// To be taken once a clip that just stopped gives it up.
+    Coming,
+}
+
+/// Reserves the slot, `after` a clip that was stopped for this one or now.
+pub(super) fn claim(after: After) -> Result<Claim, Failure> {
+    match (reserve(), after) {
+        (Ok(permit), _) => Ok(Claim::Held(permit)),
+        (Err(Error::Busy), After::Stopped) => Ok(Claim::Coming),
+        (Err(why), _) => Err(message(why)),
+    }
 }
 
 /// Reads and decodes `file`, for a picture of at most `side` pixels either
 /// way. Dropping this cancels both.
 pub(super) async fn load(
-    permit: Permit,
+    claim: Claim,
     file: File,
     side: usize,
     executor: &BackgroundExecutor,
 ) -> Result<Loaded, Failure> {
+    let permit = match claim {
+        Claim::Held(permit) => permit,
+        Claim::Coming => reserve_next().await,
+    };
     let bytes = match folders::read_file(file.host, &file.folder, &file.path, INPUT_LIMIT).await {
         Ok(HostFile::Bytes(bytes)) => bytes,
         Ok(HostFile::Gone) => return Err(Failure::Missing),
@@ -253,7 +271,7 @@ impl Player {
     fn update_picture(
         &mut self,
         sample: usize,
-        generation: u64,
+        (generation, side): (u64, usize),
         w: &Window,
         cx: &mut Context<'_, Viewer>,
     ) -> Result<bool, Failure> {
@@ -261,7 +279,6 @@ impl Player {
             return Ok(false);
         };
         let index = picture.index;
-        let side = bar::side(w);
         if (index, side) == (self.shown.index, self.shown.side) {
             return Ok(index == self.clip.index(sample));
         }
@@ -295,10 +312,12 @@ impl Player {
         Ok(false)
     }
 
-    /// Draws the picture for now, and says where the clip stands.
+    /// Draws the picture for now, of at most `side` pixels either way, and
+    /// says where the clip stands.
     pub(super) fn show(
         &mut self,
         generation: u64,
+        side: usize,
         w: &Window,
         cx: &mut Context<'_, Viewer>,
     ) -> Result<Now, Failure> {
@@ -315,7 +334,7 @@ impl Player {
         };
         self.sought &= now.state == State::Preparing;
         let sample = if self.sought { self.from } else { now.sample };
-        let still = self.update_picture(sample, generation, w, cx)?;
+        let still = self.update_picture(sample, (generation, side), w, cx)?;
         if !still || matches!(now.state, State::Playing | State::Preparing) {
             w.request_animation_frame();
         }
@@ -368,62 +387,4 @@ fn frame(
             side,
         }
     })
-}
-
-/// For each pixel shown along a `length` when the `longest` one gets at most
-/// `side`, the two stored ones around its middle: the same one twice where
-/// nothing is left out.
-fn fit(length: usize, longest: usize, side: usize) -> Vec<(usize, usize)> {
-    let shown = (length * side.min(longest)).div_ceil(longest);
-    let around = |at: usize| {
-        let middle = (2 * at + 1) * length - shown;
-        (middle / (2 * shown), middle.div_ceil(2 * shown))
-    };
-    (0..shown).map(around).collect()
-}
-
-/// Has at most `side` pixels either way, as the screen has no more room: a
-/// whole 1080p picture takes longer than there is at 60 a second.
-///
-/// A single interleaved UV pair colors a 2×2 block of luma samples.
-fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
-    let (width, height) = clip.dimensions();
-    let (width, height) = (usize::from(width), usize::from(height));
-    let fit = |length| fit(length, width.max(height), side);
-    let (columns, rows) = (fit(width), fit(height));
-    let count = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
-    let colors = clip.colors();
-    let mut pixels = image::RgbaImage::new(count(&columns), count(&rows));
-    let places = rows
-        .iter()
-        .flat_map(|row| columns.iter().map(move |column| (column, row)));
-    for ((&(left, right), &(above, below)), pixel) in places.zip(pixels.pixels_mut()) {
-        let (_, chroma) = clip.stored(right, below);
-        let luma = |x, y| nv12[clip.stored(x, y).0];
-        // Written out: `map` over the four places took a quarter longer.
-        let around = [
-            luma(left, above),
-            luma(right, above),
-            luma(left, below),
-            luma(right, below),
-        ];
-        let [red, green, blue] = colors.rgb(around, [nv12[chroma], nv12[chroma + 1]]);
-        pixel.0 = [blue, green, red, 255];
-    }
-    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fit;
-
-    /// Whichever side is longer, a clip isn't converted larger than shown, and
-    /// a small one keeps each of its pixels.
-    #[test]
-    fn a_picture_fits_the_screen_both_ways() {
-        let (across, down) = (fit(1080, 1920, 768), fit(1920, 1920, 768));
-        assert_eq!((across.len(), down.len()), (432, 768));
-        assert_eq!((down[0], down[767]), ((0, 1), (1918, 1919)));
-        assert_eq!(fit(3, 4, 768), [(0, 0), (1, 1), (2, 2)]);
-    }
 }

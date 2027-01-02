@@ -4,6 +4,8 @@ title: What was shared in a chat
 
 The **Shared** tab of the right panel lists what was sent in a chat: links, pull requests, pictures, videos and files, by day, newest first. A bot's chat has it from the start. In any other session, add it with **+**.
 
+A picture or a video opens over the window. A video plays there at once, and stops one that plays in a message.
+
 It goes back to the chat's first message, however long the chat is. It reads the older part as you scroll, or at once when what you search for isn't in the newer part. In the tab, <kbd>Ctrl</kbd>+<kbd>F</kbd> goes to the filter, which also finds words said around a link.
 
 ## What it lists

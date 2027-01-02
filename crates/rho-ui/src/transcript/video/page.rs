@@ -3,7 +3,7 @@
 
 use super::{
     bar::{Now, Stage},
-    Command, Failure, File, State, Viewer,
+    After, Command, Failure, File, State, Viewer,
 };
 use crate::{
     path_links,
@@ -26,7 +26,7 @@ const BAR_STEP: f32 = 250.;
 type Changes = mpsc::Receiver<()>;
 
 /// Takes the page's one video, within the click on Play.
-pub(super) fn claim() -> Result<(Video, Changes), Failure> {
+pub(super) fn claim(_: After) -> Result<(Video, Changes), Failure> {
     Video::new().map_err(refused)
 }
 
@@ -192,6 +192,7 @@ impl Player {
     pub(super) fn show(
         &mut self,
         _generation: u64,
+        _side: usize,
         _: &Window,
         cx: &mut Context<'_, Viewer>,
     ) -> Result<Now, Failure> {

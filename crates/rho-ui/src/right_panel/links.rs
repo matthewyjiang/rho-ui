@@ -129,14 +129,6 @@ impl TabLinks {
         }
     }
 
-    /// Opens the video at `path`, as one that can't play in a message does.
-    pub(super) fn open_video(&self, path: &str, window: &mut Window, cx: &mut App) {
-        if let Some(links) = self.links(cx) {
-            let (_, _, act) = link_menu::open_video(links.read(cx), path, cx);
-            link_menu::act(act, &links, window, cx);
-        }
-    }
-
     /// The links of the session's view.
     fn links(&self, cx: &App) -> Option<Entity<PathLinks>> {
         Some(self.view(cx)?.read(cx).links().clone())

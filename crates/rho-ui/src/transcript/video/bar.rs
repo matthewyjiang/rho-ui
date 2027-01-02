@@ -9,7 +9,7 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     slider::{Slider, SliderEvent, SliderState},
-    v_flex, ActiveTheme as _,
+    ActiveTheme as _,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
@@ -17,12 +17,12 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
-/// The most room a picture has, either way.
+/// The most room a picture in a message has, either way.
 pub(super) const SIDE: Rems = gpui_kit::rems(24.);
 
-/// That, in the screen's own pixels.
-pub(super) fn side(w: &Window) -> usize {
-    let pixels = SIDE.to_pixels(w.rem_size()) * w.scale_factor();
+/// `side` in the screen's own pixels.
+pub(super) fn pixels(side: gpui_kit::Pixels, w: &Window) -> usize {
+    let pixels = side * w.scale_factor();
     usize::try_from(pixels.ceil().to_i32()).unwrap_or(1).max(1)
 }
 
@@ -90,15 +90,16 @@ impl Track {
     }
 }
 
+/// The bar under the picture, `close` at its end.
 pub(super) fn draw(
-    now: Now,
+    now: &Now,
     track: &mut Track,
-    close: Button,
+    close: Option<Button>,
     focus: &FocusHandle,
     generation: u64,
     w: &mut Window,
     cx: &mut Context<'_, Viewer>,
-) -> AnyElement {
+) -> impl IntoElement {
     track.follow(now.at, w, cx);
     let (id, label, icon, command) = match now.stage {
         Stage::Ended => ("video-replay", "Replay", Lucide::RotateCw, Command::Replay),
@@ -121,30 +122,15 @@ pub(super) fn draw(
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(format!("{} / {}", timestamp(now.at), timestamp(now.length)));
-    v_flex()
+    h_flex()
+        .id("video-bar")
+        .test_support()
         .w_full()
-        .gap(space::PART)
-        .child(
-            gpui_kit::div()
-                .id("video-frame")
-                .test_support()
-                .w_full()
-                .aspect_ratio(now.ratio)
-                .max_h(SIDE)
-                .child(now.picture),
-        )
-        .child(
-            h_flex()
-                .id("video-bar")
-                .test_support()
-                .w_full()
-                .gap(space::SIBLING)
-                .child(toggle)
-                .child(track)
-                .child(time)
-                .child(close),
-        )
-        .into_any_element()
+        .gap(space::SIBLING)
+        .child(toggle)
+        .child(track)
+        .child(time)
+        .children(close)
 }
 
 fn timestamp(milliseconds: f32) -> String {

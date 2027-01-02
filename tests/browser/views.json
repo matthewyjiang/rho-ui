@@ -29,6 +29,7 @@
 
   "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "shared": { "from": "panel", "open": ["open-surface-shared"], "shows": "shared" },
+  "shared-video": { "from": "checks-agents", "open": ["panel-surfaces", "Shared", "shared-video-counts.mp4"], "shows": "video-error" },
   "changes": { "from": "panel", "open": ["open-surface-diff"], "shows": "diff-summary" },
   "custom-panel": { "from": "panel", "panel": true, "open": ["open-panel-tickets"], "shows": "panel-view" },
   "panel-menu": { "from": "changes", "open": ["panel-surfaces"], "shows": "popup-menu" },

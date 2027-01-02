@@ -1,5 +1,5 @@
 use crate::{progress, Clip, Error, Request};
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,6 +7,9 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Who waits for the permit ([`reserve_next`]).
+static WAITING: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
 
 /// Exclusive admission for one host read, decode and retained clip.
 #[derive(Debug)]
@@ -24,10 +27,34 @@ pub fn reserve() -> Result<Permit, Error> {
     Ok(Permit(()))
 }
 
+/// Reserve once the clip that holds the permit is gone: for one that was just
+/// closed, whose threads end on their own time.
+///
+/// # Panics
+/// If a thread panicked while it held the list of who waits.
+pub async fn reserve_next() -> Permit {
+    poll_fn(|cx| {
+        if let Ok(permit) = reserve() {
+            return Poll::Ready(permit);
+        }
+        WAITING
+            .lock()
+            .expect("permit waiters lock")
+            .push(cx.waker().clone());
+        // It may have gone just before the waker was in.
+        reserve().map_or(Poll::Pending, Poll::Ready)
+    })
+    .await
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         progress::end();
         BUSY.store(false, Ordering::Release);
+        let waiting = std::mem::take(&mut *WAITING.lock().expect("permit waiters lock"));
+        for waiter in waiting {
+            waiter.wake();
+        }
     }
 }
 
@@ -49,6 +76,21 @@ impl Permit {
         )?;
         Decode::start(move |cancel, ready| request.decode(cancel, ready))
     }
+}
+
+/// Start decoding only the first picture of a complete authorized file, which
+/// [`Clip::at`] of its start then gives. The clip has no sound and is not to be
+/// played. Needs no [`Permit`]: it holds one picture, and a clip may play
+/// meanwhile.
+///
+/// # Errors
+/// Rejects oversized input before spawning, or failure to start the thread.
+pub fn still(bytes: Vec<u8>) -> Result<Decode, Error> {
+    crate::check(crate::Payload::Input, bytes.len(), crate::INPUT_LIMIT)?;
+    Decode::start(move |cancel, ready| {
+        progress::leave_out_thread();
+        crate::first_picture(&bytes, cancel, ready)
+    })
 }
 
 type Outcome = Result<Arc<Clip>, Error>;
