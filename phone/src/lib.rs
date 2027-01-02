@@ -815,7 +815,13 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
-    use std::time::Duration;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     #[test]
     fn a_reply_picture_reads_the_session_folder_and_opens_in_the_viewer() -> Result<(), String> {
@@ -1381,5 +1387,42 @@ mod tests {
         app.press("label:New reply, jump to latest")?;
         app.wait_for_gone("id:jump-latest", Duration::from_secs(5))?;
         app.wait_for("text:Found the walker.")
+    }
+
+    /// A list at its end follows by itself. NSH can cut another scroll short
+    /// when the list shrinks with it, and then the list stops following.
+    #[test]
+    fn a_send_scrolls_only_a_list_that_is_further_up() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        machine.save_session("atlas", "Chart routes");
+        machine.deliver("atlas", &"A line of the plan.\n\n".repeat(60));
+        let mut app = phone(&machine, None);
+        app.wait_for("label:Chart routes")?;
+        app.press("label:Chart routes")?;
+        app.wait_for("text:A line of the plan.")?;
+        assert!(app.settle());
+        let list = app.screen().id("id:transcript")?;
+        let scrolls = Arc::new(AtomicUsize::new(0));
+        let seen = scrolls.clone();
+        app.observe(move |_, batch| {
+            let asked = batch.items.iter().filter(|item| {
+                matches!(item, nsh_core::MountItem::Command { id, command: nsh_core::Command::ScrollTo { .. } } if *id == list)
+            });
+            seen.fetch_add(asked.count(), Ordering::Relaxed);
+        });
+        let send = |app: &mut Headless, words: &str| -> Result<(), String> {
+            app.type_text("id:composer", words)?;
+            app.press("id:send")?;
+            app.wait_for(&format!("text:{words}"))?;
+            assert!(app.settle());
+            Ok(())
+        };
+        send(&mut app, "North")?;
+        assert_eq!(scrolls.load(Ordering::Relaxed), 0, "at the end");
+        app.scroll("id:transcript", px(-900.))?;
+        app.wait_for("id:jump-latest")?;
+        send(&mut app, "South")?;
+        assert!(scrolls.load(Ordering::Relaxed) > 0, "further up");
+        Ok(())
     }
 }

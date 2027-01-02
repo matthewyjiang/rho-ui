@@ -62,8 +62,13 @@ pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl In
             let stop = (open.running() || open.handing_off())
                 && open.attachments.is_empty()
                 && open.draft.with(|t| t.trim().is_empty());
+            // A list at its end follows by itself. NSH can cut a scroll short
+            // when the list shrinks with it, and then it stops following.
+            let follows = open
+                .arrivals
+                .with_untracked(crate::transcript::Arrivals::following);
             sessions.run(|| open.submit());
-            if !stop {
+            if !stop && !follows {
                 list.scroll_to_end(false);
             }
         },
