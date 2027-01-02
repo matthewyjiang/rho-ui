@@ -201,6 +201,12 @@ fn a_dragged_session_shows_where_the_pinned_ones_end() {
         let at = drag(&mut ui, id, down);
         release(&mut ui, at);
     }
+    ui.wait_for_daemon("they unpinned", |fake| {
+        ["low", "top"]
+            .map(|id| fake.mark(id))
+            .iter()
+            .all(|mark| matches!(mark, Some(SessionMark::Kept { .. })))
+    });
     let rows = order(&mut ui, &ROWS);
     drag(&mut ui, rows[1], height * 0.2);
     assert!(over(&mut ui), "no drop pins it here");

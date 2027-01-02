@@ -605,8 +605,11 @@ impl SidebarView {
             }
             (None, None) => None,
         };
-        (self.pins_end.as_ref())
-            .is_some_and(|line| line.slide.remaining(cx) > 0. || line.opacity(cx) < 1.)
+        self.pins_end.as_ref().is_some_and(|line| match line.fade {
+            Fade::In(start) => line.slide.remaining(cx).max(remaining(start, cx)) > 0.,
+            // Until it is gone.
+            Fade::Out(_) => true,
+        })
     }
 
     pub(super) fn render_pins_end(&self, cx: &App) -> Option<AnyElement> {
