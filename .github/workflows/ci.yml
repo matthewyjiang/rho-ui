@@ -192,6 +192,7 @@ jobs:
           if-no-files-found: error
       # `rho-ui serve` and the fake daemon for the `browser` job. The tests'
       # build made them, and made again in `browser-build` they took 2 min.
+      # As a tar, since an artifact keeps no program's permission to run.
       - name: Pack the browser tests' programs
         if: runner.os == 'Linux' && github.event_name != 'push'
         run: tar -I 'zstd -T0' -cf programs.tar.zst target/ci/rho-ui target/ci/examples/browser-test-daemon
@@ -300,7 +301,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     runs-on: windows-2025
     timeout-minutes: 30
     steps: *test
@@ -559,7 +560,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *keep-packages
       - run: cargo xtask web --test
-      # As a tar, since an artifact keeps no program's permission to run.
       - name: Pack the page
         run: tar -I 'zstd -T0' -cf page.tar.zst target/web-test
       - uses: actions/upload-artifact@v7
@@ -578,9 +578,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The slowest Chromium job took 18 minutes in run 52489964520.
-        # Split its 33 test minutes four ways to fit beside desktop tests.
-        shard: [1, 2, 3, 4]
+        # Enough to end before the desktop's tests do.
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
