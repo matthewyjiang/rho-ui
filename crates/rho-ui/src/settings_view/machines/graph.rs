@@ -721,18 +721,12 @@ fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Op
 }
 
 /// How many satellites a line beside a card whose top is `top` rems down
-/// `placed`'s canvas holds inside the graph's box: the line is centred on
-/// the card, a satellite and its gap ([`SATELLITE_ROOM`]) a step, and
-/// each end keeps 1 rem for half a client's two-line name. Checked by
-/// rendering twelve clients and a phone on this machine
-/// (`ui_tests/machine_mcp.rs`): beside three machines in a 1366×1000
-/// window the line holds 11, and alone in a 1366×480 one, the shortest
-/// window, 4, each clear of the rest and inside the graph, above the
-/// canvas's zoom controls.
+/// `placed`'s canvas holds. The widget clips at the canvas edge, before
+/// the frame's padding. The line is centred on the card, one satellite
+/// and gap per step, with half a two-line label at each end.
 fn line_holds(top: f32, placed: &Spread<Item>) -> usize {
-    let card = placed.card.height.0;
-    let above = PADDING.0 + top + card / 2.;
-    let below = PADDING.0 * 2. + placed.canvas.height.0 - above;
+    let above = top + placed.card.height.0 / 2.;
+    let below = placed.canvas.height.0 - above;
     let span = (above.min(below) - 1.) * 2.;
     if span < 0. {
         return 0;
@@ -795,7 +789,13 @@ fn framed(graph: Graph<Item>, room: Size<Rems>, cx: &App) -> AnyElement {
         .p(PADDING)
         .rounded(cx.theme().radius)
         .bg(cx.theme().tokens.group_box)
-        .child(div().size_full().child(graph))
+        .child(
+            div()
+                .id("machine-canvas")
+                .test_support()
+                .size_full()
+                .child(graph),
+        )
         .into_any_element()
 }
 
