@@ -5400,9 +5400,7 @@ impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.sync_unread(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.advance_reactions(window, cx);
-        self.transcript.say_finished(cx);
-        self.transcript.follow_keyboard(drawn, window, cx);
+        self.transcript.prepare_frame(drawn, window, cx);
         self.settle_hooks_notice(Conversation::Stays, window, cx);
         v_flex()
             .id("session-view")

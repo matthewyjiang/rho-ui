@@ -49,7 +49,7 @@ impl SessionView {
                     return;
                 };
                 let Some(reaction) = Actions::new(&entries[ix], Chat::Private)
-                    .and_then(|a| a.reaction(&emoji, self.transcript.reactions.get(ix)))
+                    .and_then(|a| a.reaction(&emoji, self.transcript.reaction(ix)))
                 else {
                     return;
                 };

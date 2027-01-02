@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    bubble::{Bubble, BubbleReactionSide, BubbleReactions, BubbleVariant},
+    bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageAvatar, MessageContent, MessageHeader},
@@ -23,8 +23,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     Asked, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, SentMessage, ToolCall,
@@ -34,9 +34,11 @@ use rho_ui_core::{
 use super::{
     find::{CardPart, Field},
     finished::Cut,
-    message_style, message_text, more, reach_line, reason,
+    message_style, message_text, more, reach_line,
+    reactions::{badge, Reaction, BESIDE},
+    reason,
     scroll::Rows,
-    small_text, Action, CopyText, Feed, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
+    small_text, Action, CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
     REACH_LINE_IN_GAP,
 };
 use crate::{
@@ -61,38 +63,6 @@ pub(super) fn work_ended(entry: &Entry) -> Option<&str> {
 
 /// How many of the messages a turn read show before the rest open.
 const SHOWN: usize = 4;
-
-/// The size of an emoji the bot reacted with.
-const REACTION: Rems = Rems(17. / 16.);
-const RADIUS: Rems = Rems(14. / 16.);
-/// Leave the previous row's controls clear of the top of the mark.
-const ABOVE: Rems = Rems(11. / 16.);
-/// The mark reaches half its width past the bubble.
-const BESIDE: Rems = Rems(RADIUS.0 + space::PART.0);
-
-/// Only presence changes animate. The original emoji survives its removal.
-pub(super) struct Badge {
-    at: motion::Arrival,
-    from: f32,
-    emoji: String,
-}
-
-impl Badge {
-    fn size(&self, target: f32, cx: &App) -> f32 {
-        self.at
-            .sample(cx)
-            .map_or(target, |p| p.blend(self.from, target))
-    }
-}
-
-pub(super) struct Reaction {
-    mark: BubbleReactions,
-    above: Rems,
-}
-
-pub(super) fn badge(reaction: Option<Reaction>) -> (Option<BubbleReactions>, Rems) {
-    reaction.map_or((None, rems(0.)), |r| (Some(r.mark), r.above))
-}
 
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,144 +478,6 @@ impl Transcript {
         } else {
             space::SIBLING
         }
-    }
-
-    pub(crate) fn set_reactions(
-        &mut self,
-        entries: &[Entry],
-        marks: rho_ui_core::chat::Marks,
-        feed: Feed,
-        cx: &mut App,
-    ) {
-        if feed == Feed::Replay {
-            self.finish_reactions(cx);
-        }
-        let previous = std::mem::replace(&mut self.reactions, marks);
-        for ix in 0..entries.len() {
-            let old = previous.get(ix);
-            let new = self.reactions.get(ix);
-            if old.is_some() == new.is_some() {
-                continue;
-            }
-            let Some(item) = self.reaction_item(ix) else {
-                continue;
-            };
-            let last = self.reacting.remove(&ix);
-            if feed == Feed::Live && self.scroll.on_screen(item) {
-                if let Some(at) = motion::Arrival::now(cx) {
-                    let start = f32::from(old.is_some());
-                    let from = last.map_or(start, |b| b.size(start, cx));
-                    let emoji = old.or(new).expect("presence changed").emoji.clone();
-                    self.reacting.insert(ix, Badge { at, from, emoji });
-                    continue;
-                }
-            }
-            self.reacted(item, cx);
-        }
-    }
-
-    fn reaction_item(&self, ix: usize) -> Option<usize> {
-        let row = self.timeline.row_of(ix)?;
-        self.items.borrow().of(row..row + 1).next()
-    }
-
-    pub(super) fn finish_reactions(&mut self, cx: &mut App) {
-        for ix in std::mem::take(&mut self.reacting).into_keys() {
-            if let Some(item) = self.reaction_item(ix) {
-                self.reacted(item, cx);
-            }
-        }
-    }
-
-    pub(crate) fn advance_reactions(&mut self, window: &Window, cx: &mut App) {
-        if self.reacting.is_empty() {
-            return;
-        }
-        let mut moving = std::mem::take(&mut self.reacting);
-        moving.retain(|&ix, badge| {
-            let Some(item) = self.reaction_item(ix) else {
-                return false;
-            };
-            self.reacted(item, cx);
-            self.scroll.on_screen(item) && badge.at.sample(cx).is_some()
-        });
-        if !moving.is_empty() {
-            window.request_animation_frame();
-            self.reacting = moving;
-        }
-    }
-
-    fn reacted(&self, item: usize, cx: &mut App) {
-        if self.scroll.on_screen(item) && !self.scroll.follows(cx) {
-            let bottom = self.scroll.down(item + 1, cx);
-            self.scroll.put(item + 1, bottom, cx);
-        }
-        self.scroll.remeasure(item..item + 1, cx);
-    }
-
-    /// That reaction, on the edge of the message's bubble.
-    pub(super) fn render_reaction(
-        &self,
-        ix: usize,
-        window: &Window,
-        edge: MessageAlignment,
-        cx: &App,
-    ) -> Option<Reaction> {
-        let reaction = self.reactions.get(ix);
-        let moving = self.reacting.get(&ix);
-        let emoji = reaction
-            .map(|m| &m.emoji)
-            .or_else(|| moving.map(|b| &b.emoji))?;
-        let size = moving.map_or(1., |b| b.size(f32::from(reaction.is_some()), cx));
-        let radius = RADIUS * size;
-        let ink = REACTION * size;
-        let resolution = REACTION.to_pixels(window.rem_size());
-        let bitmap = emojis::get(emoji).and_then(|glyph| {
-            self.reaction_images
-                .image(glyph, resolution, cx.theme().foreground, window, cx)
-        });
-        let mark = if let Some(image) = bitmap {
-            img(image).size(ink).into_any_element()
-        } else {
-            // A reaction can also be arbitrary text.
-            let shown: String = emoji.chars().take(12).collect();
-            div()
-                .text_size(rems(ink.0 / 1.25))
-                .line_height(ink)
-                .max_w(rems(1.5 * size))
-                .truncate()
-                .child(shown)
-                .into_any_element()
-        };
-        Some(Reaction {
-            above: ABOVE * size,
-            mark: BubbleReactions::new()
-                .side(BubbleReactionSide::Top)
-                .top(-radius + rems(1. / 16.))
-                .map(|mark| {
-                    if matches!(edge, MessageAlignment::Start) {
-                        mark.alignment(MessageAlignment::Start)
-                            .left(-radius)
-                            .bg(cx.theme().background)
-                    } else {
-                        mark.alignment(MessageAlignment::End)
-                            .right(-radius)
-                            .bg(cx.theme().muted)
-                    }
-                })
-                .p_0()
-                .size(radius * 2.)
-                .opacity(size)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
-                        .test_support()
-                        .aria_label(format!("Reacted with {emoji}"))
-                        .child(mark),
-                ),
-        })
     }
 
     /// What was said beyond this session at `place`, if it is that: messages

@@ -40,6 +40,7 @@ pub(crate) mod messaged;
 pub(crate) mod moves;
 mod older;
 mod outputs;
+mod reactions;
 mod reason;
 mod scroll;
 mod scrollbar;
@@ -77,7 +78,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
 use gpui_kit::component::{
     attachment::Attachment,
-    bubble::{Bubble, BubbleReactions, BubbleVariant},
+    bubble::{Bubble, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageContent},
@@ -631,10 +632,8 @@ pub(crate) struct Transcript {
     /// The failed handoff that offers Retry, by its entry's index, and the
     /// model Retry hands off to.
     retry: Option<(usize, ModelRef)>,
+    reactions: reactions::Reactions,
     /// How a bot's session looks; none for any other.
-    pub(crate) reactions: rho_ui_core::chat::Marks,
-    reacting: HashMap<usize, chat::Badge>,
-    reaction_images: crate::emoji::ReactionImages,
     chat: Option<Chat>,
     /// Live posts still sending, and whether their text started streaming.
     sending: HashMap<String, bool>,
@@ -712,9 +711,7 @@ impl Transcript {
             providers: Rc::from([]),
             latest_handoff: None,
             retry: None,
-            reactions: rho_ui_core::chat::Marks::default(),
-            reacting: HashMap::new(),
-            reaction_images: crate::emoji::ReactionImages::default(),
+            reactions: reactions::Reactions::default(),
             chat: None,
             sending: HashMap::new(),
             arrivals: HashMap::new(),
@@ -1216,6 +1213,12 @@ impl Transcript {
     /// another in its box.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
         self.child_at(row, entries).is_none() || self.box_below(row, entries).is_none()
+    }
+
+    pub(crate) fn prepare_frame(&mut self, drawn: &[Entry], window: &Window, cx: &mut App) {
+        self.advance_reactions(window, cx);
+        self.say_finished(cx);
+        self.follow_keyboard(drawn, window, cx);
     }
 
     pub(crate) fn stop_arrivals(&mut self, cx: &mut App) {
@@ -2534,31 +2537,6 @@ fn own_row(
     reach.row(id, row.w_full()).into_any_element()
 }
 
-fn message_attachments(
-    ix: Ix,
-    attachments: &[Preview],
-    reactions: &mut Option<BubbleReactions>,
-) -> (Option<gpui_kit::Div>, Option<gpui_kit::Div>) {
-    let mut cell = |n, preview: &Preview, card| {
-        let tile = attachment_cell(ix, n, preview, card);
-        match reactions.take() {
-            Some(mark) => div().relative().child(tile).child(mark).into_any_element(),
-            None => tile,
-        }
-    };
-    let numbered = || attachments.iter().enumerate();
-    let images = attachment_row(numbered().filter_map(|(n, preview)| {
-        let tile = preview.image()?.tile(IMAGE_HEIGHT);
-        Some(cell(n, preview, tile))
-    }));
-    let files = attachment_row(
-        numbered()
-            .filter(|(_, preview)| preview.image().is_none())
-            .map(|(n, preview)| cell(n, preview, preview.card())),
-    );
-    (images, files)
-}
-
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
 /// session's tree; `copy_text` is what its Copy takes. Tool calls and thoughts
@@ -2567,7 +2545,7 @@ fn render_message(
     entry: &Entry,
     ix: Ix,
     shown: &Shown<'_>,
-    reaction: Option<chat::Reaction>,
+    reaction: Option<reactions::Reaction>,
     controls: Option<message_actions::Controls>,
     handlers: &Handlers,
     cx: &App,
@@ -2591,8 +2569,8 @@ fn render_message(
             // Above the text, the images in their own proportions on one
             // row, then the file chips on the next: one height to a row.
             // IDs number the attachments in the order they were sent.
-            let (mut reactions, above) = chat::badge(reaction);
-            let (images, files) = message_attachments(ix, attachments, &mut reactions);
+            let (mut reactions, above) = reactions::badge(reaction);
+            let (images, files) = reactions::message_attachments(ix, attachments, &mut reactions);
             let quote = rho_ui_core::chat::quote(message.about())
                 .map(|a| message_actions::quote(ix, a, handlers, cx));
             let text = (text.is_some() || quote.is_some()).then(|| {
