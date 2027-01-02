@@ -5,7 +5,7 @@ use gpui_kit::{App, Context, Focusable as _, SharedString, Window};
 
 use rho_ui_core::InputId;
 
-use super::{AgentsPart, AgentsSurface, Item};
+use super::{part_id, AgentsPart, AgentsSurface, Item, Stage};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
 
@@ -14,8 +14,11 @@ use crate::row_keys::RowKey;
 pub(super) enum RowId {
     /// A session's request that waits on the person.
     Ask(SessionKey, InputId),
-    /// A session, as a row or a card.
+    /// A session, as a row, or the title of a card it is in.
     Session(SessionKey),
+    /// The title of a workstream's card in a column its own session isn't
+    /// in: it can have one in each.
+    Title(SessionKey, Stage),
     /// The header that folds the finished part.
     Finished,
 }
@@ -24,7 +27,7 @@ impl RowId {
     /// The session it opens, if it opens one.
     pub(super) fn session(&self) -> Option<&SessionKey> {
         match self {
-            Self::Ask(id, _) | Self::Session(id) => Some(id),
+            Self::Ask(id, _) | Self::Session(id) | Self::Title(id, _) => Some(id),
             Self::Finished => None,
         }
     }
@@ -33,6 +36,9 @@ impl RowId {
         match self {
             Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask}").into(),
             Self::Session(id) => format!("agents-row-{id}").into(),
+            Self::Title(id, stage) => {
+                format!("agents-row-{id}-{}", part_id((*stage).into())).into()
+            }
             Self::Finished => "agents-row-finished".into(),
         }
     }
@@ -81,11 +87,7 @@ impl AgentsSurface {
     /// Scrolls the highlighted row into view.
     fn reveal_highlight(&self) {
         if let Some(at) = self.cursor.at() {
-            if let Some(board) = &self.board {
-                board.reveal(at);
-            } else {
-                self.scroll.reveal(at);
-            }
+            self.scroll.reveal(at);
         }
     }
 
@@ -102,7 +104,9 @@ impl AgentsSurface {
                 self.reveal_highlight();
             }
             RowKey::Open => match self.cursor.at().cloned() {
-                Some(RowId::Ask(id, _) | RowId::Session(id)) => self.open_session(&id, cx),
+                Some(RowId::Ask(id, _) | RowId::Session(id) | RowId::Title(id, _)) => {
+                    self.open_session(&id, cx);
+                }
                 Some(RowId::Finished) => self.finished.toggle(),
                 None => {}
             },

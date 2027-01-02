@@ -2,7 +2,12 @@
 //! scroll area that draws all it holds, [`InView`] notes where each thing
 //! is drawn.
 
-use std::{cell::RefCell, collections::HashMap, hash::Hash, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    hash::Hash,
+    rc::Rc,
+};
 
 use gpui_kit::component::ElementExt as _;
 use gpui_kit::{point, Bounds, ParentElement, Pixels, ScrollHandle};
@@ -21,6 +26,10 @@ pub(crate) struct InView<K> {
     /// The area's, for it to track.
     pub(crate) scroll: ScrollHandle,
     drawn: Rc<RefCell<HashMap<K, Bounds<Pixels>>>>,
+    /// The width and rem size they were drawn for, for [`Self::fit`].
+    fits: Cell<(Pixels, Pixels)>,
+    /// Whether that just changed: what shows still has its old height.
+    stale: Cell<bool>,
 }
 
 impl<K> Default for InView<K> {
@@ -28,6 +37,8 @@ impl<K> Default for InView<K> {
         Self {
             scroll: ScrollHandle::new(),
             drawn: Rc::default(),
+            fits: Cell::default(),
+            stale: Cell::default(),
         }
     }
 }
@@ -60,6 +71,32 @@ impl<K: Eq + Hash + 'static> InView<K> {
             let bounds = Bounds::new(bounds.origin - scroll.offset(), bounds.size);
             drawn.borrow_mut().insert(key, bounds);
         })
+    }
+
+    /// How tall `key` was drawn, if that was more than half the area's
+    /// height outside it: it can take that room without being built.
+    pub(crate) fn far(&self, key: &K) -> Option<Pixels> {
+        if self.stale.get() {
+            return None;
+        }
+        let at = self.drawn.borrow().get(key).copied()?;
+        let area = self.scroll.bounds();
+        let at_now = Bounds::new(at.origin + self.scroll.offset(), at.size);
+        let near = area.dilate(area.size.height / 2.);
+        (!near.intersects(&at_now)).then_some(at.size.height)
+    }
+
+    /// Notes that the area is `width` wide at this `rem` size. If it wasn't,
+    /// text can wrap otherwise now: nothing is [`Self::far`] until all is
+    /// drawn once more, which the view sees to when this says so.
+    pub(crate) fn fit(&self, width: Pixels, rem: Pixels) -> bool {
+        let changed = self.fits.replace((width, rem)) != (width, rem);
+        self.stale.set(changed);
+        if changed {
+            // Also what is folded away now, which that won't draw.
+            self.drawn.borrow_mut().clear();
+        }
+        changed
     }
 
     /// Scrolls the least that shows `key` whole with room for its focus

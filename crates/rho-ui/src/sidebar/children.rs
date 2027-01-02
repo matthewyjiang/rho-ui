@@ -4,13 +4,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme};
 use gpui_kit::{
-    div, rems, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::status_icon;
-use crate::design::space;
 use crate::logos;
 use crate::session_list::{Counts, Status};
 
@@ -105,23 +104,11 @@ impl Under {
             words: own.is_none().then(|| format!("{count} {word}").into()),
         })
     }
-
-    /// Its icon and words.
-    pub(crate) fn mark(&self) -> Div {
-        h_flex()
-            .flex_shrink_0()
-            .gap(space::PART)
-            .text_xs()
-            .text_color(self.color)
-            .child(Icon::new(self.icon).xsmall())
-            .children(self.words.clone())
-    }
 }
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and
-/// words for it, as a child's row, its row in the Agents tab and its card
-/// lead with it. A subagent's result returns into its parent's turn; a
-/// session its parent started is kept.
+/// words for it, which lead a child's card. A subagent's result returns into
+/// its parent's turn; a session its parent started is kept.
 pub(crate) fn ends_mark(id: &str, role: ChildRole, theme: &Theme) -> impl Styled + IntoElement {
     let (glyph, says) = match role {
         ChildRole::Delegated => (Lucide::CornerDownLeft, "Result returns here"),

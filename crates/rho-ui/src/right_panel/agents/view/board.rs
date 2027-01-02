@@ -1,98 +1,63 @@
-//! The board scrolls as one list, even with several lanes side by side.
-//! Kit's virtual list needs heights up front; GPUI's list measures just
-//! the rows it shows, including questions that wrap.
+//! The board: a column for each stage, with a card for each piece of work
+//! that has agents there.
 
-use gpui_kit::component::{button::ButtonVariants as _, h_flex, ElementExt as _};
-use gpui_kit::{list, ListAlignment, ListOffset, ListState, Pixels};
+use std::collections::HashMap;
 
-use super::super::parts::question_text;
+use gpui_kit::component::{h_flex, list::ListItem};
+use rho_ui_core::Kind;
+
+use super::super::parts::name;
+use super::agent_row::{item_id, opens, Name, Place};
 use super::*;
 use crate::design::space;
 
+/// A stage's column.
 struct Lane {
-    part: AgentsPart,
-    cards: Vec<Agent>,
+    stage: Stage,
+    cards: Vec<Card>,
 }
 
-pub(super) struct Board {
-    lanes: Vec<Lane>,
-    columns: usize,
-    scroll: ListState,
+/// A piece of work in one column: a workstream with its agents that are at
+/// this stage, or an agent without one.
+struct Card {
+    id: SessionKey,
+    title: SharedString,
+    /// Its own session, when that is at this stage.
+    own: Option<Agent>,
+    agents: Vec<Agent>,
 }
 
-impl Default for Board {
-    fn default() -> Self {
-        Self {
-            lanes: Vec::new(),
-            columns: 1,
-            scroll: ListState::new(0, ListAlignment::Top, Pixels::ZERO),
-        }
+impl Card {
+    /// Whether its own session has a row, not just its name for a title.
+    fn shows_own(&self) -> bool {
+        let own = self.own.as_ref();
+        own.is_some_and(|own| self.agents.is_empty() || own.presses())
     }
-}
 
-fn height(group: &[Lane]) -> usize {
-    group
-        .iter()
-        .map(|lane| lane.cards.len())
-        .max()
-        .unwrap_or_default()
-}
-
-impl Board {
-    fn layout(&mut self, width: Pixels, rem: Pixels) {
-        // The original board's 12 rem lane basis, with gap_3 between
-        // lanes and the same inset at both edges.
-        let gap = rems(0.75).to_pixels(rem);
-        let lane = rems(12.).to_pixels(rem);
-        let columns = (1..=self.lanes.len())
-            .filter(|&n| (lane + gap) * n + gap <= width)
-            .count()
-            .max(1);
-        let count = self.lanes.chunks(columns).map(height).sum();
-        let old = self.scroll.item_count();
-        if old == 0 || columns != self.columns {
-            self.columns = columns;
-            // Estimate two lines, their padding and the gap until each row is measured.
-            self.scroll
-                .reset_with_uniform_height(count, rems(4.).to_pixels(rem));
-        } else if old != count {
-            self.scroll
-                .splice(count.min(old)..old, count.saturating_sub(old));
+    /// What the keyboard is at on its title.
+    fn title_row(&self, stage: Stage) -> RowId {
+        if self.own.is_some() {
+            RowId::Session(self.id.clone())
+        } else {
+            RowId::Title(self.id.clone(), stage)
         }
     }
 
-    pub(super) fn reveal(&self, id: &RowId) {
-        let Some(id) = id.session() else { return };
-        let mut start = 0;
-        for group in self.lanes.chunks(self.columns) {
-            for lane in group {
-                if let Some(ix) = lane.cards.iter().position(|agent| agent.id == *id) {
-                    let item_ix = start + ix;
-                    // A height estimate can miss a lane heading or a wrapped question.
-                    // Anchor an unmeasured row by index rather than its estimated bottom.
-                    if self.scroll.bounds_for_item(item_ix).is_some() {
-                        self.scroll.scroll_to_reveal_item(item_ix);
-                    } else {
-                        self.scroll.scroll_to(ListOffset {
-                            item_ix,
-                            offset_in_item: Pixels::ZERO,
-                        });
-                    }
-                    return;
-                }
-            }
-            start += height(group);
-        }
+    /// Its rows from the top.
+    fn rows(&self, stage: Stage) -> impl Iterator<Item = RowId> + '_ {
+        let agents = self.agents.iter();
+        std::iter::once(self.title_row(stage))
+            .chain(agents.map(|agent| RowId::Session(agent.id.clone())))
     }
+}
 
-    fn row(&self, mut ix: usize) -> Option<(&[Lane], usize)> {
-        for group in self.lanes.chunks(self.columns) {
-            if ix < height(group) {
-                return Some((group, ix));
-            }
-            ix -= height(group);
-        }
-        None
+impl Lane {
+    /// How many agents it says it has: a card's title is none.
+    fn count(&self) -> usize {
+        let cards = self.cards.iter();
+        cards
+            .map(|card| card.agents.len() + usize::from(card.shows_own()))
+            .sum()
     }
 }
 
@@ -112,8 +77,14 @@ impl AgentsSurface {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
         let stages = stages(list, prs);
+        // Looking each up in the list would scan it every time.
+        let rows: HashMap<_, _> = list.rows().map(|row| (&row.id, row)).collect();
+        let above = |row: &Row| {
+            let parent = row.folds_under().filter(|id| **id != self.session)?;
+            rows.get(parent).copied()
+        };
         let mut lanes = Stage::ALL.map(|stage| Lane {
-            part: stage.into(),
+            stage,
             cards: Vec::new(),
         });
         let mut add = |row: &Row| {
@@ -123,21 +94,38 @@ impl AgentsSurface {
             let Some(agent) = Agent::of(list, row, prs, &stages) else {
                 return;
             };
-            if self.filters.matches(row, &agent, prs)
-                && (self.matches(row, agent.rollup, cx)
-                    || row
-                        .folds_under()
-                        .filter(|id| **id != self.session)
-                        .and_then(|id| list.row(id))
-                        .is_some_and(|parent| self.contains(&parent.display_title())))
+            if !self.filters.matches(row, &agent, prs)
+                || !(self.matches(row, agent.rollup, cx)
+                    || above(row).is_some_and(|parent| self.contains(&parent.display_title())))
             {
-                let [waiting, working, finished] = &mut lanes;
-                let lane = match agent.stage {
-                    Stage::NeedsYou => waiting,
-                    Stage::InProgress => working,
-                    Stage::Finished => finished,
-                };
-                lane.cards.push(agent);
+                return;
+            }
+            // The piece of work is what the lead or the bot started itself.
+            let started = |row: &Row| above(row).filter(|parent| parent.kind != Kind::Lead);
+            let mut work = row;
+            while let Some(parent) = started(work) {
+                work = parent;
+            }
+            let [waiting, working, finished] = &mut lanes;
+            let cards = match agent.stage {
+                Stage::NeedsYou => &mut waiting.cards,
+                Stage::InProgress => &mut working.cards,
+                Stage::Finished => &mut finished.cards,
+            };
+            let at = cards.iter().position(|card| card.id == work.id);
+            let at = at.unwrap_or_else(|| {
+                cards.push(Card {
+                    id: work.id.clone(),
+                    title: work.display_title().into(),
+                    own: None,
+                    agents: Vec::new(),
+                });
+                cards.len() - 1
+            });
+            if agent.id == work.id {
+                cards[at].own = Some(agent);
+            } else {
+                cards[at].agents.push(agent);
             }
         };
         let tree = self.tree(list);
@@ -170,151 +158,92 @@ impl AgentsSurface {
     pub(super) fn board(&mut self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let lanes = self.lanes(cx);
         let heard = heard_only(self.sidebar.read(cx).list());
+        let can_open = |id: &RowId| id.session().is_some_and(|id| !heard.contains(id));
         self.walked.clear();
-        self.walked.extend(
-            lanes
-                .iter()
-                .flat_map(|lane| &lane.cards)
-                .filter(|card| !heard.contains(&card.id))
-                .map(|card| RowId::Session(card.id.clone())),
-        );
+        for lane in &lanes {
+            let rows = lane.cards.iter().flat_map(|card| card.rows(lane.stage));
+            self.walked.extend(rows.filter(can_open));
+        }
         self.follow_matches();
-        let board = self.board.as_mut().expect("board selected");
-        board.lanes = lanes;
-        if board.lanes.is_empty() {
+        if lanes.is_empty() {
             return self.empty();
         }
-        let scroll = board.scroll.clone();
-        let view = cx.weak_entity();
-        let render = cx.processor(|this, ix, _: &mut Window, cx| this.board_row(ix, cx));
-        let body = div()
+        let lanes = lanes.into_iter().map(|lane| {
+            let header = lane_header(lane.stage.into(), lane.count(), cx);
+            let cards = lane.cards.into_iter().map(|card| {
+                let rows = self.card_rows(card, lane.stage, cx).into_iter();
+                let rows = rows.map(|mut item| {
+                    item.row.take_if(|(id, _)| !can_open(id));
+                    self.draw(item, cx)
+                });
+                // With each row's own padding, 12 px to its text.
+                v_flex()
+                    .px_1()
+                    .py_1p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().background)
+                    .children(rows)
+            });
+            v_flex()
+                .flex_1()
+                // As many side by side as have this much room.
+                .flex_basis(rems(12.))
+                .min_w_0()
+                .p_2()
+                .gap_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted)
+                .child(header)
+                .children(cards)
+        });
+        let board = h_flex()
             .id("agents-board")
             .test_support()
-            .aria_label(Surface::Agents.label())
-            .relative()
-            .size_full()
-            // Measure before the list asks for its first row, including on resize.
-            .on_prepaint(move |bounds, window, cx| {
-                let _ = view.update(cx, |this, _| {
-                    if let Some(board) = &mut this.board {
-                        board.layout(bounds.size.width, window.rem_size());
-                    }
-                });
-            })
-            .child(list(scroll.clone(), render).size_full())
-            .vertical_scrollbar(&scroll);
-        self.cursor
-            .list(row_keys::leaves(body), Self::row_key, window, cx)
-            .into_any_element()
+            .flex_wrap()
+            .items_start()
+            .gap_3()
+            .px_3()
+            .pt(space::SIBLING)
+            .pb_3()
+            .children(lanes);
+        self.scrolled(board, window, cx)
     }
 
-    fn board_row(&self, at: usize, cx: &Context<'_, Self>) -> AnyElement {
-        let Some((group, ix)) = self.board.as_ref().and_then(|board| board.row(at)) else {
-            return div().into_any_element();
-        };
-        let sessions = self.sidebar.read(cx).list();
-        let cells = group.iter().map(|lane| {
-            let cell = v_flex().flex_1().min_w_0();
-            let Some(agent) = lane.cards.get(ix) else {
-                return cell;
-            };
-            let Some(row) = sessions.row(&agent.id) else {
-                return cell;
-            };
-            let parent = row
-                .folds_under()
-                .filter(|id| **id != self.session)
-                .and_then(|id| sessions.row(id));
-            let mut card = self.card(agent, row, parent, cx);
-            if row.only_heard() {
-                card.row = None;
-            }
-            cell.bg(cx.theme().muted)
-                .px_2()
-                .pb_2()
-                .gap_2()
-                .when(ix == 0, |cell| {
-                    cell.rounded_t(cx.theme().radius).pt_2().child(lane_header(
-                        lane.part,
-                        lane.cards.len(),
-                        cx,
-                    ))
-                })
-                .when(ix + 1 == lane.cards.len(), |cell| {
-                    cell.rounded_b(cx.theme().radius)
-                })
-                .child(self.draw(card, cx))
-        });
-        h_flex()
-            .w_full()
-            .items_stretch()
-            .px_3()
-            .gap_3()
-            .when(ix == 0, |row| row.pt(space::SIBLING))
-            .when(ix + 1 == height(group), Styled::pb_3)
-            .children(cells)
-            .into_any_element()
-    }
-    /// `agent`'s card, from its `row`: its title, that of the `parent` it is
-    /// under, what it asks the person, and its state, where its lane
-    /// doesn't say it. It opens the agent.
-    fn card(&self, agent: &Agent, row: &Row, parent: Option<&Row>, cx: &Context<'_, Self>) -> Item {
-        let row_id: SharedString = format!("agents-item-{}", agent.id).into();
-        let id = agent.id.clone();
-        // The job list can still hold a request its open view saw answered.
-        let waits = matches!(agent.status, Some(Status::NeedsYou(_)));
-        let rollup = if waits {
-            Rollup {
-                says: None,
-                under: None,
-                ..agent.rollup
-            }
+    /// `card`'s title, then its agents. A session that is all of its card,
+    /// or that has to be seen itself, has its name for the title.
+    fn card_rows(&self, mut card: Card, stage: Stage, cx: &Context<'_, Self>) -> Vec<Item> {
+        let title = if card.shows_own() {
+            let own = card.own.take();
+            own.map(|own| self.agent_row(own, Name::Title, Place::Card, cx))
         } else {
-            agent.rollup
+            Some(card_title(&card, stage, cx))
         };
-        let state = self.agent_state(agent, rollup, &row_id, cx);
-        let list = self.sidebar.read(cx).list();
-        let asks = row.asks.iter().filter(|_| waits);
-        let asks = asks.enumerate().map(|(ix, ask)| {
-            question_text(
-                format!("{row_id}-ask-{ix}").into(),
-                sidebar::question(list, row, ask),
-            )
-            .into_any_element()
-        });
-        let parent = parent.map(|row| {
-            div()
-                .truncate()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(SharedString::from(row.display_title()))
-                .into_any_element()
-        });
-        let lines = parent.into_iter().chain(asks).chain(state);
-        let card = Button::new(row_id.clone())
-            .ghost()
-            .tab_stop(false)
-            .h_auto()
-            .w_full()
-            .accessibility_label(agent.title.clone())
-            .px_2()
-            .py_2()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().background)
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .child(div().text_sm().truncate().child(agent.title.clone()))
-                    .children(lines),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
-        Item::row(RowId::Session(agent.id.clone()), agent.title.clone(), card)
+        let agents = card.agents.into_iter();
+        title
+            .into_iter()
+            .chain(agents.map(|agent| self.agent_row(agent, Name::Plain, Place::Card, cx)))
+            .collect()
     }
 }
 
-/// The header of `part`'s lane, over `count` cards: "Needs you · 5", which
+/// The name of `card`'s workstream, which opens it.
+fn card_title(card: &Card, stage: Stage, cx: &Context<'_, AgentsSurface>) -> Item {
+    let id = card.title_row(stage);
+    let row_id = match &id {
+        RowId::Title(..) => SharedString::from(format!("{}-item", id.element_id())),
+        _ => item_id(&card.id),
+    };
+    let title = name(&row_id, card.title.clone()).font_semibold();
+    let row = ListItem::new(row_id)
+        .accessibility_label(card.title.clone())
+        .px_2()
+        .py_1()
+        .rounded(cx.theme().radius)
+        .child(title);
+    Item::row(id, card.title.clone(), opens(row, &card.id, cx))
+}
+
+/// The header of `part`'s lane, over `count` agents: "Needs you · 5", which
 /// stands out, as its cards don't each say that they wait.
 fn lane_header(part: AgentsPart, count: usize, cx: &App) -> impl IntoElement {
     let label = SharedString::from(format!("{} · {count}", part.label()));

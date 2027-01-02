@@ -1,10 +1,10 @@
 //! A session's Agents tab (`right_panel/agents.rs`): when it opens, what
 //! leaves the Background tab for it, and its rows.
 
-use rho_ui_core::fake_daemon::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
+use rho_ui_core::fake_daemon::{Pose, AGENTS_SESSION, AGENTS_SESSION_TITLE};
 
+use super::sidebar_keys::{highlighted, press};
 use super::*;
-use crate::design;
 
 /// A session's title wider than the panel.
 const LONG_TITLE: &str =
@@ -148,159 +148,154 @@ fn a_sessions_agents_open_with_its_first_agent() {
     });
 }
 
-/// Every row of a lead's Agents tab is one line of [`design::LIST_ROW`],
-/// whatever it holds: its workstreams' titles start at one edge, and a
-/// worker's sits in under its workstream's. A long title is cut before its
-/// marks and what it comes to, which give way from the last only when a
-/// narrow row can't keep them whole. A workstream with a PR says its number
-/// and its checks; an orchestrator counts its workers' merged PRs.
-#[test]
-fn a_leads_agents_rows_share_one_height() {
-    let (mut ui, _rho_home) = start_lead("agents-rows");
-    let fake = ui.fake();
-    fake.start_session("new-2", "w1", "Write the parser", Started::Working);
-    fake.start_session("new-2", "w2", LONG_TITLE, Started::Working);
-    fake.start_session("new-2", "w3", "Ship the parser", Started::Idle);
-    fake.start_session("w1", "w4", "Write the lexer", Started::Working);
-    let lexer = linked_pr(
-        "github.com",
-        13,
-        "Write the lexer",
-        PullRequestLinkOrigin::Agent,
+/// A lead with two workstreams, `nsh` and `settings`, a worker of its own and
+/// a finished one, in a window as wide as the whole app. `nsh` has agents at
+/// work and finished, and `settings` one that asks.
+fn start_phone_lead(name: &'static str, home: &Path) -> Harness {
+    let folder = home.join("leads").join("phone");
+    std::fs::create_dir_all(&folder).expect("the lead's folder");
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_lead("lead", &folder, "Ship the phone app", &[]);
+    let start = |starter, id, title, pr: Option<(u32, PullRequestState)>| {
+        daemon.start_session(starter, id, title, Started::Idle);
+        let Some((number, state)) = pr else { return };
+        let mut link = linked_pr("github.com", number, title, PullRequestLinkOrigin::Agent);
+        link.summary.as_mut().expect("a read link").state = state;
+        daemon.edit_pull_requests(&SessionId::from(id), |set| set.linked.push(link));
+    };
+    let (open, merged) = (PullRequestState::Open, PullRequestState::Merged);
+    start(
+        "lead",
+        "sign-in",
+        "Move the sign-in page",
+        Some((85, merged)),
     );
-    fake.edit_pull_requests(&SessionKey::local("w4").id, |set| set.linked.push(lexer));
-    fake.run_on_claude("w2");
-    let mut link = linked_pr(
-        "github.com",
-        14,
-        "Ship the parser",
-        PullRequestLinkOrigin::Agent,
+    start("lead", "notes", "Write the release notes", None);
+    start("lead", "settings", "Settings on the new toolkit", None);
+    start(
+        "settings",
+        "notify",
+        "Turn notifications on per machine",
+        Some((97, open)),
     );
-    let summary = link.summary.as_mut().expect("a read link");
-    summary.rollup = PullRequestRollup::Passing;
-    fake.edit_pull_requests(&SessionKey::local("w3").id, |set| set.linked.push(link));
-    ui.wait_until("the approval card", |window, _, _| {
-        is_visible(window, "approval-allow-once")
+    start(
+        "settings",
+        "machines",
+        "List the machines and add one",
+        Some((96, open)),
+    );
+    start("lead", "nsh", "Terminal on the new toolkit", None);
+    for (id, number, title) in [
+        ("keys", 87, "Send the arrow keys"),
+        ("paste", 88, "Paste into the shell"),
+        ("colors", 89, "Match the terminal colors"),
+        ("font", 90, "Bundle the terminal font"),
+    ] {
+        start("nsh", id, title, Some((number, merged)));
+    }
+    start("nsh", "battery", "Measure the battery use", None);
+    start("nsh", "scroll", SCROLL_TITLE, Some((91, open)));
+    daemon.set_mark("sign-in", &NewSessionMark::Done);
+    for id in ["notes", "settings", "machines", "nsh", "scroll"] {
+        daemon.pose(id, Pose::Working);
+    }
+    daemon.pose(
+        "notify",
+        Pose::Question("Ask for permission at first start, or when it is turned on?"),
+    );
+    daemon.prompt_from_starter("battery", "background");
+    keep(&daemon, &["s1"]);
+    let machines = Machines {
+        rho_home: Some(home.to_path_buf()),
+        window: Some(size(px(1440.), px(900.))),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
+    ui.wait_until("the lead", |window, _, _| {
+        is_visible(window, "session-local-lead")
     });
-    ui.click("approval-allow-once");
-    ui.wait_for_session("the lead's turn to end", |session| {
-        session.state() == &RunState::Idle
-    });
-    ui.toggle_panel_key();
-    let streams = ["w1", "w2", "w3"].map(agent_row);
-    let worker = agent_row("w4");
-    wait_for_rows(
-        &mut ui,
-        "the tree",
-        &[&streams[..], std::slice::from_ref(&worker)].concat(),
-    );
-    ui.wait_for_label(
-        "agents-item-local-w1-rollup",
-        "0 of 1 merged, checks passing · Working",
-    );
-    ui.wait_for_label("agents-item-local-w3-rollup", "#14 · CI passed");
-    ui.act(|window, _| {
-        let height = design::LIST_ROW.to_pixels(window.rem_size());
-        let title_left = |id: &String| window.find(format!("{id}-title")).bounds().left();
-        for id in streams.iter().chain([&worker]) {
-            let row = window.find(id.clone()).bounds();
-            assert_eq!(row.size.height, height, "{id} is one row tall");
-        }
-        for id in &streams {
-            assert_eq!(title_left(id), title_left(&streams[0]), "{id}'s title");
-        }
-        assert!(
-            title_left(&worker) > title_left(&streams[0]),
-            "the worker sits in"
-        );
-    });
-
-    // Beside its worker's question, the first one's progress gives way too.
-    ui.fake().pose("w4", Pose::Question("Which tokens?"));
-    ui.wait_for_label(
-        "agents-item-local-w1-rollup",
-        "0 of 1 merged, checks passing · Working · 1 agent · 1 needs you",
-    );
-    marks_give_way_only_when_narrow(&mut ui, &streams);
+    ui.act(|window, cx| window.right_click("session-local-lead", cx));
+    click_menu_item(&mut ui, "Open Agents");
+    ui.wait_for_panel();
+    ui.wait_for_label("agents-item-local-battery-rollup", "Waiting");
+    ui
 }
 
-/// The panel's rows `rows`, at the default widths and at their narrowest,
-/// with the first's progress a mark and the second on Claude Code: see
-/// [`rows_keep_their_titles`]. The progress goes whole, its checks' dot
-/// with it. The shots are taken in both appearances.
-fn marks_give_way_only_when_narrow(ui: &mut Harness, rows: &[String]) {
-    let rows: Vec<_> = rows.iter().map(|id| (id.clone(), "rollup")).collect();
-    ui.act(|window, _| rows_keep_their_titles(window, &rows));
-    ui.act(|window, _| {
-        let w2 = format!("{}-runtime", rows[1].0);
-        assert!(is_visible(window, w2), "room for the runtime's mark");
-    });
-    let progress = |ui: &mut Harness| {
-        let shown = ["progress", "checks"].map(|part| format!("{}-{part}", rows[0].0));
-        let mut seen = [false; 2];
-        ui.act(|window, _| seen = shown.map(|id| is_visible(window, id)));
-        seen
-    };
-    assert_eq!(progress(ui), [true; 2], "room for the progress");
-    for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        ui.cx.update(|cx| {
-            let mut settings = cx.global::<Settings>().clone();
-            settings.appearance = appearance;
-            settings.apply(cx);
-        });
-        ui.shot(shot);
-    }
+/// A name that takes two lines.
+const SCROLL_TITLE: &str = "Scroll back through long output without losing your place";
 
+/// On the board a workstream with agents at two stages has a card in each
+/// column, and the arrows go through both as they show: a second card with
+/// the key of the first would send the highlight back up. Either title opens
+/// the workstream, and in both layouts a long name shows whole.
+#[test]
+fn a_workstream_has_a_card_in_each_column_its_agents_are_in() {
+    let home = tempfile::tempdir().expect("a rho home");
+    let mut ui = start_phone_lead("agents-cards", home.path());
+    let whole = |ui: &mut Harness| {
+        let long = ui.bounds_of("agents-item-local-scroll-title").size.height;
+        let short = ui.bounds_of("agents-item-local-battery-title").size.height;
+        assert_eq!(long, short * 2., "two lines");
+    };
+    whole(&mut ui);
+    shots(&mut ui, "list");
+
+    // Out of view, its row still gets the height of its name in a wider
+    // panel: of those between these two, only that name wraps.
+    let tall = |ui: &mut Harness| {
+        ui.bounds_of("agents-finished").top() - ui.bounds_of("agents-item-local-settings").top()
+    };
+    scale_window(&mut ui, 100, (1440., 320.));
+    let two_lines = tall(&mut ui);
     ui.act(|window, cx| {
         let panel = window.find("right-panel").bounds();
         let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
-        window.drag(from, gpui_kit::point(panel.right(), from.y), cx);
+        window.drag(from, gpui_kit::point(px(700.), from.y), cx);
     });
-    ui.frame();
-    ui.act(|window, _| rows_keep_their_titles(window, &rows));
-    assert_eq!(progress(ui), [false; 2], "the progress gives way");
-    ui.shot("narrow");
-}
+    ui.settle();
+    assert!(tall(&mut ui) < two_lines, "one line");
+    scale_window(&mut ui, 100, (1440., 900.));
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        window.drag(from, gpui_kit::point(px(1056.), from.y), cx);
+    });
+    ui.settle();
 
-/// Each of `rows`, a row's ID with the part that says its state, keeps its
-/// state, its PR mark and the marks it shows whole, after its title, which
-/// reaches them. A mark shows only while the title keeps
-/// [`design::ROW_TITLE_LEAST`].
-fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
-    let shows = |id: String| {
-        let found = window.try_find(id)?;
-        found.visible().then(|| found.bounds())
-    };
-    let least = design::ROW_TITLE_LEAST.to_pixels(window.rem_size());
-    for (id, state) in rows {
-        let row = window.find(id.clone()).bounds();
-        let title = window.find(format!("{id}-title")).bounds();
-        let mark = |part| shows(format!("{id}-{part}"));
-        let marks: Vec<_> = ["agent", "runtime", "progress"]
-            .into_iter()
-            .filter_map(mark)
-            .collect();
-        let after: Vec<_> = marks
-            .iter()
-            .copied()
-            .chain(mark("pr"))
-            .chain(mark(state))
-            .collect();
-        for part in &after {
-            assert!(title.right() <= part.left(), "{id}: {title:?} {part:?}");
-            assert!(part.right() <= row.right(), "{id}: {part:?} {row:?}");
-        }
-        // The title reaches what follows it: the space before it and a
-        // pill's frame, 11 px, and none of the room a dropped mark left,
-        // which is at least an icon's 12 px.
-        if let Some(next) = after.iter().map(Bounds::left).reduce(Pixels::min) {
-            let gap = next - title.right();
-            assert!(gap < px(12.), "{id}: {gap:?} after its title");
-        }
-        if !marks.is_empty() {
-            assert!(title.size.width >= least - px(0.5), "{id}: {title:?}");
-        }
+    ui.click("agents-show-board");
+    ui.wait_for_label("agents-needs-you", "Needs you · 1");
+    ui.wait_for_label("agents-in-progress", "In progress · 4");
+    ui.wait_for_label("agents-finished", "Finished · 5");
+    whole(&mut ui);
+    shots(&mut ui, "board");
+    tab_to(&mut ui, "agents-board");
+    let mut walked = Vec::from_iter(highlighted(&mut ui));
+    for _ in 0..12 {
+        press(&mut ui, "down");
+        walked.extend(highlighted(&mut ui));
     }
+    let want = [
+        "settings-agents-needs-you",
+        "notify",
+        "settings",
+        "machines",
+        "nsh",
+        "battery",
+        "scroll",
+        "notes",
+        "nsh-agents-finished",
+        "font",
+        "colors",
+        "paste",
+        "keys",
+    ]
+    .map(|row| format!("agents-row-local-{row}"));
+    assert_eq!(walked, want);
+    for _ in 0..4 {
+        press(&mut ui, "up");
+    }
+    press(&mut ui, "enter");
+    ui.wait_for_session("the workstream", |session| session.id().as_str() == "nsh");
 }
 
 /// A session another started that waits for a slot in the agent budget
@@ -462,7 +457,9 @@ fn lead_filters_follow_workers_between_layouts() {
     ui.click("agents-filter");
     click_menu_item(&mut ui, "Open");
     tab_to(&mut ui, "agents-board");
-    ui.act(|window, cx| window.press("enter", cx));
+    // Past its card's title.
+    press(&mut ui, "down");
+    press(&mut ui, "enter");
     ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
     // Tab goes on from its card to the number in it, which opens the PR.
     ui.click("title-back");

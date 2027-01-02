@@ -713,10 +713,6 @@ fn a_waiting_session_is_on_the_board_once() {
             is_visible(window, "agents-item-local-w-keys-pr"),
             "its pull request is still a click away"
         );
-        assert!(
-            !is_visible(window, "agents-item-local-w-fold-rollup"),
-            "its column says that it waits"
-        );
     });
     assert_eq!(
         ui.label("agents-needs-you").as_deref(),

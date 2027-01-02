@@ -17,9 +17,10 @@
 //! bot also lists the trees of leads it started. A
 //! row opens its session, as a sidebar row does, and the pull request
 //! number in it opens the session with that pull request showing. Leads and bots
-//! can filter individual agents or group them by stage on a board,
-//! where a waiting agent's card holds its questions. It redraws as the
-//! sidebar's list and the PRs change.
+//! can filter individual agents or see them on a board, with a column for
+//! each stage. There each workstream is one card in every column it has
+//! agents in, and a waiting agent's questions are under its name. It redraws
+//! as the sidebar's list and the PRs change.
 
 mod parts;
 mod view;
@@ -63,6 +64,8 @@ struct Agent {
     title: SharedString,
     /// What it does, as its starter has it: never Done.
     status: Option<Status>,
+    /// What it waits on the person for.
+    asks: Vec<SharedString>,
     /// What its row says: `status`, but for Done, and its PR.
     rollup: Rollup,
     child: Child,
@@ -89,7 +92,11 @@ impl Agent {
             id: mark.id.clone(),
             state: mark.state,
         });
+        // The job list can still hold a request its open view saw answered.
+        let waits = matches!(row.status(), Some(Status::NeedsYou(_)));
+        let asks = row.asks.iter().filter(|_| waits);
         Some(Self {
+            asks: asks.map(|ask| sidebar::question(list, row, ask)).collect(),
             id: row.id.clone(),
             title: row.display_title().into(),
             status: row.status_for_starter(),
