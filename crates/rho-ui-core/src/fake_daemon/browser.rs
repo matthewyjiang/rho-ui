@@ -34,9 +34,9 @@ use std::{collections::HashMap, io::Cursor, sync::LazyLock};
 use base64::Engine as _;
 use image::{codecs::jpeg::JpegEncoder, ImageFormat, Rgb, RgbImage};
 use rho_protocol::{
-    browser_frames, BrowserControlDriver, BrowserCursor, BrowserCursorParams, BrowserDestination,
+    browser_relay, BrowserControlDriver, BrowserCursor, BrowserCursorParams, BrowserDestination,
     BrowserDriver, BrowserElement, BrowserFrameAckParams, BrowserFrameAckResponse,
-    BrowserFrameParams, BrowserFrameSender, BrowserFrames, BrowserInput, BrowserState, BrowserTab,
+    BrowserFrameParams, BrowserInput, BrowserRelay, BrowserRelaySender, BrowserState, BrowserTab,
     BrowserTabAction, BrowserUnwatchParams, BrowserUnwatchResponse, BrowserViewport,
     BrowserViewportParams, BrowserWatchId, BrowserWatchParams, BrowserWatchResponse, ErrorCode,
     RpcError, SessionBrowser, SessionEvent, SessionId,
@@ -114,7 +114,7 @@ struct FakeWatch {
     session: String,
     params: BrowserWatchParams,
     /// Gone once the watch ended: its frames stop.
-    frames: Option<BrowserFrameSender>,
+    frames: Option<BrowserRelaySender>,
     sent: u64,
     acked: u64,
     /// A frame the acks left no room for, sent with the next ack.
@@ -214,7 +214,7 @@ impl State {
     pub(super) fn watch_browser(
         &mut self,
         params: BrowserWatchParams,
-    ) -> Result<(BrowserWatchResponse, BrowserFrames), RpcError> {
+    ) -> Result<(BrowserWatchResponse, BrowserRelay), RpcError> {
         if params.max_width == 0 || params.max_height == 0 {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
@@ -235,7 +235,7 @@ impl State {
         }
         self.browsers.started += 1;
         let id = BrowserWatchId::new(format!("watch-{}", self.browsers.started));
-        let (sender, frames) = browser_frames();
+        let (sender, frames) = browser_relay();
         let mut watch = FakeWatch {
             id: id.clone(),
             session,

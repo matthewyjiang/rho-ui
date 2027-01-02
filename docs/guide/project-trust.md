@@ -15,7 +15,7 @@ A project can carry its own hooks, plugins and agents. Rho loads them only on a 
 
 ## Extensions
 
-Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extensions/` that adjust shell commands, ask or stop commands before they run, or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; extensions in those folders stay off until you review their permissions, and pause if their file changes. If an extension that checks commands breaks or its file changes, Rho blocks those commands until you review it or turn it off.
+Extensions are small scripts in `~/.rho/extensions/` that adjust shell commands, ask or stop commands before they run, or add notes for the model. Turn them on and edit their settings under **Settings → Extensions**; they stay off until you review their permissions, and pause if their file changes. If an extension that checks commands breaks or its file changes, Rho blocks those commands until you review it or turn it off.
 
 You can also add extensions by name, Git repository, or local path, and check for updates or remove ones Rho added. Added extensions start off, updates ask you to review changed permissions, and removing one keeps its settings file.
 
@@ -36,4 +36,4 @@ These need a variable in the environment Rho UI gives that machine's sessions:
 
 ## Which project Settings shows
 
-Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, for **Skills** and **Your agents** under **Agents**, and for **Extensions**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.
+Settings uses one project for **MCP**, **Hooks** and **Plugins** under **Tools**, and for **Skills** and **Your agents** under **Agents**. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.

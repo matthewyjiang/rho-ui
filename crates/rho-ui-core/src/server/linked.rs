@@ -154,7 +154,7 @@ impl LinkedTarget {
             let (client, notifications, hello) =
                 handshake(stream, hello, &self.where_(), Reach::Bridge).await?;
             let wire = Wire::Server(link.clone());
-            let machine = Machine::unscripted(&client, wire, MACHINE_DEADLINE).await?;
+            let machine = Machine::unscripted(&client, &hello, wire, MACHINE_DEADLINE).await?;
             Ok((client, notifications, hello, machine))
         };
         match reached.await {

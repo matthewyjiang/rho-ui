@@ -170,11 +170,7 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         ("Turn off".into(), off)
     });
     let target = target.clone();
-    let request = Approval::enable(
-        target.spot.workspace.clone(),
-        entry.id.clone(),
-        revision.clone(),
-    );
+    let request = Approval::enable(entry.id.clone(), revision.clone());
     let mut rows = Permission::all(d, &before);
     // Anyone can give an extension any name.
     if let Some(path) = &entry.path {
@@ -222,8 +218,8 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
 
 use crate::confirm::Stakes;
 use rho_ui_core::{
-    ExtensionAction as Action, ExtensionDefinition, ExtensionOrigin, ExtensionReview,
-    ExtensionsApplyParams, ExtensionsPrepareParams as Request,
+    ExtensionAction as Action, ExtensionDefinition, ExtensionReview, ExtensionsApplyParams,
+    ExtensionsPrepareParams as Request,
 };
 
 const WARNING: &str =
@@ -245,7 +241,6 @@ fn warnings(definition: &ExtensionDefinition) -> Vec<&'static str> {
 pub(super) fn change(
     target: Target,
     request: Request,
-    origin: ExtensionOrigin,
     preview: ExtensionReview,
     window: &mut Window,
     cx: &mut App,
@@ -306,12 +301,7 @@ pub(super) fn change(
                     .child(declaration(&preview, &rows, width, cx))
                     .child(metadata(&preview, width, cx));
             }
-            let scope = match origin {
-                ExtensionOrigin::Project => "Only this project",
-                ExtensionOrigin::User => "All projects",
-                _ => "Other",
-            };
-            body.child(fact("Applies to", scope.into(), width, cx))
+            body
         },
         move |window, cx| target.apply(change, id, window, cx),
     );

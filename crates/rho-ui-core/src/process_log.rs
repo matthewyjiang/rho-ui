@@ -237,15 +237,9 @@ mod tests {
     /// An answer of `chunks`, each `(cursor, stream, text)`, with the
     /// session retaining from `first` on.
     fn answer(first: u64, chunks: &[(u64, ProcessStream, &str)]) -> ProcessOutput {
+        let (id, command) = ("p1".to_owned(), "cargo build".to_owned());
         ProcessOutput {
-            process: SessionProcess {
-                id: "p1".to_owned(),
-                command: "cargo build".to_owned(),
-                state: ProcessState::Running,
-                elapsed_seconds: 3,
-                quiet_seconds: Some(0),
-                exit_code: None,
-            },
+            process: SessionProcess::new(id, command, ProcessState::Running, 3),
             first_cursor: first,
             next_cursor: chunks.last().map_or(first, |(cursor, ..)| cursor + 1),
             chunks: chunks

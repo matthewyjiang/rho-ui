@@ -18,8 +18,8 @@ use std::{
 
 use futures::{channel::mpsc, StreamExt};
 use rho_protocol::{
-    methods, ErrorCode, FinishedJobs, JobChangedParams, JobListParams, JobListQuery,
-    JobListResponse, JobSummary, ListedSessionBackground, SessionBackgroundListParams,
+    methods, ErrorCode, FinishedJobs, JobChangedParams, JobListParams, JobListResponse, JobSummary,
+    SessionBackground, SessionBackgroundListParams,
 };
 
 use web_time::Instant;
@@ -44,8 +44,9 @@ impl Daemon {
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
-        let list = self.client.request::<methods::JobList>(&JobListParams {});
-        Ok(Jobs::from_list(list.await?.jobs, &[]))
+        let params = JobListParams::default();
+        let list = self.client.request::<methods::JobList>(&params).await?;
+        Ok(Jobs::from_list(list.jobs, &[]))
     }
 
     /// Follows the daemon's jobs on this connection, finished ones
@@ -75,8 +76,8 @@ impl Daemon {
             // The session list counts running turns' time on by itself.
             // The changes arrive only after the answer, and wait for the
             // feed in `changes` meanwhile.
-            let query = JobListQuery::following(FinishedJobs::Include).counting_turn_time();
-            match self.client.request::<methods::JobListQueried>(&query).await {
+            let query = JobListParams::following(FinishedJobs::Include).counting_turn_time();
+            match self.client.request::<methods::JobList>(&query).await {
                 Ok(list) => Source::Pushed { list, changes },
                 // Refused, it follows nothing, so the next follow may.
                 Err(error) => {
@@ -100,11 +101,11 @@ impl Daemon {
 
     /// Every loaded session's background work; none from a daemon that
     /// predates the list.
-    async fn background(&self) -> Result<Vec<ListedSessionBackground>, DaemonError> {
+    async fn background(&self) -> Result<Vec<SessionBackground>, DaemonError> {
         let params = SessionBackgroundListParams {};
         match self
             .client
-            .request::<methods::SessionBackgroundListAnswered>(&params)
+            .request::<methods::SessionBackgroundList>(&params)
             .await
         {
             Ok(background) => Ok(background.sessions),
@@ -124,7 +125,7 @@ pub struct JobFeed {
     source: Source,
     /// Each loaded session's background work, as last read; none while the
     /// jobs say that no session at rest waits.
-    background: Vec<ListedSessionBackground>,
+    background: Vec<SessionBackground>,
     /// Whether the next [`Self::refresh`] has something to read: the
     /// background work, and from a daemon that pushes nothing the list too.
     stale: bool,
@@ -286,7 +287,7 @@ impl JobFeed {
             return Ok(());
         }
         if let Source::Polled { list } = &mut self.source {
-            let params = JobListParams {};
+            let params = JobListParams::default();
             *list = (self.daemon.client.request::<methods::JobList>(&params)).await?;
         }
         let jobs = &self.list().jobs;

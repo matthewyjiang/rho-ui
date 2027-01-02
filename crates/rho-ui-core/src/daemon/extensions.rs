@@ -1,7 +1,5 @@
 //! Extension declarations, approvals and settings on the connected machine.
 
-use std::path::Path;
-
 use rho_protocol::{
     methods, ClientError, ErrorCode, ExtensionsApplyParams, ExtensionsListParams,
     ExtensionsListResponse, ExtensionsPrepareParams, ExtensionsPrepareResponse,
@@ -20,17 +18,14 @@ fn if_supported<T>(response: Result<T, ClientError>) -> Result<Option<T>, Daemon
 }
 
 impl Daemon {
-    /// Lists the user's extensions and, given a workspace, the project's.
+    /// Lists the user's extensions and those that ship with Rho.
     /// `None` means the daemon predates extension management.
     ///
     /// # Errors
     ///
-    /// Fails if the daemon refuses the workspace or the connection is gone.
-    pub async fn extensions(
-        &self,
-        workspace: Option<&Path>,
-    ) -> Result<Option<ExtensionsListResponse>, DaemonError> {
-        let params = ExtensionsListParams::new(workspace.map(Path::to_path_buf));
+    /// Fails if the daemon refuses or the connection is gone.
+    pub async fn extensions(&self) -> Result<Option<ExtensionsListResponse>, DaemonError> {
+        let params = ExtensionsListParams::default();
         if_supported(
             self.client
                 .request::<methods::ExtensionsList>(&params)
@@ -72,7 +67,7 @@ impl Daemon {
     }
 
     /// Approves the reviewed entry revision or revokes approval without a
-    /// revision. Returns the fresh inventory for the same workspace.
+    /// revision. Returns the fresh inventory.
     ///
     /// # Errors
     ///

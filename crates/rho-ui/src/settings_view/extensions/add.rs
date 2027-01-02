@@ -15,10 +15,10 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    ExtensionAction as Action, ExtensionOrigin as Origin, ExtensionsPrepareParams as Request,
+    ExtensionAction as Action, ExtensionsPrepareParams as Request,
     ExtensionsPrepareResponse as Response,
 };
-use std::{cell::Cell, path::PathBuf};
+use std::cell::Cell;
 
 struct Add {
     target: Target,
@@ -26,8 +26,6 @@ struct Add {
     source: Entity<InputState>,
     path: Entity<InputState>,
     git_ref: Entity<InputState>,
-    project: Option<PathBuf>,
-    origin: Origin,
     options: bool,
     step: Step,
     _edits: [Subscription; 3],
@@ -43,7 +41,7 @@ enum Step {
     Closed,
 }
 
-pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+pub(super) fn open(target: Target, window: &mut Window, cx: &mut App) {
     let source = cx.new(|cx| {
         InputState::new(window, cx).placeholder("rtk, owner/repo, Git URL, or ./file.star")
     });
@@ -52,7 +50,6 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
     let view = cx.new(|cx| Add {
         target,
         dialog: None,
-        project,
         _edits: [&source, &path, &git_ref].map(|field| {
             cx.subscribe(field, |this: &mut Add, _, e, cx| {
                 if matches!(e, InputEvent::Change) && matches!(this.step, Step::Source(_)) {
@@ -63,7 +60,6 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
         }),
         path,
         git_ref,
-        origin: Origin::User,
         options: false,
         step: Step::Source(None),
         source: source.clone(),
@@ -124,7 +120,6 @@ impl Add {
                 source,
                 path,
                 git_ref,
-                origin: self.origin,
             },
         ))
     }
@@ -149,10 +144,9 @@ impl Add {
                     },
                     Ok(Response::Review { preview }) if preview.update.is_none() => {
                         let Some(id) = this.dialog else { return };
-                        let origin = this.origin;
                         window.defer(cx, move |window, cx| {
                             window.close_dialog_by_id(id, cx);
-                            review::change(target, request, origin, *preview, window, cx);
+                            review::change(target, request, *preview, window, cx);
                         });
                         Step::Closed
                     }
@@ -183,39 +177,7 @@ impl Add {
                     .disabled(busy),
             )
         };
-        let mut main = v_form().child(text(&self.source, "extension-source", "Source"));
-        if let Some(project) = &self.project {
-            let view = cx.weak_entity();
-            main = main.child(
-                field().label("Applies to").child(
-                    RadioGroup::vertical("extension-origin")
-                        .selected_index(Some(usize::from(self.origin == Origin::Project)))
-                        .disabled(busy)
-                        .child(Radio::new("extension-user").label("All projects"))
-                        .child(
-                            Radio::new("extension-project")
-                                .label("Only this project")
-                                .child(
-                                    div()
-                                        .w_0()
-                                        .min_w_full()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(project.display().to_string()),
-                                ),
-                        )
-                        .on_click(move |ix, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.origin = if *ix == 0 {
-                                    Origin::User
-                                } else {
-                                    Origin::Project
-                                };
-                                cx.notify();
-                            });
-                        }),
-                ),
-            );
-        }
+        let main = v_form().child(text(&self.source, "extension-source", "Source"));
         let mut body = v_flex().gap(space::GROUP).child(main);
         if !self.local(cx) {
             let filled = [&self.path, &self.git_ref]

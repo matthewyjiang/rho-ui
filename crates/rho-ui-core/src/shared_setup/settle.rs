@@ -198,6 +198,7 @@ async fn publish(
         item: wanted.item.clone(),
         seen: seen(&party.item),
         value: wanted.value.clone(),
+        replaces: None,
         local: local.filter(|local| local.value == wanted.value),
     };
     party.item = party.daemon.share(&edit).await?;

@@ -8,9 +8,9 @@ use rho_ui_core::{
 
 fn changed() -> ExtensionEntry {
     let mut build = ExtensionEntry::new(
-        "project/build".into(),
+        "user/build".into(),
         "Build".into(),
-        ExtensionOrigin::Project,
+        ExtensionOrigin::User,
         ExtensionStatus::PermissionsChanged {
             runs: vec!["cargo".into()],
             writes: vec![],
@@ -25,9 +25,9 @@ fn changed() -> ExtensionEntry {
         vec!["make".into()],
         vec![],
     ));
-    build.path = Some("/w/a/.rho/extensions/build.star".into());
+    build.path = Some("/home/ada/.rho/extensions/build.star".into());
     build.settings = Some(ExtensionSettings::new(
-        "/home/ada/.rho/extension-settings/project/a/build.toml".into(),
+        "/home/ada/.rho/state/extensions/user/build/settings.toml".into(),
         "settings".into(),
         vec![ExtensionSetting::new(
             "show_note".into(),
@@ -51,7 +51,7 @@ fn review_and_setting_edits_are_independent() {
     });
     ui.click("configured-refresh");
     open_settings_page(&mut ui, "Extensions");
-    let review = "extension-review-project/build";
+    let review = "extension-review-user/build";
     ui.wait_until("review", |w, _, _| is_usable(w, review));
     ui.click(review);
     ui.wait_for_label("confirm-ok", "Turn on");
@@ -65,9 +65,9 @@ fn review_and_setting_edits_are_independent() {
     ui.click(review);
     ui.wait_for_label("confirm-other", "Turn off");
     ui.click("confirm-other");
-    ui.wait_for_label("extension-open-project/build", "Configure…");
-    ui.click("extension-open-project/build");
-    let note = "extension-project/build-show_note";
+    ui.wait_for_label("extension-open-user/build", "Configure…");
+    ui.click("extension-open-user/build");
+    let note = "extension-user/build-show_note";
     ui.wait_until("note", |w, _, _| is_usable(w, note));
     ui.click(note);
     ui.wait_until("overridden", |w, _, _| {
@@ -79,7 +79,7 @@ fn review_and_setting_edits_are_independent() {
         entries[0].settings.as_ref().unwrap().fields[0].value,
         Some(Value::Bool(false))
     );
-    ui.click("extension-reset-project/build-show_note");
+    ui.click("extension-reset-user/build-show_note");
     ui.wait_until("reset to the declared default", |w, _, _| {
         w.find(note).checked() == Some(true)
     });
@@ -88,11 +88,11 @@ fn review_and_setting_edits_are_independent() {
             .value
             .is_none()
     );
-    ui.click("extension-toggle-project/build");
+    ui.click("extension-toggle-user/build");
     ui.wait_for_label("confirm-ok", "Turn on");
     ui.click("confirm-ok");
     ui.wait_until("approved", |w, _, _| {
-        w.try_find("extension-toggle-project/build")
+        w.try_find("extension-toggle-user/build")
             .is_some_and(|toggle| toggle.checked() == Some(true))
     });
     assert_eq!(ui.fake().extensions()[0].status, ExtensionStatus::Enabled);
@@ -115,15 +115,15 @@ fn approving_an_extension_while_the_last_field_saves() {
     ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
     ui.click("configured-refresh");
     open_settings_page(&mut ui, "Extensions");
-    ui.wait_for_label("extension-open-project/build", "Configure…");
-    ui.click("extension-open-project/build");
+    ui.wait_for_label("extension-open-user/build", "Configure…");
+    ui.click("extension-open-user/build");
     ui.wait_until("lines", |w, _, _| {
-        is_usable(w, "extension-project/build-lines")
+        is_usable(w, "extension-user/build-lines")
     });
     ui.act(|window, _| window.activate_window());
     ui.fake().hold(Answers::EntryWrites);
-    super::configured::retype(&mut ui, "extension-project/build-lines", "8");
-    ui.click("extension-toggle-project/build");
+    super::configured::retype(&mut ui, "extension-user/build-lines", "8");
+    ui.click("extension-toggle-user/build");
     ui.wait_for_label("confirm-ok", "Turn on");
     ui.wait_for_daemon("saving the field", |fake| {
         fake.waiting(Answers::EntryWrites) == 1
@@ -131,7 +131,7 @@ fn approving_an_extension_while_the_last_field_saves() {
     ui.click("confirm-ok");
     ui.fake().release(Answers::EntryWrites);
     ui.wait_until("approved", |w, _, _| {
-        w.try_find("extension-toggle-project/build")
+        w.try_find("extension-toggle-user/build")
             .is_some_and(|toggle| toggle.checked() == Some(true))
     });
     let entries = ui.fake().extensions();
@@ -147,7 +147,9 @@ use rho_ui_core::{
 };
 
 fn request(action: Action) -> Request {
-    Request::new(Some("/w/a".into()), action)
+    // Only adding can name a file by a relative path.
+    let workspace = matches!(action, Action::Add { .. }).then(|| "/w/a".into());
+    Request::new(workspace, action)
 }
 
 fn review(entry: &ExtensionEntry) -> ExtensionReview {
@@ -160,17 +162,16 @@ fn review(entry: &ExtensionEntry) -> ExtensionReview {
     )
 }
 
-/// Selection must preserve the project, source and ref. Applying the preview
+/// Selection must preserve the source and ref. Applying the preview
 /// opens the installed copy, without authorizing the script to run.
 #[test]
-fn add_a_project_extension_from_a_repository() {
+fn add_an_extension_from_a_repository() {
     let mut ui = super::configured::open_with_s1("extension-install", Script::default());
     open_settings_page(&mut ui, "Extensions");
     let source = "https://github.com/atlas/tools";
     let add = |path| {
         request(Action::Add {
             source: source.into(),
-            origin: ExtensionOrigin::Project,
             git_ref: Some("stable".into()),
             path,
         })
@@ -201,7 +202,6 @@ fn add_a_project_extension_from_a_repository() {
     ui.click("extension-add");
     ui.wait_until("source", |w, _, _| is_visible(w, "extension-source"));
     ui.act(|w, cx| w.input(source, cx));
-    ui.click("extension-project");
     ui.click("extension-options");
     ui.wait_until("git options", |w, _, _| is_usable(w, "extension-ref"));
     ui.click("extension-ref");
@@ -247,7 +247,7 @@ fn add_a_project_extension_from_a_repository() {
     assert_eq!(ui.fake().extensions(), [build]);
 }
 
-/// An update that only starts checking commands or connects another Git host
+/// An update that only starts checking commands, or connects another Git host
 /// changes what the extension may do, which its review must say before the new
 /// copy is approved.
 #[test]
@@ -284,8 +284,8 @@ fn an_update_that_may_do_more_says_so() {
     ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
     ui.click("configured-refresh");
     open_settings_page(&mut ui, "Extensions");
-    ui.wait_for_label("extension-open-project/build", "Configure…");
-    ui.click("extension-open-project/build");
+    ui.wait_for_label("extension-open-user/build", "Configure…");
+    ui.click("extension-open-user/build");
     ui.wait_for_label("extension-update", "Check for updates");
     ui.click("extension-update");
     ui.wait_for_label("confirm-ok", "Update");

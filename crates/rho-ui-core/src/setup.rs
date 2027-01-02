@@ -457,13 +457,12 @@ exit 0
         let older = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor - 1);
         let newer = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor + 1);
         let refusal = |daemon, rho| {
-            let mismatch = VersionMismatch {
-                restart: Some(RestartCost {
+            let mismatch = VersionMismatch::between(daemon, rho)
+                .expect("incompatible")
+                .with_restart(RestartCost {
                     in_progress: 2,
                     clients: 1,
-                }),
-                ..VersionMismatch::between(daemon, rho).expect("incompatible")
-            };
+                });
             let report = serde_json::json!({"outcome": "refused", "mismatch": mismatch});
             (mismatch, format!("{report}\nError: refused there"))
         };

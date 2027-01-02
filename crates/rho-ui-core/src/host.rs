@@ -29,9 +29,9 @@ use rho_protocol::{
     methods::{self, Method},
     Client, ClientEnvironment, ClientError, DaemonFeature, FrameError, FsIsFileParams,
     FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead, FsReadContent, FsReadParams,
-    FsRemoveEmptyFolderParams, FsWrite, FsWriteOver, FsWriteParams, HostInfo, HostInfoParams,
-    HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
-    FS_READ_INLINE_MAX_BYTES,
+    FsRemoveEmptyFolderParams, FsWrite, FsWriteOver, FsWriteParams, HelloResponse, HostInfo,
+    HostInfoParams, HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId,
+    HostStreamReadParams, FS_READ_INLINE_MAX_BYTES,
 };
 
 use crate::{daemon::MACHINE_DEADLINE, exec, prompt::mebibytes, DaemonError};
@@ -226,8 +226,8 @@ struct Streamed {
     truncated: bool,
 }
 
-/// The machine `client`'s daemon runs on: from the hello's answer where
-/// the hello asked for it (rho 3.12, over a bridge), else asked with
+/// The machine `client`'s daemon runs on: `hello`'s, where the hello asked
+/// for it (rho 3.12, over a bridge), else asked with
 /// `rho/host/info` (rho 3.11), which the daemon must answer within
 /// `limit`. Every ask goes through here. Call it on the I/O runtime.
 ///
@@ -237,9 +237,10 @@ struct Streamed {
 /// or the connection is gone.
 pub(crate) async fn machine_info(
     client: &Client,
+    hello: Option<&HostInfo>,
     limit: Duration,
 ) -> Result<HostInfo, DaemonError> {
-    if let Some(info) = client.host_info() {
+    if let Some(info) = hello {
         return Ok(info.clone());
     }
     let params = HostInfoParams::default();
@@ -265,10 +266,13 @@ pub(crate) async fn machine_info(
 /// As [`machine_info`].
 pub(crate) async fn served_machine_info(
     client: &Client,
+    hello: &HelloResponse,
     limit: Duration,
 ) -> Result<Option<HostInfo>, DaemonError> {
     if client.daemon_features().contains(&DaemonFeature::Host) {
-        machine_info(client, limit).await.map(Some)
+        machine_info(client, hello.host_info.as_ref(), limit)
+            .await
+            .map(Some)
     } else {
         Ok(None)
     }
@@ -337,10 +341,11 @@ pub(crate) fn served_environment(
 impl Host {
     /// The host calls of the daemon `client` reaches, for one that serves
     /// them ([`crate::DaemonInfo::serves_host`]).
-    pub(crate) fn new(client: &Arc<Client>) -> Self {
+    /// `info` is the machine, where the hello's answer said it.
+    pub(crate) fn new(client: &Arc<Client>, info: Option<HostInfo>) -> Self {
         Self {
             client: Arc::clone(client),
-            info: Arc::default(),
+            info: Arc::new(Mutex::new(info.map(Arc::new))),
         }
     }
 
@@ -364,7 +369,7 @@ impl Host {
             return Ok(info);
         }
         let client = Arc::clone(&self.client);
-        let info = exec::on_io(async move { machine_info(&client, limit).await }).await??;
+        let info = exec::on_io(async move { machine_info(&client, None, limit).await }).await??;
         let info = Arc::new(info);
         *self
             .info

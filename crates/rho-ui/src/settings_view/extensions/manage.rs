@@ -26,7 +26,6 @@ pub(super) enum State {
 pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) -> Section {
     let locked = target.busy || matches!(state, State::Preparing { .. });
     let id = entry.id.clone();
-    let origin = entry.origin;
     let target = target.clone();
     let group = Section::new().item(SettingItem::render(move |_, _, _| {
         let button = |key, label, action: Action| {
@@ -36,7 +35,7 @@ pub(super) fn actions(entry: &ExtensionEntry, target: &Target, state: &State) ->
                 .with_size(TOOL)
                 .label(label)
                 .disabled(locked)
-                .on_click(move |_, window, cx| target.check(action.clone(), origin, window, cx))
+                .on_click(move |_, window, cx| target.check(action.clone(), window, cx))
         };
         h_flex()
             .flex_wrap()
@@ -92,13 +91,7 @@ impl Target {
             })
     }
 
-    fn check(
-        &self,
-        action: Action,
-        origin: rho_ui_core::ExtensionOrigin,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn check(&self, action: Action, window: &mut Window, cx: &mut App) {
         let target = self.clone();
         let _ = self.view.update(cx, move |this, cx| {
             let Some(Detail::Extension(detail)) = &mut this.detail else {
@@ -109,7 +102,7 @@ impl Target {
                 Action::Remove { id } if *id == detail.id => "Preparing removal…",
                 _ => return,
             };
-            let request = Request::new(target.spot.workspace.clone(), action);
+            let request = Request::new(None, action);
             let task = cx.spawn_in(window, async move |view, cx| {
                 let result = target.prepare(&request).await;
                 let _ = view.update_in(cx, |this, window, cx| {
@@ -125,7 +118,7 @@ impl Target {
                                         | (Action::Update { .. }, Some(_))
                                 ) =>
                         {
-                            review::change(target, request, origin, *preview, window, cx);
+                            review::change(target, request, *preview, window, cx);
                             State::Idle
                         }
                         Ok(Response::Unchanged { id }) if id == detail.id => State::Current,

@@ -13,9 +13,9 @@ use std::{
 };
 
 use rho_protocol::{
-    Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary,
-    ListedSessionBackground, MachineStarter, PromptedBy, SessionActivity, SessionAddress,
-    SessionId as WireSessionId, SessionSeen,
+    Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary, MachineStarter,
+    PromptedBy, SessionActivity, SessionAddress, SessionBackground, SessionId as WireSessionId,
+    SessionSeen,
 };
 
 use crate::{
@@ -57,7 +57,7 @@ impl Jobs {
     /// doesn't either, though the daemon may not have started the turn
     /// that gives the model its result yet: a listing between the two can
     /// show the session at rest until the next one shows that turn.
-    pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
+    pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[SessionBackground]) -> Self {
         let mut children = HashMap::new();
         let active = Job::from_list(&jobs, &awaiting(&jobs, background), &mut children);
         Self {
@@ -179,7 +179,7 @@ pub(crate) fn activity(job: &JobSummary) -> Option<SessionActivity> {
 /// by now that they are settled.
 pub(crate) fn awaiting<'a>(
     jobs: &[JobSummary],
-    background: &'a [ListedSessionBackground],
+    background: &'a [SessionBackground],
 ) -> HashSet<&'a WireSessionId> {
     let settled: HashSet<&WireSessionId> = jobs
         .iter()
@@ -193,7 +193,7 @@ pub(crate) fn awaiting<'a>(
             session
                 .work
                 .iter()
-                .any(|listed| listed.work.status.is_running() && listed.awaited == Some(true))
+                .any(|work| work.status.is_running() && work.awaited == Some(true))
         })
         .map(|session| &session.session)
         .collect()
@@ -1102,7 +1102,7 @@ mod tests {
             ("running", json!(null), "active", None),
         ];
         for (status, awaited, activity, want) in cases {
-            let background: ListedSessionBackground = serde_json::from_value(json!({
+            let background: SessionBackground = serde_json::from_value(json!({
                 "session": "s-j1",
                 "work": [{"item": {"kind": "process", "id": "p1"}, "title": "sleep 30",
                     "status": status, "awaited": awaited}],

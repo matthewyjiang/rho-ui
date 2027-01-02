@@ -4,7 +4,7 @@ use crate::live::Live;
 use async_channel::Receiver;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nsh_core::prelude::*;
-use rho_protocol::{PushOpenError, SealedPush, open_push, open_surface_push};
+use rho_protocol::{PushContent, SealedPush, open_push};
 use zeroize::Zeroizing;
 
 pub(crate) struct Destination {
@@ -23,13 +23,10 @@ fn envelope(payload: &nsh_core::JsonValue) -> Option<SealedPush> {
 
 fn resolve(machine: &str, key: &[u8; 32], sealed: &SealedPush) -> Option<Destination> {
     let key = Zeroizing::new(URL_SAFE_NO_PAD.encode(key));
-    let (session, title) = match open_push(&key, sealed) {
-        Ok(call) => (call.session, call.title),
-        Err(PushOpenError::Content) => {
-            let form = open_surface_push(&key, sealed).ok()?;
-            (form.session, form.title)
-        }
-        Err(_) => return None,
+    let (session, title) = match open_push(&key, sealed).ok()? {
+        PushContent::Request(call) => (call.session, call.title),
+        PushContent::Surfaces(form) => (form.session, form.title),
+        _ => return None,
     };
     (!session.as_str().is_empty()).then(|| Destination {
         machine: machine.into(),
@@ -114,8 +111,7 @@ mod tests {
     use nsh_testing::Headless;
     use rho_mobile_core::FakeMachine;
     use rho_protocol::{
-        AskFingerprint, InputRequestId, PushContent, SessionId, SurfacePushContent, seal_push,
-        seal_surface_push,
+        AskFingerprint, InputRequestId, RequestPush, SessionId, SurfacePush, seal_push,
     };
     use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -142,17 +138,20 @@ mod tests {
         getrandom::fill(&mut key).expect("test randomness");
         let secret = StaticSecret::from(key);
         let public = URL_SAFE_NO_PAD.encode(PublicKey::from(&secret).as_bytes());
-        let request = PushContent::new(
+        let request = PushContent::Request(RequestPush::new(
             SessionId::new("survey"),
             InputRequestId(2),
             AskFingerprint::new("fixture"),
             "Survey",
             "Ready?",
-        );
+        ));
         let sealed = seal_push(&public, &request).expect("seal request");
-        let content =
-            SurfacePushContent::new(SessionId::new("atlas"), "Release", "Deploy a service");
-        let form = seal_surface_push(&public, &content).expect("seal form");
+        let content = PushContent::Surfaces(SurfacePush::new(
+            SessionId::new("atlas"),
+            "Release",
+            "Deploy a service",
+        ));
+        let form = seal_push(&public, &content).expect("seal form");
         if !props.removed && !props.bot {
             assert!(send.try_send(press(&form)).is_ok());
             let _ = send.force_send(press(&sealed));

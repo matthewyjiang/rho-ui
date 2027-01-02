@@ -206,9 +206,7 @@ impl Daemon {
     ) -> Result<(), TreeError> {
         let params = SessionConfigureParams {
             session: session.to_wire(),
-            change: SessionChange::SelectNode {
-                node: node.as_str().to_owned(),
-            },
+            change: SessionChange::SelectNode { node: node.clone() },
         };
         self.client
             .request::<methods::SessionConfigure>(&params)

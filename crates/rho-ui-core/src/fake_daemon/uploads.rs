@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use rho_protocol::{
     methods::{
-        NamedUploadBeginParams, UploadAbortParams, UploadAbortResponse, UploadBeginResponse,
+        UploadAbortParams, UploadAbortResponse, UploadBeginParams, UploadBeginResponse,
         UploadBudget, UploadDigest, UploadFinishParams, UploadFinishResponse, UploadId,
         UploadLimit, UploadWriteParams, UploadWriteResponse, UploadedAttachment,
     },
@@ -114,10 +114,10 @@ fn refused() -> RpcError {
     reason = "the in-memory peer needs no disk waits"
 )]
 impl UploadService for Fake {
-    async fn begin_named(
+    async fn begin(
         &self,
         _: Caller,
-        params: NamedUploadBeginParams,
+        params: UploadBeginParams,
     ) -> Result<UploadBeginResponse, RpcError> {
         let mut state = self.lock();
         let uploads = state.uploads.as_mut().ok_or_else(refused)?;

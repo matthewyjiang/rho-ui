@@ -37,8 +37,8 @@ use gpui_kit::{
     Styled as _, Window,
 };
 use rho_ui_core::{
-    BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ListedProcess, ProcessState,
-    Run, RunStatus, SessionId, SessionProcess,
+    BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ProcessState, Run, RunStatus,
+    SessionId, SessionProcess,
 };
 
 use self::output::OutputView;
@@ -115,7 +115,7 @@ impl Row {
             }
             _ => None,
         };
-        let snapshot = process.as_ref().map(|p| &p.process);
+        let snapshot = process.as_ref();
         let mut status = status_label(work, snapshot, stop);
         let state = if work.status() == BackgroundStatus::Running {
             if let Some(process) = snapshot.filter(|_| stop != Stop::Asked) {
@@ -407,7 +407,7 @@ impl Sources<'_> {
 struct Listed {
     work: BackgroundWork,
     run: Option<Run>,
-    process: Option<ListedProcess>,
+    process: Option<SessionProcess>,
 }
 
 /// The session's running background work, oldest first within each kind,
@@ -582,7 +582,7 @@ fn detail(processes: &Entity<Processes>, work: &BackgroundWork, cx: &App) -> Opt
                 .id()
                 .key()
                 .and_then(|(_, id)| processes.read(cx).process(id))
-                .map_or_else(|| work.title().to_owned(), |p| p.process.command.clone())
+                .map_or_else(|| work.title().to_owned(), |p| p.command.clone())
                 .into(),
         }
         .into_any_element()

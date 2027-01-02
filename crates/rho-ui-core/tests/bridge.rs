@@ -278,9 +278,13 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
             .expect("a session list")
             .sessions;
         assert!(!sessions.is_empty(), "the fake daemon's saved sessions");
-        let offered = !rho_protocol::HandshakeOptions::compressed()
-            .compression
-            .is_empty();
+        let offered = !rho_protocol::ClientHello::frontend(rho_protocol::ClientInfo {
+            name: "test".into(),
+            version: "0".into(),
+        })
+        .compressed()
+        .compression
+        .is_empty();
         assert_eq!(bridge.binary_frames() > 0, offered, "zstd when offered");
         assert!(
             !daemon.info().serves_host(),
