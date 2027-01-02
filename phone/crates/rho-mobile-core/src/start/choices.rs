@@ -10,11 +10,12 @@ use std::{
 };
 
 use rho_ui_core::{
+    folders::{find_projects, PathStyle},
     Daemon, Host, Kind, ModelChoice, PermissionMode, ReasoningLevel, Runtime, RuntimeModels,
     SessionSummary,
 };
 
-use super::{host_error, path_text, subfolders};
+use super::{host_error, host_of, path_text};
 use crate::{client::icons::Icons, event::ClientError};
 
 /// What a new session or lead on a machine may start with.
@@ -29,9 +30,8 @@ pub struct StartChoices {
     /// The mode new sessions inherit when supported by their runtime.
     pub mode: Option<PermissionMode>,
     /// The machine's home folder, which `~` names and browsing its folders
-    /// starts from; `None` from a rho before 3.11, which reads no folders
-    /// for the app and makes no lead's.
-    pub home: Option<String>,
+    /// starts from.
+    pub home: String,
 }
 
 /// A project of a machine: a folder, and for a git repository, its main
@@ -43,7 +43,7 @@ pub struct Project {
     /// Its folder's name.
     pub name: String,
     /// Whether it is a git repository, so a session may start in a new
-    /// worktree of it. Unknown, and so offered, on a rho before 3.11.
+    /// worktree of it.
     pub git: bool,
     /// When a session last worked in it, in Unix seconds; `None` for one
     /// no session worked in yet.
@@ -105,27 +105,14 @@ pub(super) async fn read(daemon: &Daemon, icons: &Icons) -> Result<StartChoices,
         Ok::<_, ClientError>((choices, mode))
     };
     let (saved, (runtimes, mode)) = futures::future::try_join(saved, runtimes).await?;
-    let Some(host) = daemon.host() else {
-        return Ok(StartChoices {
-            projects: folders_of(&saved, None),
-            runtimes,
-            mode,
-            home: None,
-        });
-    };
+    let (host, style) = host_of(daemon)?;
     let info = host.info().await.map_err(host_error)?;
     let rho_home = Path::new(info.rho_home.as_str());
-    // Folders the daemon won't read as repositories still offer
-    // themselves; a connection gone fails it all, to be read again.
-    let projects = match projects(host, icons, rho_home, &saved).await {
-        Err(ClientError::Daemon { .. }) => folders_of(&saved, Some(rho_home)),
-        read => read?,
-    };
     Ok(StartChoices {
-        projects,
+        projects: projects(host, style, icons, rho_home, &saved).await?,
         runtimes,
         mode,
-        home: Some(info.home.as_str().to_owned()),
+        home: info.home.as_str().to_owned(),
     })
 }
 
@@ -219,13 +206,14 @@ pub(crate) fn pick(choice: &ModelChoice) -> ModelPick {
 // the projects its machines' sessions worked in instead.
 async fn projects(
     host: &Host,
+    style: PathStyle,
     icons: &Icons,
     rho_home: &Path,
     saved: &[SessionSummary],
 ) -> Result<Vec<Project>, ClientError> {
-    let clones = rho_home.join("projects");
     let used = last_used(saved);
-    let found = found_in(host, &clones).await;
+    // The clone folder's setting is the desktop's own, so its default.
+    let found = find_projects(host, "", style).await.unwrap_or_default();
     // The newest, so a long history doesn't run git that many times.
     let mut recent: Vec<(&PathBuf, &i64)> = used.iter().collect();
     recent.sort_by_key(|(_, at)| Reverse(**at));
@@ -243,12 +231,12 @@ async fn projects(
     let mut projects: BTreeMap<PathBuf, Project> = BTreeMap::new();
     for (folder, read) in folders.iter().zip(read) {
         let path = PathBuf::from(read.project.as_str());
-        if !offered(&path, rho_home) {
+        if !offered(&path, rho_home, style) {
             continue;
         }
         let project = projects.entry(path).or_insert_with_key(|path| Project {
             path: path_text(path),
-            name: folder_name(path),
+            name: style.name(path),
             git: false,
             used: None,
         });
@@ -262,33 +250,22 @@ async fn projects(
 /// weeks of a busy person's sessions, worktrees included.
 const MOST_FOLDERS: usize = 100;
 
-/// The folders in `clones`, the clone folder, but hidden ones: projects
-/// for as long as they are there. None if it can't be read.
-// rho-ui-core: rho-ui finds them so (`cloning::find_projects`); restated
-// here.
-async fn found_in(host: &Host, clones: &Path) -> Vec<PathBuf> {
-    let Ok(look) = host.look(None, Some(clones)).await else {
-        return Vec::new();
-    };
-    let Ok((real, listed)) = subfolders(look, clones) else {
-        return Vec::new();
-    };
-    listed
-        .into_iter()
-        .map(|subfolder| real.join(subfolder.name))
-        .collect()
-}
-
 /// Whether `project` is one to offer: none the rho home keeps for itself
 /// (worktrees, leads' folders, scratch), but its clone folder's.
-fn offered(project: &Path, rho_home: &Path) -> bool {
-    !project.starts_with(rho_home) || project.starts_with(rho_home.join("projects"))
+fn offered(project: &Path, rho_home: &Path, style: PathStyle) -> bool {
+    let clones = style.join(rho_home, "projects".as_ref());
+    !style.under(project, rho_home) || style.under(project, &clones)
 }
 
 /// The project choosing `folder` starts in, as rho-ui adds a folder: for
 /// one in a git repository, its main checkout; the folder itself where it
 /// can't be read as one.
-pub(super) async fn project_of(host: &Host, icons: &Icons, folder: &Path) -> Project {
+pub(super) async fn project_of(
+    host: &Host,
+    style: PathStyle,
+    icons: &Icons,
+    folder: &Path,
+) -> Project {
     let read = icons
         .repos(host, &[folder.to_path_buf()])
         .await
@@ -298,7 +275,7 @@ pub(super) async fn project_of(host: &Host, icons: &Icons, folder: &Path) -> Pro
         |read| (PathBuf::from(read.project.as_str()), read.repo.is_some()),
     );
     Project {
-        name: folder_name(&path),
+        name: style.name(&path),
         path: path_text(&path),
         git,
         used: None,
@@ -320,24 +297,6 @@ fn last_used(saved: &[SessionSummary]) -> BTreeMap<PathBuf, i64> {
     used
 }
 
-/// The folders `saved` work in, where they can't be read as repositories,
-/// as on a daemon before rho 3.11, but those `rho_home` keeps for itself:
-/// each its own project, which may be a git repository, so a new worktree
-/// is offered and its daemon says if not.
-fn folders_of(saved: &[SessionSummary], rho_home: Option<&Path>) -> Vec<Project> {
-    let projects = last_used(saved)
-        .into_iter()
-        .filter(|(path, _)| rho_home.is_none_or(|rho_home| offered(path, rho_home)))
-        .map(|(path, at)| Project {
-            path: path_text(&path),
-            name: folder_name(&path),
-            git: true,
-            used: Some(at),
-        })
-        .collect();
-    ordered(projects)
-}
-
 /// `projects`, the most recently used first, then those never used, by
 /// name.
 fn ordered(mut projects: Vec<Project>) -> Vec<Project> {
@@ -348,13 +307,6 @@ fn ordered(mut projects: Vec<Project>) -> Vec<Project> {
             .then_with(|| a.path.cmp(&b.path))
     });
     projects
-}
-
-fn folder_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path_text(path),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -381,5 +333,23 @@ mod tests {
         ]);
         let names: Vec<&str> = listed.iter().map(|project| project.name.as_str()).collect();
         assert_eq!(names, ["new", "old", "Alpha", "zeta"]);
+    }
+
+    /// A Windows machine's folders go by its own path rules, on a phone that
+    /// splits paths at `/` alone.
+    #[test]
+    fn a_windows_machines_own_folders_are_no_projects() {
+        let style = PathStyle::Windows;
+        let rho_home = Path::new(r"C:\Users\m\.rho");
+        let cases = [
+            (r"C:\Users\m\atlas", true),
+            (r"C:\Users\m\.rho\projects\atlas", true),
+            (r"C:\Users\m\.rho\worktrees\atlas", false),
+        ];
+        for (path, want) in cases {
+            let path = Path::new(path);
+            assert_eq!(offered(path, rho_home, style), want, "{path:?}");
+            assert_eq!(style.name(path), "atlas");
+        }
     }
 }

@@ -4,8 +4,10 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-use crate::{folders::PathStyle, repo::folder_name, workspaces::tilde};
-use rho_ui_core::{BotFolder, Daemon, DaemonId, DaemonIdentity, Folders, Kind, LinkState};
+use crate::{repo::folder_name, workspaces::tilde};
+use rho_ui_core::{
+    folders::PathStyle, BotFolder, Daemon, DaemonId, DaemonIdentity, Folders, Kind, LinkState,
+};
 
 impl ChannelRow {
     pub(super) fn can_read(&self, options: &RenderOptions, cx: &App) -> Div {

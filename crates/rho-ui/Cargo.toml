@@ -63,8 +63,6 @@ url = "2"
 # What a Backspace deletes in a page (`right_panel/browser/keyboard.rs`).
 # Already in the lock, under GPUI.
 unicode-segmentation = "1"
-# A linked machine can use Windows paths even when the UI runs on Unix.
-typed-path = "0.13"
 # Finds the find bar's text in the transcript, ignoring case; see
 # src/transcript/find.rs. rho-ui-core builds it already.
 regex = "1"

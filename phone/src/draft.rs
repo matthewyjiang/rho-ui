@@ -22,7 +22,6 @@ struct Destination {
     pairing: u64,
     label: String,
     projects: Vec<Project>,
-    supports_lead: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -455,12 +454,7 @@ impl Draft {
                     .min_h(px(44.))
                     .min_w(px(44.))
                     .justify_center()
-                    .disabled(move || {
-                        self.locked()
-                            || !self
-                                .destination
-                                .with(|d| d.as_ref().is_some_and(|d| d.supports_lead))
-                    })
+                    .disabled(move || self.locked() || self.destination.with(Option::is_none))
                     .active(|s| s.opacity(0.65))
                     .accessibility_label(move || Some(SharedString::from(switch())))
                     .on_press(move || {

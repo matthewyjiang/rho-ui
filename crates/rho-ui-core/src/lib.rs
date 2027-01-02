@@ -21,6 +21,7 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
+pub mod folders;
 mod forge_draft;
 mod guest_pack;
 mod heartbeat;

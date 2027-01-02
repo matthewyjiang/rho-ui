@@ -22,11 +22,12 @@ use gpui_kit::{
 
 use super::{row_item, FolderChooser, Up, CONTEXT, ROW_REMS};
 use crate::design::TOOL;
-use crate::{
-    design::Pill as _,
-    folders::{self, PathStyle, Subfolder},
-    repo,
+use rho_ui_core::{
+    folders::{is_hidden, Listing, PathStyle},
+    FsSubfolder,
 };
+
+use crate::{design::Pill as _, folders, repo};
 
 /// The widest a branch name shows before it truncates: the mockup's
 /// 168 px.
@@ -49,7 +50,7 @@ pub(super) enum Contents {
     Reading {
         keep: Option<PathBuf>,
     },
-    Listed(folders::Listing),
+    Listed(Listing),
     /// It, or its machine, couldn't be read: what couldn't, and why.
     Unread {
         title: SharedString,
@@ -172,11 +173,11 @@ impl FolderList {
     }
 
     /// The subfolders that match what is typed.
-    pub(super) fn matches(&self) -> impl Iterator<Item = &Subfolder> {
+    pub(super) fn matches(&self) -> impl Iterator<Item = &FsSubfolder> {
         self.rows.iter().filter_map(|&ix| self.subfolder(ix))
     }
 
-    fn subfolder(&self, ix: usize) -> Option<&Subfolder> {
+    fn subfolder(&self, ix: usize) -> Option<&FsSubfolder> {
         match &self.contents {
             Contents::Listed(listing) => listing.subfolders.get(ix),
             _ => None,
@@ -193,7 +194,7 @@ impl FolderList {
     pub(super) fn hides_folders(&self) -> bool {
         self.filter.is_empty()
             && matches!(&self.contents, Contents::Listed(listing)
-                if listing.subfolders.iter().any(|s| folders::is_hidden(&s.name)))
+                if listing.subfolders.iter().any(|s| is_hidden(&s.name)))
     }
 
     /// How many folders the one shown holds, and how many of them match
@@ -202,12 +203,8 @@ impl FolderList {
         let Contents::Listed(listing) = &self.contents else {
             return None;
         };
-        let hidden = listing
-            .subfolders
-            .iter()
-            .filter(|s| folders::is_hidden(&s.name))
-            .count();
-        let shown = listing.subfolders.len() - hidden;
+        let shown = listing.visible().count();
+        let hidden = listing.subfolders.len() - shown;
         let folders = |n: usize| {
             if n == 1 {
                 "1 folder".to_owned()
@@ -243,17 +240,17 @@ impl FolderList {
 
     pub(super) fn path_at(&self, row: usize) -> Option<PathBuf> {
         let subfolder = self.subfolder(*self.rows.get(row)?)?;
-        Some(self.style.join(&self.folder, &subfolder.name))
+        Some(self.style.join(&self.folder, subfolder.name.as_ref()))
     }
 
     /// Whether the subfolder `name` is a project already, by its path or
     /// its resolved one, as projects are kept.
-    fn added(&self, path: &Path, name: &std::ffi::OsStr) -> bool {
+    fn added(&self, path: &Path, name: &str) -> bool {
         let real = match &self.contents {
             Contents::Listed(listing) => listing
                 .real
                 .as_ref()
-                .map(|real| self.style.join(real, name)),
+                .map(|real| self.style.join(real, name.as_ref())),
             Contents::Away { .. } | Contents::Reading { .. } | Contents::Unread { .. } => None,
         };
         self.projects
@@ -277,12 +274,11 @@ impl ListDelegate for FolderList {
     ) -> Option<ListItem> {
         let subfolder = self.subfolder(*self.rows.get(ix.row)?)?;
         let theme = cx.theme();
-        let path = self.style.join(&self.folder, &subfolder.name);
-        let name = subfolder.name.to_string_lossy().into_owned();
-        let head = subfolder.git.as_ref().and_then(|git| match &git.head {
-            Some(repo::Head::Branch(branch)) => Some(branch.clone()),
-            Some(repo::Head::Detached(commit)) => Some(commit.clone()),
-            None => None,
+        let path = self.style.join(&self.folder, subfolder.name.as_ref());
+        let name = subfolder.name.clone();
+        let head = subfolder.git.as_ref().and_then(|git| {
+            let head = repo::Head::from_git(git.head.as_ref()?)?;
+            Some(head.name().to_owned())
         });
         let added = self.added(&path, &subfolder.name);
         let icon = if subfolder.git.is_some() {

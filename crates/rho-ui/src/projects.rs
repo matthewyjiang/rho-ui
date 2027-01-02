@@ -1,7 +1,7 @@
 //! The projects a new session can start in, each a folder on one machine.
 //! The user adds them, by typing a path or with the folder chooser, and
 //! removes them. rho-ui also finds the folders in each machine's clone
-//! folder (see [`crate::cloning::find_projects`]): those are projects for
+//! folder (see [`rho_ui_core::folders::find_projects`]): those are projects for
 //! as long as they are there, so removing one doesn't take it off the
 //! list. A project is a folder,
 //! and for a git repository on this machine it is the main checkout: adding

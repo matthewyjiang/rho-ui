@@ -47,11 +47,11 @@ use gpui_kit::{
 mod list;
 
 use list::{message, Contents, FolderList, Mark};
+use rho_ui_core::{folders::PathStyle, FsSubfolder};
 
-use crate::failure;
 use crate::{
     design::{self, pill, space, Pill as _},
-    folders::{self, PathStyle, Subfolder},
+    failure, folders,
     machines::{
         self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place, Unreached,
     },
@@ -542,17 +542,17 @@ impl FolderChooser {
     /// complete, Tab moves the focus on, as elsewhere.
     fn complete(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let delegate = self.list.read(cx).delegate();
-        let matches: Vec<&Subfolder> = delegate.matches().collect();
+        let matches: Vec<&FsSubfolder> = delegate.matches().collect();
         match matches.as_slice() {
             [] => cx.propagate(),
             [only] => {
-                let folder = self.style.join(delegate.folder(), &only.name);
+                let folder = self.style.join(delegate.folder(), only.name.as_ref());
                 self.visit(folder, "", window, cx);
             }
             several => {
                 let names: Vec<String> = several
                     .iter()
-                    .map(|subfolder| subfolder.name.to_string_lossy().into_owned())
+                    .map(|subfolder| subfolder.name.clone())
                     .collect();
                 let common = common_prefix(&names);
                 if common.chars().count() > delegate.filter().chars().count() {

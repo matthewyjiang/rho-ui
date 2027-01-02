@@ -56,6 +56,9 @@ required-features = ["test-support"]
 
 [dependencies]
 markdown = "1"
+# Another machine can use Windows paths when the app runs on Unix, and the
+# other way round (`folders/path_style.rs`).
+typed-path = "0.13"
 # rho versions: whether a rho-ui release is newer than this one and the Rho
 # it needs (`release.rs`), and whether a daemon serves a report read-only
 # (`daemon/reports.rs`), in the browser too. Already in rho-ui's.

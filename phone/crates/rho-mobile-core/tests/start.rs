@@ -349,7 +349,7 @@ fn offers_recent_projects_and_runtimes() {
             .start_choices("devbox")
             .await
             .expect("the machine answers");
-        assert_eq!(home, Some(path(&machine.home())), "this rho reads folders");
+        assert_eq!(home, path(&machine.home()));
         let listed: Vec<(&str, bool, bool)> = projects
             .iter()
             .map(|project| (project.name.as_str(), project.git, project.used.is_some()))

@@ -2,14 +2,13 @@
 //! still receive events even though the sidebar no longer lists them.
 
 use gpui_kit::{App, Entity, EntityId, Subscription};
-use rho_ui_core::{session_list, Kind, Runtime};
+use rho_ui_core::{folders::Root, session_list, Kind, Runtime};
 
 use super::{LaunchDir, Pane};
 use crate::{
     composer::ComposerState,
     draft::{self, DraftView, SavedDraft},
     machines::{MachineId, Place, SessionKey},
-    no_project::Root,
     project_picker::Pick,
     projects::Projects,
     rho_settings::RhoSettings,
