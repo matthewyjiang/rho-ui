@@ -160,6 +160,7 @@ use faces::Faces;
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
 use keys::{KeyCard, RowId};
+use moving::Pin;
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
 
@@ -1533,28 +1534,6 @@ impl SidebarView {
             family.into_iter().map(|id| (id, mark.clone())).collect(),
             cx,
         );
-    }
-
-    /// Pins session `id`, on top, or unpins it.
-    fn set_pinned(&mut self, id: &SessionKey, pin: Pin, cx: &mut Context<'_, Self>) {
-        match pin {
-            Pin::Pin if self.cant_move(&id.machine, cx).is_none() => {
-                let top = self.list.top_place(id, now());
-                self.pin(id, Marking::PinnedAt(top), cx);
-            }
-            Pin::Pin => self.pin(id, Marking::As(NewSessionMark::Pinned), cx),
-            Pin::Unpin => self.mark(vec![(id.clone(), Marking::As(NewSessionMark::Kept))], cx),
-        }
-    }
-
-    /// Pins session `id` as `pin` says. Pinning a snoozed family also brings
-    /// back the sessions snoozed with it, as Restore does
-    /// ([`SessionList::pinned_with`]).
-    fn pin(&mut self, id: &SessionKey, pin: Marking, cx: &mut Context<'_, Self>) {
-        let kept = self.list.pinned_with(id).into_iter();
-        let kept = kept.map(|id| (id, Marking::As(NewSessionMark::Kept)));
-        let marks = std::iter::once((id.clone(), pin)).chain(kept).collect();
-        self.mark(marks, cx);
     }
 
     /// Asks the app to save `marks`, each a session's mark, for sessions of
@@ -3418,13 +3397,6 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Lucide, Hsla) {
         Status::Failed | Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
         Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
     }
-}
-
-/// Pinning a session, or unpinning it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pin {
-    Pin,
-    Unpin,
 }
 
 /// This machine's time, in Unix seconds: what a snooze counts from, and

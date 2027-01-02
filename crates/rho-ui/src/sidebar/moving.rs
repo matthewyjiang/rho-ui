@@ -22,9 +22,9 @@ use gpui_kit::{
 };
 use web_time::Instant;
 
-use rho_ui_core::TurnInstant;
+use rho_ui_core::{NewSessionMark, TurnInstant};
 
-use super::{keys::RowId, now, Clock, Marking, Pin, SidebarView, GUTTER_REMS};
+use super::{keys::RowId, now, Clock, Marking, SidebarView, GUTTER_REMS};
 use crate::{
     bot::{self, BotKey},
     design::space,
@@ -113,7 +113,36 @@ impl Render for DraggedRow {
     }
 }
 
+/// Pinning a session, or unpinning it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pin {
+    Pin,
+    Unpin,
+}
+
 impl SidebarView {
+    /// Pins session `id`, on top, or unpins it.
+    pub(super) fn set_pinned(&mut self, id: &SessionKey, pin: Pin, cx: &mut Context<'_, Self>) {
+        match pin {
+            Pin::Pin if self.cant_move(&id.machine, cx).is_none() => {
+                let top = self.list.top_place(id, now());
+                self.pin(id, Marking::PinnedAt(top), cx);
+            }
+            Pin::Pin => self.pin(id, Marking::As(NewSessionMark::Pinned), cx),
+            Pin::Unpin => self.mark(vec![(id.clone(), Marking::As(NewSessionMark::Kept))], cx),
+        }
+    }
+
+    /// Pins session `id` as `pin` says. Pinning a snoozed family also brings
+    /// back the sessions snoozed with it, as Restore does
+    /// ([`SessionList::pinned_with`]).
+    fn pin(&mut self, id: &SessionKey, pin: Marking, cx: &mut Context<'_, Self>) {
+        let kept = self.list.pinned_with(id).into_iter();
+        let kept = kept.map(|id| (id, Marking::As(NewSessionMark::Kept)));
+        let marks = std::iter::once((id.clone(), pin)).chain(kept).collect();
+        self.mark(marks, cx);
+    }
+
     /// Has a mouse drag `element`, which draws `row`, if the user can move
     /// it.
     pub(super) fn liftable<E: StatefulInteractiveElement>(
