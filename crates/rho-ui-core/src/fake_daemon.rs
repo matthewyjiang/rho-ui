@@ -1921,6 +1921,19 @@ impl FakeDaemon {
     ///
     /// If the daemon has no session `id`: the test has a bug.
     pub fn read_in_parallel(&self, id: &str, reads: usize) {
+        self.call_in_parallel(id, reads, None);
+    }
+
+    /// [`Self::read_in_parallel`] with call `post` a bot's that sent `text`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::read_in_parallel`].
+    pub fn post_in_parallel(&self, id: &str, reads: usize, post: usize, text: &str) {
+        self.call_in_parallel(id, reads, Some((post, text)));
+    }
+
+    fn call_in_parallel(&self, id: &str, reads: usize, post: Option<(usize, &str)>) {
         let mut state = self.service.lock();
         let session = state
             .sessions
@@ -1932,7 +1945,21 @@ impl FakeDaemon {
             let header = ToolHeader::call("read_file", Some(path));
             card(status, ToolFamily::FileCommand, header)
         };
+        let posts = |n: usize| post.filter(|(at, _)| *at == n).map(|(_, text)| text);
         for n in 0..reads {
+            if posts(n).is_some() {
+                session.publish(SessionEvent::tool_call(ToolCallUpdate {
+                    id: call(n),
+                    title: Some("message_channel".to_owned()),
+                    kind: Some(ToolKind::Other),
+                    status: Some(ToolStatus::InProgress),
+                    raw_input: None,
+                    content: None,
+                    locations: None,
+                    display: None,
+                }));
+                continue;
+            }
             session.tool(
                 &call(n),
                 (&format!("read_file(src/part_{n}.rs)"), ToolKind::Read),
@@ -1947,10 +1974,10 @@ impl FakeDaemon {
                 title: None,
                 kind: None,
                 status: Some(ToolStatus::Completed),
-                raw_input: None,
+                raw_input: posts(n).map(|text| serde_json::json!({ "text": text })),
                 content: Some(vec![text(&"let part = whole.split();\n".repeat(40))]),
                 locations: None,
-                display: Some(shown(n, ToolStatus::Completed).into()),
+                display: (posts(n).is_none()).then(|| shown(n, ToolStatus::Completed).into()),
             }));
             let _ = session.save();
         }
