@@ -248,15 +248,6 @@ impl Transcript {
         (self.has_summary(row) && !summed).then(|| self.steps[row])
     }
 
-    /// The turn line sits directly above its steps, like the running summary.
-    pub(super) fn leads_steps(&self, turn: usize) -> bool {
-        matches!(self.worked[turn], Working::Kept | Working::Open)
-            && matches!(
-                self.timeline.rows().get(self.timeline.turns()[turn] + 1),
-                Some(Row::Work(_))
-            )
-    }
-
     /// Whether `turn` has a line that opens its working, or why it failed.
     pub(super) fn has_line(&self, turn: usize, entries: &[Entry]) -> bool {
         !self.is_plain_chat()
@@ -416,8 +407,11 @@ impl Transcript {
                 },
             ))
         });
+        // When this replaces a running summary, move the gap from above
+        // the line to below it so the steps stay where they were.
+        let replaces = self.worked[turn] == Working::Kept && self.lone_summary(turn);
         div()
-            .pt_3()
+            .when(!replaces, |line| line.pt_3())
             .child(div().flex().child(line))
             .children(whole)
             .into_any_element()

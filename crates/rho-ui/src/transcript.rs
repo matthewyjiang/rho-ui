@@ -1860,15 +1860,13 @@ impl Transcript {
                 )
         });
         let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
-        let gap_below =
-            gap_below && folds.is_none() && !opened.is_some_and(|t| self.leads_steps(t));
         measure
             // Sets its turn apart from the last. The first has it too, as
             // older turns may come above it.
             .when(opened.is_some() && row_content.is_some(), |this| {
                 this.pt(self.prompt_gap(item, row, entries))
             })
-            .when(gap_below, Styled::pb_3)
+            .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
             .children(opened.map(|turn| {
                 let line = self.render_finished(turn, entries, &handlers.act, cx);
