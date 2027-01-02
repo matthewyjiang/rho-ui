@@ -301,7 +301,7 @@ mod tests {
                 fit: super::super::Fit::Fits,
                 serves: Serves::Host,
                 updates_rho: true,
-                keeps_order: true,
+                keeps_order: rho_ui_core::KeepsOrder::Always,
             },
         );
         let mac_link = rho_ui_core::MachineLink {

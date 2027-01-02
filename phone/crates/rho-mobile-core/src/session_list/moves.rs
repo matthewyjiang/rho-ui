@@ -4,7 +4,7 @@
 
 use rho_ui_core::{
     session_list::{shelf::Shelf, Family, Row, SessionList},
-    NewSessionMark, SessionKey,
+    Kind, NewSessionMark, SessionKey,
 };
 
 // rho-ui-core: which moves a row offers, and the marks they make, are
@@ -59,7 +59,7 @@ pub(super) fn moves(row: &Row) -> Vec<SessionMove> {
     use SessionMove::{Pin, Restore, Settle, Unpin};
     let pin = match (row.family, &row.pinned) {
         (Family::Top(_), Some(_)) => Some(Unpin),
-        (Family::Top(_), None) => row.saved.then_some(Pin),
+        (Family::Top(_), None) => (row.saved && row.kind != Kind::Lead).then_some(Pin),
         (Family::Started { .. } | Family::Hidden, _) => None,
     };
     let snooze = |snooze| SessionMove::Snooze { snooze };

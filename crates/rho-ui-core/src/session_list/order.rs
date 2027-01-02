@@ -1,7 +1,8 @@
-//! The order the user makes: bots in any, and the pinned leads and sessions
-//! each in theirs. Every row there has a [`RowPlace`], which its daemon keeps,
-//! and a move gives the row moved a new one between its neighbours', so it
-//! writes to that row's machine alone.
+//! The order the user makes: of the bots, of the leads, and of the pinned
+//! sessions. Every row there has a [`RowPlace`], which its daemon keeps, and a
+//! move gives the row moved a new one between its neighbours', so it writes to
+//! that row's machine alone. A lead nobody moved has the place of when it was
+//! made, so new ones come in on top.
 //!
 //! A row is [lifted](SessionList::lift), [carried](SessionList::carry) from
 //! [`Spot`] to spot, and [let go](SessionList::let_go). Meanwhile the list
@@ -11,13 +12,13 @@
 use std::{cmp::Reverse, collections::HashMap};
 
 use super::{family::Families, shelf::Shelf, Family, Item, Row, SessionList};
-use crate::{BotId, MachineId, RowPlace, SessionKey, SessionMark, TurnInstant};
+use crate::{BotId, Kind, MachineId, RowPlace, SessionKey, SessionMark, TurnInstant};
 
 /// Where a lifted row would land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
-    /// Under so many of the rows the user ordered: the pinned ones of its
-    /// section, or the bots.
+    /// Under so many of the rows the user ordered: the pinned sessions, the
+    /// leads, or the bots.
     Own(usize),
     /// Unpinned, where the list puts it by itself.
     Automatic,
@@ -48,8 +49,22 @@ pub enum Landing {
     Pin(RowPlace),
     /// Unpin the session.
     Unpin,
+    /// Move the lead to this place.
+    Lead(RowPlace),
     /// Move the bot to this place.
     Bot(RowPlace),
+}
+
+/// The rows a row moves among.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Among {
+    /// All of them in the user's order, the earliest place on top.
+    Bots,
+    /// All of them in the user's order, the latest place on top.
+    Leads,
+    /// Those pinned in the user's order, the latest place on top, and the
+    /// rest in the list's own under them.
+    Sessions,
 }
 
 /// An item of the list as it was when a row was lifted. Rows are looked up
@@ -75,15 +90,53 @@ pub(super) struct Lift {
     /// How many of the rows it moves among come before it once it is
     /// unpinned, or where it leaves them for.
     automatic: Result<usize, Elsewhere>,
-    is_bot: bool,
+    among: Among,
     from: Spot,
     to: Spot,
 }
 
 impl Row {
-    /// Whether the user can pin it, as a menu or by moving it.
+    /// Whether the user can pin it, as a menu or by moving it. Leads have no
+    /// pin, as they all stay where the user puts them.
     pub fn can_pin(&self) -> bool {
+        self.among() == Among::Sessions && self.can_mark()
+    }
+
+    /// Whether its daemon keeps a mark and a place for it, apart from any
+    /// other row's.
+    fn can_mark(&self) -> bool {
         matches!(self.family, Family::Top(_)) && self.saved && !self.left_channel()
+    }
+
+    fn among(&self) -> Among {
+        match self.kind {
+            _ if self.bot.is_some() => Among::Bots,
+            Kind::Lead => Among::Leads,
+            Kind::Session => Among::Sessions,
+        }
+    }
+
+    /// The mark that says which shelf it is on. A pin that an earlier rho-ui
+    /// left on a lead only keeps it as of then.
+    pub(super) fn shelf_mark(&self) -> Option<SessionMark> {
+        match self.mark {
+            Some(SessionMark::Pinned { at }) if self.kind == Kind::Lead => {
+                Some(SessionMark::Kept { at })
+            }
+            mark => mark,
+        }
+    }
+
+    /// The place it has among the leads, if it heads a family as one. An
+    /// earlier Rho doesn't say when it was made: it goes by its last activity
+    /// then.
+    pub(super) fn lead_place(&self) -> Option<RowPlace> {
+        let is_lead = self.among() == Among::Leads && matches!(self.family, Family::Top(_));
+        let since = || {
+            let at = (self.created).unwrap_or_else(|| self.updated.map_or(0, unix));
+            RowPlace::since(at, self.id.id.as_str())
+        };
+        is_lead.then(|| self.place.clone().unwrap_or_else(since))
     }
 
     /// Whether it settles as soon as it is unpinned.
@@ -92,14 +145,22 @@ impl Row {
         self.in_channel && self.saved && !busy
     }
 
-    /// The place it has among the pinned rows, if it is one of them.
+    /// The place it has among the pinned sessions, if it is one of them.
     pub(super) fn pinned_place(&self) -> Option<RowPlace> {
+        if self.among() != Among::Sessions {
+            return None;
+        }
         let Some(SessionMark::Pinned { at }) = self.mark else {
             return None;
         };
         let since = || RowPlace::since(at, self.id.id.as_str());
         Some(self.place.clone().unwrap_or_else(since))
     }
+}
+
+/// A time of the sidebar's clock, which counts in `i64`, as a place has it.
+pub(super) fn unix(time: i64) -> u64 {
+    u64::try_from(time).unwrap_or_default()
 }
 
 /// The place of the bot `id`, whose chat is `chat` and whose daemon says it
@@ -111,17 +172,22 @@ fn bot_place(id: Option<&BotId>, chat: &SessionKey, place: Option<&RowPlace>) ->
 }
 
 impl SessionList {
-    /// Whether the user can move `row`: a bot listed with others, or a
-    /// session of the active list that can be pinned, not one under Working
-    /// or put away. Not while a search lists what it finds.
+    /// Whether the user can move `row`: a bot or an active lead listed with
+    /// others, or a session of the active list that can be pinned, not one
+    /// under Working or put away. Not while a search lists what it finds.
     pub fn can_lift(&self, row: &Row) -> bool {
-        let is_bot =
-            |item: &&Item| matches!(**item, Item::Session(ix) if self.rows[ix].bot.is_some());
+        let among = row.among();
+        let listed = (self.items.iter()).filter(|item| match **item {
+            Item::Session(ix) | Item::Lead(ix) => self.rows[ix].among() == among,
+            _ => false,
+        });
+        let has_others = listed.take(2).count() == 2;
+        let is_active = row.can_mark() && row.shelf == Shelf::Active;
         self.query.is_empty()
-            && if row.bot.is_some() {
-                self.items.iter().filter(is_bot).nth(1).is_some()
-            } else {
-                row.can_pin() && row.shelf == Shelf::Active && !self.is_under_working(row)
+            && match among {
+                Among::Bots => has_others,
+                Among::Leads => has_others && is_active,
+                Among::Sessions => is_active && !self.is_under_working(row),
             }
     }
 
@@ -138,29 +204,26 @@ impl SessionList {
             return false;
         };
         let lifted = self.items[at];
-        let is_bot = |ix: usize| self.rows[ix].bot.is_some();
         let Some(ix) = of(&lifted) else {
             return false;
         };
-        // Bots, leads and sessions each move among themselves.
+        let among = self.rows[ix].among();
         let beside = |item: &Item| {
             std::mem::discriminant(item) == std::mem::discriminant(&lifted)
-                && of(item).is_some_and(|other| is_bot(other) == is_bot(ix))
+                && of(item).is_some_and(|other| self.rows[other].among() == among)
         };
         let start = self.items.iter().position(beside).unwrap_or(at);
         let others: Vec<usize> = (self.items.iter())
             .filter(|item| beside(item) && **item != lifted)
             .filter_map(of)
             .collect();
-        let own: Vec<RowPlace> = if is_bot(ix) {
-            let place = |ix: &usize| self.place_of_bot(&self.rows[*ix]);
-            others.iter().filter_map(place).collect()
-        } else {
-            let place = |ix: &usize| self.rows[*ix].pinned.clone();
-            others.iter().filter_map(place).collect()
-        };
+        let own: Vec<RowPlace> = (others.iter())
+            .filter_map(|&other| self.place_among(&self.rows[other], among))
+            .collect();
         let families = Families::of(&self.rows);
-        let automatic = if !is_bot(ix) && self.goes_to_working(&families, ix, clock) {
+        let automatic = if among != Among::Sessions {
+            Ok(own.len())
+        } else if self.goes_to_working(&families, ix, clock) {
             Err(Elsewhere::Working)
         } else if self.rows[ix].settles_unpinned() {
             Err(Elsewhere::Settled)
@@ -172,7 +235,7 @@ impl SessionList {
             let before = |other: &&usize| sorts(**other) < sorts(ix);
             Ok(own.len() + others[own.len()..].iter().filter(before).count())
         };
-        let from = if is_bot(ix) || self.rows[ix].pinned.is_some() {
+        let from = if self.place_among(&self.rows[ix], among).is_some() {
             Spot::Own(at - start)
         } else {
             Spot::Automatic
@@ -197,7 +260,7 @@ impl SessionList {
             start,
             own,
             automatic,
-            is_bot: is_bot(ix),
+            among,
             from,
             to: from,
         });
@@ -231,7 +294,7 @@ impl SessionList {
         };
         let to = match to {
             Spot::Own(ix) => Spot::Own(ix.min(lift.own.len())),
-            Spot::Automatic if lift.is_bot => Spot::Own(lift.own.len()),
+            Spot::Automatic if lift.among != Among::Sessions => Spot::Own(lift.own.len()),
             Spot::Automatic => Spot::Automatic,
         };
         let moved = lift.to != to;
@@ -255,20 +318,27 @@ impl SessionList {
         let above = ix.checked_sub(1).map(|ix| &lift.own[ix]);
         // Next to the row above it, whatever a filter hides between that
         // and the one below.
-        if lift.is_bot {
+        if lift.among == Among::Bots {
             let owner = self.row(&lift.id).and_then(|row| row.bot_id.as_ref());
-            let below = (self.rows.iter().filter(|row| row.id != lift.id))
-                .filter_map(|row| self.place_of_bot(row))
+            let below = (self.others_placed(&lift.id, lift.among))
                 .filter(|place| above.is_none_or(|above| place > above))
                 .min();
             let id = owner.map_or(id, BotId::as_str);
             return RowPlace::between(above, below.as_ref(), id).map(Landing::Bot);
         }
-        let Some(above) = above else {
-            return Some(Landing::Pin(self.top_place(&lift.id, now)));
+        let place = match above {
+            None => Some(self.top_among(lift.among, &lift.id, now)),
+            Some(above) => {
+                let others = self.others_placed(&lift.id, lift.among);
+                let below = others.filter(|place| place < above).max();
+                RowPlace::between(below.as_ref(), Some(above), id)
+            }
         };
-        let below = (self.others_pinned(&lift.id).filter(|place| *place < above)).max();
-        RowPlace::between(below, Some(above), id).map(Landing::Pin)
+        place.map(if lift.among == Among::Leads {
+            Landing::Lead
+        } else {
+            Landing::Pin
+        })
     }
 
     /// Ends the move without a change. The list needs a rebuild after it.
@@ -296,7 +366,7 @@ impl SessionList {
             (Spot::Own(ix), Step::Down) if ix < last => Spot::Own(ix + 1),
             // Nor may a key settle a session that can't be pinned again.
             (Spot::Own(ix), Step::Down)
-                if lift.is_bot || lift.automatic == Err(Elsewhere::Settled) =>
+                if lift.among != Among::Sessions || lift.automatic == Err(Elsewhere::Settled) =>
             {
                 Spot::Own(ix)
             }
@@ -306,19 +376,38 @@ impl SessionList {
         self.let_go(now)
     }
 
-    /// The place on top of every pinned row but `id`, for `id` pinned at
+    /// The place on top of every pinned session but `id`, for `id` pinned at
     /// `now`: past one ahead of the clock too, as when another machine's
     /// differs.
     pub fn top_place(&self, id: &SessionKey, now: u64) -> RowPlace {
-        let own = id.id.as_str();
-        let past = RowPlace::between(self.others_pinned(id).max(), None, own);
-        let pinned = RowPlace::since(now, own);
-        past.map_or(pinned.clone(), |past| past.max(pinned))
+        self.top_among(Among::Sessions, id, now)
     }
 
-    fn others_pinned<'a>(&'a self, id: &'a SessionKey) -> impl Iterator<Item = &'a RowPlace> {
+    fn top_among(&self, among: Among, id: &SessionKey, now: u64) -> RowPlace {
+        let own = id.id.as_str();
+        let last = self.others_placed(id, among).max();
+        let past = RowPlace::between(last.as_ref(), None, own);
+        let latest = RowPlace::since(now, own);
+        past.map_or(latest.clone(), |past| past.max(latest))
+    }
+
+    /// The places of the rows `among` holds but `id`, hidden ones included.
+    fn others_placed<'a>(
+        &'a self,
+        id: &'a SessionKey,
+        among: Among,
+    ) -> impl Iterator<Item = RowPlace> + 'a {
         let others = self.rows.iter().filter(move |row| row.id != *id);
-        others.filter_map(|row| row.pinned.as_ref())
+        others.filter_map(move |row| self.place_among(row, among))
+    }
+
+    /// The place the user's order of `among` gives `row`, if it is in it.
+    fn place_among(&self, row: &Row, among: Among) -> Option<RowPlace> {
+        match among {
+            Among::Bots => self.place_of_bot(row),
+            Among::Leads => row.lead_place(),
+            Among::Sessions => row.pinned.clone(),
+        }
     }
 
     /// Where the bot whose chat `row` is stands, if it is one's.
@@ -338,6 +427,16 @@ impl SessionList {
         if !matches!(row.mark, Some(SessionMark::Pinned { .. })) {
             row.mark = Some(SessionMark::Pinned { at: now });
         }
+        self.place_at(id, place)
+    }
+
+    /// Puts session `id` at `place`, as the user just did, until the daemon's
+    /// list says what it saved. Returns whether that moved it; the list needs
+    /// a rebuild after it.
+    pub fn place_at(&mut self, id: &SessionKey, place: RowPlace) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|row| row.id == *id) else {
+            return false;
+        };
         let place = Some(place);
         let changed = row.place != place;
         row.place = place;

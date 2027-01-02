@@ -158,7 +158,7 @@ use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
-pub use marks::SessionMark;
+pub use marks::{KeepsOrder, SessionMark};
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_login::{McpLogin, McpLoginError, McpReturn, MCP_CALLBACK_PATH};
 pub use mcp_probe::McpProbeError;
@@ -800,6 +800,7 @@ pub struct SessionSummary {
     started_by_machine: Option<MachineStarter>,
     mark: Option<SessionMark>,
     place: Option<RowPlace>,
+    created: Option<u64>,
     runtime: Option<Runtime>,
     bot_channel: Option<String>,
     last_turn: LastTurn,
@@ -820,6 +821,7 @@ impl SessionSummary {
             started_by_machine: None,
             mark: None,
             place: None,
+            created: None,
             runtime: None,
             bot_channel: None,
             last_turn: LastTurn::default(),
@@ -835,6 +837,7 @@ impl SessionSummary {
             started_by_machine: session.started_by_machine,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
             place: session.place,
+            created: session.created_at,
             runtime: session.engine.and_then(Runtime::from_wire),
             bot_channel: session.bot_channel,
             last_turn: LastTurn {
@@ -905,19 +908,6 @@ impl SessionSummary {
     /// `None` from a rho before 3.18.
     pub fn started_by_machine(&self) -> Option<&MachineStarter> {
         self.started_by_machine.as_ref()
-    }
-
-    /// How the user marked the session, as its daemon keeps it; `None`
-    /// while it has no mark, and from a daemon that keeps none.
-    pub fn mark(&self) -> Option<SessionMark> {
-        self.mark
-    }
-
-    /// Where the user put the session among the pinned ones, as its daemon
-    /// keeps it; `None` while they never moved it, and from a daemon that
-    /// keeps no order ([`DaemonInfo::keeps_order`]).
-    pub fn place(&self) -> Option<&RowPlace> {
-        self.place.as_ref()
     }
 
     /// What runs the session's turns; `None` from a rho before 3.10, which

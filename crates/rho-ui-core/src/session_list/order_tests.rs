@@ -75,6 +75,9 @@ fn save(list: &mut SessionList, text: &str, landing: Option<Landing>) {
         Some(Landing::Pin(place)) => {
             list.pin_at(&key(text), place, NOW);
         }
+        Some(Landing::Lead(place)) => {
+            list.place_at(&key(text), place);
+        }
         Some(Landing::Unpin) => {
             list.set_mark(&key(text), SessionMark::Kept { at: NOW });
         }
@@ -150,6 +153,13 @@ fn the_newest_pin_is_on_top_of_one_ahead_of_the_clock() {
     list.pin_at(&key("new"), place, NOW);
     rebuild(&mut list, NOW_ROW);
     assert_eq!(shown(&list), ["new", "old", "far-a1", "d", "c", "far-b"]);
+
+    // One that kept its place while it was unpinned.
+    mark(&mut list, "c", SessionMark::Kept { at: NOW });
+    let place = list.top_place(&key("c"), NOW);
+    list.pin_at(&key("c"), place, NOW);
+    rebuild(&mut list, NOW_ROW);
+    assert_eq!(shown(&list), ["c", "new", "old", "far-a1", "d", "far-b"]);
 }
 
 /// Letting go where the row was changes nothing.
@@ -279,14 +289,62 @@ fn a_session_only_its_pin_lists_says_it_settles() {
     assert!(!shown(&list).contains(&"far-b".to_owned()));
 }
 
+fn lead(text: &str, ago: u32) -> SavedSession {
+    SavedSession {
+        kind: Kind::Lead,
+        created: Some(NOW - u64::from(ago)),
+        ..session(text, ago.into(), None)
+    }
+}
+
+/// A lead goes to any place among the leads, of any machine, past one that is
+/// settled, and no mark moves it: it is back there once restored. A pin from
+/// before leads had an order neither puts it on top nor keeps it active.
+#[test]
+fn leads_go_in_any_order() {
+    let pinned = SavedSession {
+        mark: Some(SessionMark::Pinned { at: NOW }),
+        ..lead("old", 30)
+    };
+    let sessions = vec![lead("a", 1), lead("far-b", 10), lead("gone", 15)];
+    let mut list = list_of(
+        sessions
+            .into_iter()
+            .chain([lead("c", 20), pinned])
+            .collect(),
+    );
+    mark(&mut list, "gone", SessionMark::Done { at: NOW });
+    rebuild(&mut list, NOW_ROW);
+    let leads = |list: &SessionList| shown(list)[1..5].join(" ");
+    assert_eq!(leads(&list), "a far-b c old");
+    for (row, spot, after) in [
+        ("a", Spot::Own(2), "far-b c a old"),
+        ("a", Spot::Automatic, "far-b c old a"),
+        ("old", Spot::Own(1), "far-b old c a"),
+        ("c", Spot::Own(0), "c far-b old a"),
+    ] {
+        let [on_the_way, _] = drag(&mut list, row, spot);
+        assert_eq!(on_the_way[1..5].join(" "), after, "{row} to {spot:?}");
+        assert_eq!(leads(&list), after, "{row} to {spot:?}");
+    }
+
+    mark(&mut list, "old", SessionMark::Done { at: NOW });
+    rebuild(&mut list, NOW_ROW);
+    assert!(!shown(&list).contains(&"old".to_owned()));
+    mark(&mut list, "old", SessionMark::Kept { at: NOW });
+    rebuild(&mut list, NOW_ROW);
+    assert_eq!(leads(&list), "c far-b old a");
+
+    mark(&mut list, "a", SessionMark::Pinned { at: NOW });
+    let quiet = NOW_ROW + 8 * 24 * 3600;
+    rebuild(&mut list, quiet);
+    assert!(!shown(&list).contains(&"a".to_owned()), "settled");
+}
+
 /// Leads move among leads alone, and what can't be pinned doesn't lift: a
 /// settled session, one its daemon hasn't saved, or a search's finds.
 #[test]
 fn a_row_moves_only_in_its_own_section() {
-    let lead = |text: &str, ago| SavedSession {
-        kind: Kind::Lead,
-        ..session(text, ago, None)
-    };
     let mut list = list_of(vec![
         lead("top", 1),
         lead("low", 2),
@@ -294,7 +352,7 @@ fn a_row_moves_only_in_its_own_section() {
         session("b", 2, None),
         session("gone", 90 * 24 * 3600, None),
     ]);
-    let shows = drag(&mut list, "low", Spot::Own(3));
+    let shows = drag(&mut list, "low", Spot::Own(0));
     let leads = ["[Leads]", "low", "top", "[Sessions]", "a", "b"];
     assert_eq!(shows[1][..6], leads);
     let gone = list.row(&key("gone")).expect("its row");

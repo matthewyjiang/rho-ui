@@ -1082,7 +1082,7 @@ mod tests {
             fit: crate::machines::Fit::Fits,
             serves: crate::machines::Serves::Host,
             updates_rho: true,
-            keeps_order: true,
+            keeps_order: rho_ui_core::KeepsOrder::Always,
         };
         for (state, upgrade, want) in cases {
             assert_eq!(
