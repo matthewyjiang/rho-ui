@@ -234,7 +234,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    fn asset(self) -> ImageAsset {
+    pub(crate) fn asset(self) -> ImageAsset {
         match self {
             Self::Reply => asset!("icons/reply.svg"),
             Self::Copy => asset!("icons/copy.svg"),
@@ -281,6 +281,37 @@ pub(crate) fn icon(
         .size(px(size))
         .flex_shrink_0()
         .tint_color(color)
+}
+
+/// A line that says what is going on or went wrong, its icon on the first line.
+pub(crate) fn notice(
+    glyph: nsh_core::element::ImageAsset,
+    tone: impl Fn() -> AdaptiveColor + Copy + 'static,
+    words: Text,
+) -> View {
+    view()
+        .flex_row()
+        .gap(|| SIBLING * font_scale().max(1.))
+        .py(SIBLING)
+        .child(
+            view()
+                .h(|| SMALL_LINE * font_scale())
+                .flex_shrink_0()
+                .justify_center()
+                .child(
+                    image(glyph)
+                        .size(|| px(16.) * font_scale().max(1.))
+                        .tint_color(tone),
+                ),
+        )
+        .child(
+            words
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(SMALL)
+                .line_height(SMALL_LINE)
+                .text_color(tone),
+        )
 }
 
 /// One focus change, not a transition on every edit or transcript update.

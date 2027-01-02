@@ -37,7 +37,7 @@ mod settings;
 mod terminal;
 mod transcript;
 
-use design::{BODY, Icon, SIBLING, SMALL, icon, ink, quiet};
+use design::{BODY, Icon, SIBLING, icon, ink, quiet};
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
@@ -637,11 +637,14 @@ fn page_notices(open: session::Open) -> View {
         .child(when(
             move || queued().is_some(),
             move || {
-                text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "))
-                    .px_4()
-                    .text_size(SMALL)
-                    .text_color(quiet)
-                    .truncate()
+                let words = text(move || queued().unwrap_or_default().replace(['\r', '\n'], " "));
+                design::notice(
+                    asset!("rows/hourglass.svg"),
+                    quiet,
+                    words.number_of_lines(2),
+                )
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(16.))
             },
         ))
         .child(when(
@@ -653,9 +656,13 @@ fn page_notices(open: session::Open) -> View {
                 !apart && !open.error.get().is_empty()
             },
             move || {
-                text(move || open.error.get())
-                    .text_color(|| theme().destructive)
-                    .px_4()
+                design::notice(
+                    Icon::Failed.asset(),
+                    || theme().destructive,
+                    text(move || open.error.get()),
+                )
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(16.))
             },
         ))
         .child(closed::notice(open))
