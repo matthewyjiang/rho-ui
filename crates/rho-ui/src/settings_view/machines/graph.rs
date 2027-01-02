@@ -232,10 +232,8 @@ pub(super) fn item_label(item: &Item, mesh: &Mesh, cx: &App) -> SharedString {
 pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
     // The end the state is about: the one Rho UI doesn't reach, as the
     // other reports it.
-    let far = || {
-        let reached = link.reached_index().unwrap_or(0);
-        item_label(&link.ends[1 - reached], mesh, cx)
-    };
+    let reached = link.reached_index().unwrap_or(0);
+    let far = || item_label(&link.ends[1 - reached], mesh, cx);
     match link.state() {
         LinkState::Online { rtt_ms, .. } => {
             let path = match link.reached().and_then(|half| half.link.path) {
@@ -252,7 +250,11 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
             }
         }
         LinkState::Connecting => "Connecting".to_owned(),
-        LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
+        LinkState::NeedsUpdate { .. } => {
+            let update_here = link.reached().is_some_and(|half| half.link.update_here);
+            let older = if update_here { reached } else { 1 - reached };
+            format!("Update {}", item_label(&link.ends[older], mesh, cx))
+        }
         LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
         _ if link.asleep() => format!("Waits for {}", far()),
         _ if matches!(link.presence(), Some(Presence::UnreachableSince(_))) => {
@@ -799,6 +801,10 @@ fn framed(graph: Graph<Item>, room: Size<Rems>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The widest a chip's words are, so one that names a machine stays between
+/// two cards side by side.
+const CHIP_WORDS_WIDTH: Rems = rems(6.);
+
 /// A link's chip: which ways it lets sessions be driven, and
 /// [`chip_words`] unless zoomed out; in the ring colour while selected or on a selected
 /// client's way, the danger colour while it needs attention.
@@ -842,7 +848,9 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
                 .child(Icon::new(icon).xsmall())
                 // Zoomed out, the icon alone: its colour says the link is in
                 // trouble, and the words are in its label.
-                .when(state.detail() == Detail::Full, |chip| chip.child(words)),
+                .when(state.detail() == Detail::Full, |chip| {
+                    chip.child(div().max_w(CHIP_WORDS_WIDTH).truncate().child(words))
+                }),
         )
         .into_any_element()
 }

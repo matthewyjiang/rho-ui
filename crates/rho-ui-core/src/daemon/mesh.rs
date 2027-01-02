@@ -252,6 +252,9 @@ pub struct MachineLink {
     pub name: String,
     /// Whether the two are connected now, as the daemon sees it.
     pub state: LinkState,
+    /// Whether the daemon itself needs the update in
+    /// [`LinkState::NeedsUpdate`], its Rho being the older of the two.
+    pub update_here: bool,
     /// How their connection crosses the network, when the overlay said.
     pub path: Option<LinkPath>,
     /// What it may do on the listing machine, which that one keeps.
@@ -265,8 +268,17 @@ pub struct MachineLink {
 }
 
 impl MachineLink {
-    pub(super) fn from_wire(machine: LinkedMachine) -> Self {
+    /// `machine` as the daemon on rho `version` lists it.
+    pub(super) fn from_wire(machine: LinkedMachine, version: &str) -> Self {
+        let parsed = |version: &str| semver::Version::parse(version).ok();
+        let update_here = match &machine.state {
+            LinkState::NeedsUpdate { version: there } => parsed(there)
+                .zip(parsed(version))
+                .is_some_and(|(there, here)| there > here),
+            _ => false,
+        };
         Self {
+            update_here,
             machine: machine.identity.id,
             name: machine.name,
             state: machine.state,
@@ -325,7 +337,7 @@ impl Daemon {
             links: list
                 .machines
                 .into_iter()
-                .map(MachineLink::from_wire)
+                .map(|machine| MachineLink::from_wire(machine, self.info.version()))
                 .collect(),
             url: list.url,
             vouch_accepted: list.vouch_accepted,
@@ -533,7 +545,7 @@ async fn link(
             error @ MeshError::NeedsUpdate(_) => on(LinkSide::Either)(error),
             error => on(LinkSide::To)(error),
         })?;
-    Ok(MachineLink::from_wire(linked.machine))
+    Ok(MachineLink::from_wire(linked.machine, to.info.version()))
 }
 
 #[cfg(test)]

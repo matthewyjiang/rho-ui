@@ -369,3 +369,44 @@ fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
     assert_eq!(mac.bridge.paired().len(), 1);
     assert!(listener.paired().is_empty(), "no key on this computer");
 }
+
+/// A machine that can't be added because the one paired with has the older
+/// Rho says to update that one, not itself.
+#[test]
+fn a_join_names_the_older_machine_it_goes_through() {
+    let local = FakeDaemon::start(linking());
+    let workstation = bridged("workstation", MeshMethods::JoinOnce);
+    let mac = bridged("mac", MeshMethods::JoinOnce);
+    workstation.fake.link_with(&mac.fake);
+    let newer = LinkState::NeedsUpdate {
+        version: "999.0.0".to_owned(),
+    };
+    workstation.fake.set_link(&mac.fake, &newer, None);
+    let mut settings = Settings::default();
+    settings.local_label = "laptop".into();
+    let mut ui = Harness::open_with(
+        "join-outdated",
+        local.target(),
+        None,
+        Machines {
+            settings,
+            window: Some(WIDE),
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    open_add_machine(&mut ui);
+    choose_reach(&mut ui, "Pairing code");
+    let at = workstation.bridge.address().to_string();
+    let pairing = workstation.bridge.pairing_code(&at, "workstation");
+    paste_into(&mut ui, "new-machine-paste", &pairing);
+    ui.click("add-machine");
+    super::add_setup::leave_setup(&mut ui);
+    let mac_id = mac.fake.daemon_id().to_string();
+    ui.wait_until("the machine to update", |window, _, _| {
+        row_says(window, &mac_id).is_some_and(|row| row.ends_with("Update Rho on workstation"))
+    });
+    ui.settle();
+    ui.shot("row");
+}

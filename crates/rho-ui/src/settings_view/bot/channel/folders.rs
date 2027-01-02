@@ -77,22 +77,26 @@ impl ChannelRow {
 
     /// Why the bot can't use the folder at `path` on the linked machine `on`,
     /// as far as is known.
-    fn unusable(&self, on: &DaemonId, path: &Path, cx: &App) -> Option<&'static str> {
+    fn unusable(&self, on: &DaemonId, path: &Path, cx: &App) -> Option<SharedString> {
         const OLD: &str = "Needs a newer Rho there";
         let mut may_there = None;
         if let Some(links) = self.machines.read(cx).links_of(&self.key.machine) {
             let Some(link) = links.into_iter().find(|link| link.machine == *on) else {
-                return Some("Not linked");
+                return Some("Not linked".into());
             };
             match link.state {
-                LinkState::Unlinked { .. } => return Some("Not linked"),
-                LinkState::NeedsUpdate { .. } => return Some(OLD),
+                LinkState::Unlinked { .. } => return Some("Not linked".into()),
+                LinkState::NeedsUpdate { .. } if link.update_here => {
+                    let own = self.machines.read(cx).label(&self.key.machine);
+                    return Some(format!("Update Rho on {own}").into());
+                }
+                LinkState::NeedsUpdate { .. } => return Some(OLD.into()),
                 _ if link.may_there.as_ref().is_some_and(|may| !may.sessions) => {
-                    return Some("Its link allows no sessions");
+                    return Some("Its link allows no sessions".into());
                 }
                 LinkState::Connecting
                 | LinkState::Asleep { .. }
-                | LinkState::Unreachable { .. } => return Some("Not connected"),
+                | LinkState::Unreachable { .. } => return Some("Not connected".into()),
                 _ => {}
             }
             may_there = link.may_there;
@@ -102,9 +106,9 @@ impl ChannelRow {
         // Known once it is connected.
         let style = self.workspaces.read(cx).path_style(&known_as);
         if may_there.is_some_and(|may| !allows(&may.folders, path, style)) {
-            return Some("Not allowed by its link");
+            return Some("Not allowed by its link".into());
         }
-        (!there.info().shares_folders()).then_some(OLD)
+        (!there.info().shares_folders()).then(|| OLD.into())
     }
 
     /// The projects and leads to pick from, that the bot can use: of its own

@@ -159,6 +159,14 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     let away = LinkState::Unreachable { since: 0 };
     local.set_link(&node0, &away, None);
     wait_unusable(&mut ui, &theirs, "Not connected");
+    for (version, why) in [
+        ("999.0.0", "Update Rho on workstation"),
+        ("0.0.1", "Needs a newer Rho there"),
+    ] {
+        let version = version.to_owned();
+        local.set_link(&node0, &LinkState::NeedsUpdate { version }, None);
+        wait_unusable(&mut ui, &theirs, why);
+    }
     let remove = SharedString::from(format!("bot-unread-{theirs}"));
     ui.act(|window, cx| window.click(remove, cx));
     ui.wait_until("it is gone", |window, _, _| {

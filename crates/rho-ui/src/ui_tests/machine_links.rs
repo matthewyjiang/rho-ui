@@ -762,6 +762,26 @@ fn a_machine_whose_rho_stopped_is_unreachable_not_asleep() {
     ui.shot("stopped");
 }
 
+/// Of two linked machines whose Rhos can't talk, the link's chip names the
+/// one with the older Rho, be it the one that lists the link or the other.
+#[test]
+fn a_link_names_the_machine_to_update() {
+    let (mut ui, [local, mac]) = open_with_the_mac_away("machine-link-outdated", AwayReason::Sleep);
+    for (version, says) in [
+        ("999.0.0", "workstation and mac: Update workstation"),
+        ("0.0.1", "workstation and mac: Update mac"),
+    ] {
+        let version = version.to_owned();
+        local.set_link(&mac, &LinkState::NeedsUpdate { version }, None);
+        ui.cx.advance_clock(crate::app::LINKS_POLL);
+        ui.wait_until(says, |window, _, _| {
+            window.find(chip("local", "mac")).label() == Some(says)
+        });
+        ui.settle();
+        ui.shot(says.rsplit(' ').next().expect("a name"));
+    }
+}
+
 /// Rename… in a machine's menu renames it in its Rho, and in Rho UI, where
 /// its Name field shows the new name.
 #[test]
