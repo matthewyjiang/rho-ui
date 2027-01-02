@@ -10,7 +10,7 @@ use std::{
 };
 
 use rho_ui_core::{
-    folders::{find_projects, PathStyle},
+    folders::{find_projects, without_owner, FolderProject, PathStyle},
     Daemon, Host, Kind, ModelChoice, PermissionMode, ReasoningLevel, Runtime, RuntimeModels,
     SessionSummary,
 };
@@ -40,7 +40,8 @@ pub struct StartChoices {
 pub struct Project {
     /// Its folder.
     pub path: String,
-    /// Its folder's name.
+    /// Its repository's name without its owner, else its folder's, as the
+    /// session list names it.
     pub name: String,
     /// Whether it is a git repository, so a session may start in a new
     /// worktree of it.
@@ -230,13 +231,13 @@ async fn projects(
     let read = icons.repos(host, &folders).await.map_err(host_error)?;
     let mut projects: BTreeMap<PathBuf, Project> = BTreeMap::new();
     for (folder, read) in folders.iter().zip(read) {
-        let path = PathBuf::from(read.project.as_str());
-        if !offered(&path, rho_home, style) {
+        let FolderProject { name, root } = FolderProject::of(folder, &read);
+        if !offered(&root, rho_home, style) {
             continue;
         }
-        let project = projects.entry(path).or_insert_with_key(|path| Project {
-            path: path_text(path),
-            name: style.name(path),
+        let project = projects.entry(root).or_insert_with_key(|root| Project {
+            path: path_text(root),
+            name: without_owner(&name).to_owned(),
             git: false,
             used: None,
         });
@@ -260,24 +261,20 @@ fn offered(project: &Path, rho_home: &Path, style: PathStyle) -> bool {
 /// The project choosing `folder` starts in, as rho-ui adds a folder: for
 /// one in a git repository, its main checkout; the folder itself where it
 /// can't be read as one.
-pub(super) async fn project_of(
-    host: &Host,
-    style: PathStyle,
-    icons: &Icons,
-    folder: &Path,
-) -> Project {
+pub(super) async fn project_of(host: &Host, icons: &Icons, folder: &Path) -> Project {
     let read = icons
         .repos(host, &[folder.to_path_buf()])
         .await
         .unwrap_or_default();
-    let (path, git) = read.into_iter().next().map_or_else(
-        || (folder.to_path_buf(), false),
-        |read| (PathBuf::from(read.project.as_str()), read.repo.is_some()),
+    let read = read.first();
+    let FolderProject { name, root } = read.map_or_else(
+        || FolderProject::own(folder),
+        |read| FolderProject::of(folder, read),
     );
     Project {
-        name: style.name(&path),
-        path: path_text(&path),
-        git,
+        name: without_owner(&name).to_owned(),
+        path: path_text(&root),
+        git: read.is_some_and(|read| read.repo.is_some()),
         used: None,
     }
 }
@@ -349,7 +346,6 @@ mod tests {
         for (path, want) in cases {
             let path = Path::new(path);
             assert_eq!(offered(path, rho_home, style), want, "{path:?}");
-            assert_eq!(style.name(path), "atlas");
         }
     }
 }

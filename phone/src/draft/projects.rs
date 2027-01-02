@@ -2,6 +2,7 @@ use super::*;
 use crate::controls;
 use crate::design::{GROUP, PART, SIBLING, main_button};
 use nsh_base::{SheetEvent, input, sheet};
+use rho_ui_core::folders::{PathStyle, tilde};
 use std::{collections::HashMap, path::Path};
 
 type Offers = Signal<HashMap<String, Result<StartChoices, String>>>;
@@ -297,12 +298,17 @@ impl Draft {
                     let parent = path
                         .as_deref()
                         .filter(|path| Some(*path) != home.as_deref())
-                        .and_then(|p| Path::new(p).parent())
+                        .map(Path::new)
+                        .and_then(|path| PathStyle::of(path).parent(path))
                         .map(|p| p.display().to_string());
                     let machine = id.clone();
-                    let title = relative(
-                        path.as_deref().or(home.as_deref()).unwrap_or(""),
-                        home.as_deref(),
+                    let home = home.as_deref().map(Path::new);
+                    let title = tilde(
+                        path.as_deref()
+                            .map(Path::new)
+                            .or(home)
+                            .unwrap_or(Path::new("")),
+                        home,
                     );
                     header = header
                         .child(
@@ -456,15 +462,13 @@ impl Draft {
                                     d.machine == machine
                                         && d.projects.iter().any(|p| p.path == project.path)
                                 });
-                                let parent = Path::new(&project.path)
-                                    .parent()
-                                    .and_then(Path::to_str)
-                                    .unwrap_or("");
+                                let folder = Path::new(&project.path);
+                                let parent = PathStyle::of(folder).parent(folder);
                                 let subtitle = format!(
                                     "{}  ·  {}",
                                     saved.label,
                                     if *online {
-                                        relative(parent, Some(home))
+                                        tilde(&parent.unwrap_or_default(), Some(Path::new(home)))
                                     } else {
                                         "Offline".into()
                                     }
@@ -514,14 +518,6 @@ impl Draft {
                 )
             }))
     }
-}
-
-fn relative(path: &str, home: Option<&str>) -> String {
-    home.and_then(|h| Path::new(path).strip_prefix(h).ok())
-        .map_or_else(
-            || path.into(),
-            |rest| Path::new("~").join(rest).display().to_string(),
-        )
 }
 
 fn status(title: impl Into<String>) -> impl IntoElement {

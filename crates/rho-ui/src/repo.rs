@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rho_ui_core::{GitFolder, GitHead};
+pub(crate) use rho_ui_core::folders::{folder_name, url_name, without_owner};
+use rho_ui_core::{folders::FolderProject, GitFolder, GitHead};
 
 /// A workspace's project, as the sidebar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,27 +71,18 @@ impl Repo {
         self.head.is_some() || self.origin.is_some()
     }
 
-    /// The project of `dir`, as its machine's daemon read it: named
-    /// after the origin remote's repository, else its project's folder,
-    /// so a linked worktree isn't named after its own.
+    /// The project of `dir`, as its machine's daemon read it.
     pub(crate) fn from_git(dir: &Path, read: &GitFolder) -> Self {
-        let Some(repo) = &read.repo else {
-            return Self {
-                unread: read.error.clone(),
-                ..folder(dir)
-            };
-        };
-        let root = PathBuf::from(read.project.as_str());
+        let FolderProject { name, root } = FolderProject::of(dir, read);
+        let repo = read.repo.as_ref();
         Self {
-            name: repo
-                .origin_url
-                .as_deref()
-                .and_then(url_name)
-                .unwrap_or_else(|| folder_name(&root)),
-            origin: repo.origin_url.clone(),
-            head: repo.head.as_ref().and_then(Head::from_git),
+            name,
+            origin: repo.and_then(|repo| repo.origin_url.clone()),
+            head: repo
+                .and_then(|repo| repo.head.as_ref())
+                .and_then(Head::from_git),
             root,
-            unread: None,
+            unread: read.error.clone().filter(|_| repo.is_none()),
         }
     }
 
@@ -122,52 +114,16 @@ impl Repo {
     }
 }
 
-/// `name`, an `owner/name` repository name, without its owner: the name of
-/// the folder a clone of it makes.
-pub(crate) fn without_owner(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
-}
-
 /// What to show for `cwd` before its machine's daemon has read it: the folder name.
 pub(crate) fn folder(cwd: &Path) -> Repo {
+    let FolderProject { name, root } = FolderProject::own(cwd);
     Repo {
-        name: folder_name(cwd),
+        name,
         origin: None,
         head: None,
-        root: cwd.to_path_buf(),
+        root,
         unread: None,
     }
-}
-
-/// The last part of `path`, or all of it when it has none, as `/`.
-pub(crate) fn folder_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
-/// The last two path segments of a remote URL, without `.git`:
-/// `git@github.com:owner/name.git` and `https://host/owner/name` both give
-/// `owner/name`. An HTTP server serving one repository at its root
-/// names it by the host alone, without a port or credentials.
-pub(crate) fn url_name(url: &str) -> Option<String> {
-    let path = match url.split_once("://") {
-        Some(("http" | "https", rest)) if !rest.trim_end_matches('/').contains('/') => {
-            return url::Url::parse(url).ok()?.host_str().map(str::to_owned);
-        }
-        Some((_, rest)) => rest.split_once('/')?.1,
-        None => url,
-    };
-    let path = path.trim_end_matches('/').trim_end_matches(".git");
-    let mut segments = path
-        .rsplit(['/', ':'])
-        .filter(|segment| !segment.is_empty());
-    let name = segments.next()?;
-    Some(match segments.next() {
-        Some(owner) if !owner.contains('@') && !owner.contains('.') => format!("{owner}/{name}"),
-        _ => name.to_owned(),
-    })
 }
 
 /// The web page of the repository at remote `url`, as the title bar's card
@@ -284,34 +240,6 @@ mod tests {
         ] {
             assert_eq!(web_url(local), None, "{local}");
         }
-    }
-
-    #[test]
-    fn remote_urls_give_owner_and_name() {
-        for url in [
-            "https://repo.example",
-            "https://user:token@repo.example:8443/",
-        ] {
-            assert_eq!(url_name(url).as_deref(), Some("repo.example"), "{url}");
-        }
-        for url in [
-            "https://git.example:8443/thing.git",
-            "ssh://git@build:22/thing",
-        ] {
-            assert_eq!(url_name(url).as_deref(), Some("thing"), "{url}");
-        }
-        assert_eq!(
-            url_name("git@github.com:matthewyjiang/rho.git").as_deref(),
-            Some("matthewyjiang/rho")
-        );
-        assert_eq!(
-            url_name("https://github.com/matthewyjiang/rho").as_deref(),
-            Some("matthewyjiang/rho")
-        );
-        assert_eq!(
-            url_name("/srv/git/project.git").as_deref(),
-            Some("git/project")
-        );
     }
 
     /// The daemon's read names a repository after its origin, else its

@@ -31,6 +31,16 @@ impl PathStyle {
         }
     }
 
+    /// The rules the absolute `path` follows: only a Windows one starts at a
+    /// drive or a share.
+    pub fn of(path: &Path) -> Self {
+        if WindowsPath::new(path.as_os_str().as_encoded_bytes()).is_absolute() {
+            Self::Windows
+        } else {
+            Self::Native
+        }
+    }
+
     fn is_separator(self, c: char) -> bool {
         match self {
             Self::Native => std::path::is_separator(c),
@@ -119,6 +129,19 @@ impl PathStyle {
         }
     }
 
+    /// What `path` adds to `root`, if it is `root` or one of its descendants.
+    fn below(self, path: &Path, root: &Path) -> Option<PathBuf> {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let prefix = root.as_os_str().as_encoded_bytes();
+        let path = match self {
+            Self::Native => return path.strip_prefix(root).ok().map(Path::to_path_buf),
+            Self::Posix => TypedPath::unix(bytes),
+            Self::Windows => TypedPath::windows(bytes),
+        };
+        let rest = path.strip_prefix(prefix).ok()?;
+        Some(platform::path_from_bytes(rest.as_bytes()))
+    }
+
     /// The folder `path` is in; `None` at a root.
     pub fn parent(self, path: &Path) -> Option<PathBuf> {
         self.split(path).map(|(parent, _)| parent)
@@ -187,6 +210,33 @@ impl PathStyle {
     }
 }
 
+/// `path` with a leading `home` written as `~`, as a shell shows it, and
+/// `~` joined to the rest with the separator `path` uses there: `~\.rho` on
+/// Windows, `~/.rho` for a Unix machine's. A Windows verbatim path, which
+/// rho's daemon gives for a few, shows without its `\\?\` where it names the
+/// same file without.
+pub fn tilde(path: &Path, home: Option<&Path>) -> String {
+    let path = dunce::simplified(path);
+    let home = home.map(dunce::simplified);
+    let Some((home, rest)) =
+        home.and_then(|home| Some((home, PathStyle::of(home).below(path, home)?)))
+    else {
+        return path.display().to_string();
+    };
+    if rest.as_os_str().is_empty() {
+        return "~".to_owned();
+    }
+    // The first separator from home's last character on: the one home
+    // ends with, else the one after it.
+    let from = home.as_os_str().len().saturating_sub(1);
+    let bytes = path.as_os_str().as_encoded_bytes().iter().skip(from);
+    let separator = bytes
+        .copied()
+        .find(|byte| matches!(byte, b'/' | b'\\'))
+        .map_or(std::path::MAIN_SEPARATOR, char::from);
+    format!("~{separator}{}", rest.display())
+}
+
 /// A path typed in project search or in added directories.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Typed {
@@ -221,6 +271,43 @@ impl Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Home shows as `~` with the separator its machine uses, whatever this
+    /// one does.
+    #[test]
+    fn home_shows_as_tilde() {
+        let (unix, windows) = ("/home/me", r"C:\Users\me");
+        for (path, home, shown) in [
+            ("/home/me/code/rho", unix, "~/code/rho"),
+            (unix, unix, "~"),
+            ("/home/meg", unix, "/home/meg"),
+            (
+                r"C:\Users\me\.rho\config.toml",
+                windows,
+                r"~\.rho\config.toml",
+            ),
+            (windows, windows, "~"),
+            (r"C:\Users\José\.rho", r"C:\Users\José", r"~\.rho"),
+            (r"C:\Users\meg", windows, r"C:\Users\meg"),
+        ] {
+            assert_eq!(tilde(Path::new(path), Some(Path::new(home))), shown);
+        }
+        assert_eq!(tilde(Path::new("/srv/x"), None), "/srv/x");
+    }
+
+    /// The verbatim path rho's daemon gives for the user's hooks file.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_path_shows_without_its_prefix() {
+        let home = Path::new(r"C:\Users\me");
+        for (path, shown) in [
+            (r"\\?\C:\Users\me\.rho\hooks.toml", r"~\.rho\hooks.toml"),
+            (r"\\?\C:\Users\me", "~"),
+            (r"\\?\D:\code\rho", r"D:\code\rho"),
+        ] {
+            assert_eq!(tilde(Path::new(path), Some(home)), shown, "{path}");
+        }
+    }
 
     /// Even on a different OS a path follows the chosen machine's rules.
     #[test]

@@ -47,6 +47,7 @@ use crate::{
     machines::{MachineId, Machines, Place},
     mcp_status::McpStatus,
     projects::Projects,
+    repo::folder_name,
     session_view::SessionView,
     window_fit::Room,
     workspaces::{tilde, Workspaces},
@@ -485,16 +486,17 @@ fn project_picker(
         path: None,
     }];
     let mut names = std::collections::HashMap::new();
-    names.insert(Some(std::ffi::OsStr::new("No project")), 1);
+    names.insert("No project".to_owned(), 1);
     for path in &paths {
-        *names.entry(path.file_name()).or_insert(0) += 1;
+        *names.entry(folder_name(path)).or_insert(0) += 1;
     }
     choices.extend(paths.iter().map(|path| {
         let title = SharedString::from(tilde(path, home));
-        let short = if names[&path.file_name()] > 1 {
+        let name = folder_name(path);
+        let short = if names[&name] > 1 {
             title.clone()
         } else {
-            crate::repo::folder_name(path).into()
+            name.into()
         };
         ProjectChoice {
             title,

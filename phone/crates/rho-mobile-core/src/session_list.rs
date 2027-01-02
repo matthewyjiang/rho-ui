@@ -424,6 +424,12 @@ impl Sessions {
         }
     }
 
+    /// Takes where `machine` keeps the folders of sessions in no project.
+    pub(crate) fn set_scratch_root(&mut self, machine: &str, root: PathBuf) {
+        self.workspaces
+            .set_scratch_root(&MachineId::from(machine), root);
+    }
+
     /// Records what an open session says of itself, which is newer than
     /// its machine's jobs: its title, what it is doing, and the folders it
     /// works in. Returns whether that changed the list; `None` for a

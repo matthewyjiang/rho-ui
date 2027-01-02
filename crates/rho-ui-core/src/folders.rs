@@ -11,10 +11,12 @@ use crate::{FsListing, FsResolved, FsSubfolder, Host, HostError};
 mod clones;
 mod own;
 mod path_style;
+mod project;
 
 pub use clones::{clone_root, find_projects, CloneRoot};
 pub use own::{Folder, FolderMaker, Root};
-pub use path_style::{PathStyle, Typed};
+pub use path_style::{tilde, PathStyle, Typed};
+pub use project::{folder_name, url_name, without_owner, FolderProject};
 
 /// What a folder holds, as [`listing`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]

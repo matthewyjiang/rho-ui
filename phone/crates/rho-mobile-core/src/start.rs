@@ -244,7 +244,7 @@ impl Client {
             .collect();
         Ok(Folders {
             path: path_text(real),
-            project: choices::project_of(host, style, &icons, real).await,
+            project: choices::project_of(host, &icons, real).await,
             subfolders,
         })
     }

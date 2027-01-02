@@ -27,9 +27,11 @@ use std::{
 };
 
 use rho_ui_core::{
-    session_list::Activity, Answer, BridgeAddress, BridgeTarget, Capability, Continuity, Cursor,
-    Daemon, DaemonError, DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, During, Form, Kind,
-    NewSessionMark, RunState, Session, SessionId, SessionKey, SurfaceActionError, TurnInstant,
+    folders::{FolderMaker, PathStyle, Root},
+    session_list::Activity,
+    Answer, BridgeAddress, BridgeTarget, Capability, Continuity, Cursor, Daemon, DaemonError,
+    DaemonEvent, DaemonId, DaemonTarget, Delay, Detached, During, Form, Kind, NewSessionMark,
+    RunState, Session, SessionId, SessionKey, SurfaceActionError, TurnInstant,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, Notify},
@@ -2106,10 +2108,11 @@ impl Inner {
     }
 
     /// Asks `link`'s daemon which project each of `folders` is in, and
-    /// names them by it once it answers, apart from the list's reads, as
-    /// rho-ui's desktop does (`workspaces.rs`): a slow answer holds up no
-    /// read. A daemon that reads no repositories, or fails to, leaves them
-    /// named by their folders until its next connection asks again.
+    /// where it keeps the folders of sessions in none, and names them by it
+    /// once it answers, apart from the list's reads, as rho-ui's desktop
+    /// does (`workspaces.rs`): a slow answer holds up no read. A daemon that
+    /// fails to leaves them named by their folders until its next connection
+    /// asks again.
     fn read_projects(
         self: &Arc<Self>,
         link: &Arc<MachineLink>,
@@ -2129,14 +2132,19 @@ impl Inner {
                 (daemon, Arc::clone(&state.icons))
             };
             let Some(host) = daemon.host() else { return };
-            let Ok(read) = icons.repos(host, &folders).await else {
-                return;
-            };
+            let style = PathStyle::remote(daemon.info().paths());
+            let scratch = FolderMaker::new(Root::Scratch, host.clone(), style);
+            let (read, scratch) = futures::join!(icons.repos(host, &folders), scratch.find_root());
             let Some(inner) = inner.upgrade() else { return };
             let mut machines = lock(&inner.machines);
             // Not for a machine removed or replaced meanwhile.
             if machines.on_connection(&link, generation) {
-                machines.sessions.learn(&link.id, &folders, &read);
+                if let Ok(Some(root)) = scratch {
+                    machines.sessions.set_scratch_root(&link.id, root);
+                }
+                if let Ok(read) = read {
+                    machines.sessions.learn(&link.id, &folders, &read);
+                }
                 machines.emit_list();
             }
         });
