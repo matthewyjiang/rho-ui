@@ -2,6 +2,7 @@
 
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Error, sync_playwright
@@ -11,6 +12,10 @@ from page import COMPUTERS, PLAIN_HOST, Page
 from rho import ROOT, Machine
 
 LOGS = ROOT / "target/browser-test"
+
+# Mesa's lavapipe, as the headless UI tests, where it is installed. Else
+# Chromium draws with its own SwiftShader, which took 80% of a step's CPU time.
+LAVAPIPE = {"VK_DRIVER_FILES": str(file) for file in Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json")}
 
 
 def pytest_addoption(parser):
@@ -62,7 +67,7 @@ def computer(request):
 @pytest.fixture
 def page(request, chromium, computer, machine, logs):
     # Its environment has no display, so its clipboard isn't yours.
-    env = {"HOME": str(machine.home), "PATH": "/usr/bin:/bin"}
+    env = {"HOME": str(machine.home), "PATH": "/usr/bin:/bin", **LAVAPIPE}
     # The whole Chromium, as its headless shell refuses every notification.
     # It blocks popups, as yours does and Playwright's doesn't.
     browser = chromium.launch(channel="chromium", env=env,

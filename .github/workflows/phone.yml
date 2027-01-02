@@ -47,7 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [linux, android]
+        # An ABI takes 3 min to build, and only x86_64 runs on the emulator.
+        target: [linux, android, android-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -60,7 +61,7 @@ jobs:
           curl -fsSL --retry 3 -O "$base/nsh-linux-x86_64.tar.gz"
           echo '51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0  nsh-linux-x86_64.tar.gz' | sha256sum -c
           tar xzf nsh-linux-x86_64.tar.gz
-          if [[ '${{ matrix.target }}' == android ]]; then
+          if [[ '${{ matrix.target }}' != linux ]]; then
             curl -fsSL --retry 3 -O "$base/nsh-android.tar.gz"
             echo '85c901d5de71bb87174be1cb613e275cbae41036c19d3d84cb9bb280d581a3dc  nsh-android.tar.gz' | sha256sum -c
             tar xzf nsh-android.tar.gz
@@ -85,20 +86,21 @@ jobs:
           echo 'profile.dev.package."*" = { opt-level = 0, debug = false }' >> "$CARGO_HOME/config.toml"
           mkdir -p shots
           xvfb-run -a nsh test --target linux --headless
-      - name: Install NDK and package for device and emulator
-        if: matrix.target == 'android'
+      - name: Install NDK and package for the emulator or a device
+        if: startsWith(matrix.target, 'android')
         # Both ABIs took 29 minutes to package in run 52507270102.
         # This APK tests startup and pairing, not release performance.
         env:
           CARGO_PROFILE_RUNNER_LTO: "off"
           CARGO_PROFILE_RUNNER_CODEGEN_UNITS: 16
           CARGO_PROFILE_RUNNER_OPT_LEVEL: 0
+          ABI: ${{ matrix.target == 'android' && 'x86_64' || 'arm64-v8a' }}
         run: |
           ndk=29.0.14206865
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
-          nsh package --target android --abi arm64-v8a,x86_64 --out dist
-          unzip -Z1 dist/*.apk | grep '^lib/'
+          nsh package --target android --abi "$ABI" --out dist
+          unzip -Z1 dist/*.apk | grep "^lib/$ABI/"
       - name: Open home and pairing on the x86_64 emulator
         if: matrix.target == 'android'
         timeout-minutes: 15
