@@ -78,6 +78,7 @@ impl UpdatesDialog {
         };
         Content {
             words: switch_words(switch),
+            checking: false,
             lists: vec![(None, switch.rows.iter().map(line).collect())],
             footer: self.switch_footer(switch, cx),
         }

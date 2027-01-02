@@ -134,6 +134,8 @@ fn key(item: &Item) -> String {
 /// What the dialog draws, of the updates or of a switch of releases.
 struct Content {
     words: Words,
+    /// Whether the title says that checks are under way.
+    checking: bool,
     /// Each list in its own box, under its header if it has one.
     lists: Vec<(Option<AnyElement>, Vec<Line>)>,
     footer: AnyElement,
@@ -165,7 +167,23 @@ impl Render for UpdatesDialog {
             // The window without the dialog's padding and the room around it:
             // past that the lists shrink, never what is above or below them.
             .max_h(window.viewport_size().height - window.rem_size() * 4.)
-            .child(DialogTitle::new().child(content.words.title))
+            .child(
+                h_flex()
+                    .gap(design::space::SIBLING)
+                    .child(DialogTitle::new().child(content.words.title))
+                    .when(content.checking, |this| {
+                        this.child(
+                            h_flex()
+                                .id("updates-checking")
+                                .test_support()
+                                .gap(design::space::PART)
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Spinner::new().xsmall())
+                                .child(CHECKING),
+                        )
+                    }),
+            )
             .children((content.words.description).map(|text| DialogDescription::new().child(text)))
             .when(!lists.is_empty(), |this| {
                 this.child(
@@ -194,24 +212,12 @@ impl UpdatesDialog {
         let together = updates.together(&rows, cx);
         let grouped = together.as_ref().filter(|together| together.grouped());
         let words = self.words(phase, &rows, cx);
-        // Beside the buttons, where it takes no room from the rows known
+        // Beside the title, where it takes no room from the rows known
         // already; with none, the description says it.
         let checking = matches!(phase, Phase::Choosing | Phase::Settled)
             && !rows.is_empty()
             && updates.checking(cx);
-        let checking = checking.then(|| {
-            h_flex()
-                .id("updates-checking")
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .gap(design::space::PART)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().small())
-                .child(div().min_w_0().truncate().child(CHECKING))
-        });
-        let footer = self.render_footer(phase, &rows, chosen, checking);
+        let footer = self.render_footer(phase, &rows, chosen);
         let header = grouped.map(|together| {
             h_flex()
                 .id("updates-together")
@@ -267,6 +273,7 @@ impl UpdatesDialog {
         }
         Content {
             words,
+            checking,
             lists,
             footer: footer.into_any_element(),
         }
@@ -872,14 +879,8 @@ impl UpdatesDialog {
     }
 
     /// The dialog's buttons in `phase`, with `chosen` what the next run
-    /// would update, after `checking`, which says that checks are under way.
-    fn render_footer(
-        &self,
-        phase: Phase,
-        rows: &[Row],
-        chosen: Chosen,
-        checking: Option<impl IntoElement>,
-    ) -> DialogFooter {
+    /// would update.
+    fn render_footer(&self, phase: Phase, rows: &[Row], chosen: Chosen) -> DialogFooter {
         let close = |id: &'static str, label: &'static str| {
             Button::new(id)
                 .outline()
@@ -906,7 +907,7 @@ impl UpdatesDialog {
         // whatever else the dialog offers, as after Not now.
         let installed = rows.iter().any(|row| row.state == RowState::Installed);
         let restart = installed.then(|| restart_app("updates-restart-app", "Restart Rho UI"));
-        let footer = DialogFooter::new().children(checking);
+        let footer = DialogFooter::new();
         match phase {
             Phase::Choosing => {
                 let label = match chosen.count {
