@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{AnyElement, Context, SharedString, Task, Window};
-use rho_ui_core::{Capability, SessionTree};
+use rho_ui_core::{Capability, Location, SessionTree};
 
 use super::{subagent::Writer, Loading, SessionView};
 use crate::transcript::{Beside, Goal, RailSource};
@@ -124,6 +124,31 @@ impl SessionView {
         self.transcript
             .go_to(Goal::Turn(id), entries, &self.surfaces, cx);
         self.seek_turn(window, cx);
+        cx.notify();
+    }
+
+    /// Goes to the message at `at`, once its page of older history is in.
+    pub(crate) fn show_message(
+        &mut self,
+        at: Location,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript
+            .go_to(Goal::Message(at), entries, &self.surfaces, cx);
+        self.seek_turn(window, cx);
+        cx.notify();
+    }
+
+    /// Whether pages are to come in before it goes where it was asked to.
+    pub(crate) fn is_on_its_way(&self) -> bool {
+        self.transcript.seeks()
+    }
+
+    /// Stays where it is instead.
+    pub(crate) fn stay(&self, cx: &mut Context<'_, Self>) {
+        self.transcript.call_off_jump();
         cx.notify();
     }
 

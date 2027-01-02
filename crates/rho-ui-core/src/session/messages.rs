@@ -10,7 +10,7 @@ use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 use serde::Deserialize;
 
 use super::{Entry, Notice, Origin, ToolCall, ToolStatus};
-use crate::SessionId;
+use crate::{daemon::Location, SessionId};
 
 /// The input of a `sessions` call that says something to another session. Its
 /// other actions (`list`, `wait`, `read` and so on) don't parse.
@@ -105,6 +105,18 @@ impl ToolCall {
 }
 
 impl Entry {
+    /// Whether it is the message at `at`.
+    pub fn is_at(&self, at: &Location) -> bool {
+        match (self, at) {
+            (Self::User(message), Location::Message(id)) => message.id() == id,
+            (Self::Agent(message) | Self::Thought(message), Location::Message(id)) => {
+                message.id() == id
+            }
+            (Self::Tool(call), Location::ToolCall(id)) => call.id() == id,
+            _ => false,
+        }
+    }
+
     /// What it told this session, or this one sent with it, in Markdown.
     pub fn said(&self) -> Option<&str> {
         match self {

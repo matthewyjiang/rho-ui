@@ -2143,14 +2143,7 @@ impl Session {
     /// `None` while the session hasn't shown it, as before its replay
     /// reaches it.
     pub fn entry_at(&self, at: &Location) -> Option<usize> {
-        self.entries.iter().position(|entry| match (entry, at) {
-            (Entry::User(message), Location::Message(id)) => message.id() == id,
-            (Entry::Agent(message) | Entry::Thought(message), Location::Message(id)) => {
-                message.id() == id
-            }
-            (Entry::Tool(call), Location::ToolCall(id)) => call.id() == id,
-            _ => false,
-        })
+        self.entries.iter().position(|entry| entry.is_at(at))
     }
 
     /// Whether rho is working.

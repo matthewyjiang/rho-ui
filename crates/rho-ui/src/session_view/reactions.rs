@@ -1,10 +1,10 @@
 //! Bot message actions use the chat's connection, not the composer's draft.
 use super::{Link, SessionView};
-use crate::transcript::{ChatAction, Feed, Goal};
+use crate::transcript::{ChatAction, Feed};
 use gpui_kit::{Context, Window};
 use rho_ui_core::{
     chat::{Actions, Chat, Reaction},
-    Prompted,
+    Location, Prompted,
 };
 
 #[derive(Default)]
@@ -20,17 +20,16 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let entries = self.loading.drawn(&self.session).unwrap_or_default();
         if let ChatAction::Jump(target) = action {
-            self.transcript
-                .go_to(Goal::Quote(target), entries, &self.surfaces, cx);
-            self.seek_turn(window, cx);
-            cx.notify();
+            if let Some(at) = Location::from_wire(&target) {
+                self.show_message(at, window, cx);
+            }
             return;
         }
         if self.in_channel() || self.bot_session().is_none() || !self.daemon.info().prompt_about() {
             return;
         }
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
         match action {
             ChatAction::Reply(about) => {
                 let name = self.bot_session().and_then(|bot| bot.name.clone());
