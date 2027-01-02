@@ -13,9 +13,7 @@ mod group;
 mod read;
 mod view;
 
-use gpui_kit::component::{
-    button::Button, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex, ActiveTheme as _,
-};
+use gpui_kit::component::{button::Button, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -33,7 +31,7 @@ use super::{
     changed_files::ChangedFiles, failed_read, links::TabLinks, message, message_with_action,
     RefreshAt,
 };
-use crate::{machines::Place, workspaces::Workspaces};
+use crate::{design::Touch as _, machines::Place, row_keys, workspaces::Workspaces};
 
 /// What the surface shows.
 enum Status {
@@ -191,11 +189,16 @@ impl DiffSurface {
         let summary = ChangedFiles::summary(&self.files, "diff-summary", label, line, window, cx);
         h_flex()
             .flex_shrink_0()
-            .pr_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .pr_2()
             .child(div().flex_1().min_w_0().child(summary))
-            .child(self.refresh_button(RefreshAt::Toolbar, cx))
+            .child(
+                self.refresh_button(RefreshAt::Toolbar, cx)
+                    .touch_area(window),
+            )
+    }
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.files.update(cx, |files, cx| files.find(window, cx));
     }
 
     fn refresh_button(&self, at: RefreshAt, cx: &Context<'_, Self>) -> Button {
@@ -263,7 +266,7 @@ impl Render for DiffSurface {
         let failed = failed.map(|why| failed_read("diff", why, |button| self.rereads(button, cx)));
         let message = self.render_message(cx);
         let listed = message.is_none();
-        v_flex()
+        row_keys::finds(v_flex(), Self::find, cx)
             .size_full()
             .children(failed)
             .when(listed, |this| this.child(self.render_summary(window, cx)))

@@ -35,6 +35,7 @@ use crate::{
         links::TabLinks,
         message, message_with_action,
     },
+    row_keys,
 };
 
 /// What is said of a thread whose line the changes don't have.
@@ -347,6 +348,10 @@ impl Changes {
         cx.notify();
     }
 
+    fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.files.update(cx, |files, cx| files.find(window, cx));
+    }
+
     /// Has `button` read the changes again.
     fn reads_again(&self, button: Button, cx: &Context<'_, Self>) -> Button {
         button
@@ -426,18 +431,14 @@ impl Changes {
         let line = h_flex()
             .child(files)
             .when(is_whole, |this| this.child(line_counts(added, deleted, cx)));
-        div()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(ChangedFiles::summary(
-                &self.files,
-                "pull-request-files",
-                label,
-                line,
-                window,
-                cx,
-            ))
+        div().flex_shrink_0().child(ChangedFiles::summary(
+            &self.files,
+            "pull-request-files",
+            label,
+            line,
+            window,
+            cx,
+        ))
     }
 
     /// Opens the pull request's page, for what doesn't show here.
@@ -482,7 +483,7 @@ impl Changes {
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.follow(cx);
-        let tab = v_flex()
+        let tab = row_keys::finds(v_flex(), Self::find, cx)
             .id("pull-request-changes")
             .test_support()
             .size_full();
@@ -507,8 +508,8 @@ impl Render for Changes {
             }
             Status::Ready { found, failed } => (found, failed.as_ref()),
         };
-        tab.child(self.summary(found, window, cx))
-            .children(self.notices(found, failed, cx))
+        tab.children(self.notices(found, failed, cx))
+            .child(self.summary(found, window, cx))
             .child(div().flex_1().min_h_0().child(self.body(found, cx)))
     }
 }

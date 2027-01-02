@@ -38,7 +38,6 @@ use crate::{
     row_keys, segmented, time,
     transcript::link_icon,
     work::Disclosure,
-    FindInTranscript,
 };
 
 /// Between the tab's edges and what it shows.
@@ -86,9 +85,8 @@ impl Render for SharedSurface {
             self.render_list(window, cx)
         };
         let surface = cx.weak_entity();
-        let tab = v_flex()
+        let tab = row_keys::finds(v_flex(), Self::find, cx)
             .size_full()
-            .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| this.find(window, cx)))
             // Before the list asks for its first line, also as it is resized.
             .on_prepaint(move |bounds, _, cx| {
                 let _ = surface.update(cx, |this, cx| this.measure(bounds.size.width, cx));

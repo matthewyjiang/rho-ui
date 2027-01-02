@@ -1,6 +1,6 @@
 //! The Files surface: the files in the folder of the session its tab
-//! belongs to, as a tree, and any one of them below it: text to edit
-//! ([`edit`]), the rest previewed.
+//! belongs to, as a tree or found by name ([`find`]), and any one of them
+//! below it: text to edit ([`edit`]), the rest previewed.
 //! In a git repository it lists what git sees: tracked files
 //! that are there, and untracked ones `.gitignore` doesn't leave out;
 //! outside one, every file under the folder. It reads them on the
@@ -13,6 +13,7 @@
 //! directories.
 
 mod edit;
+mod find;
 pub(super) mod keys;
 mod markdown;
 mod read;
@@ -44,9 +45,10 @@ use gpui_kit::{
 use rho_ui_core::{Files, HostFile};
 
 use self::edit::{indent_of, with_folders, Difference, ReadOnly};
+use self::find::{Find, Index};
 use self::markdown::MarkdownPreview;
 use self::read::{first_page, is_markdown, limit, Cut, Found, Part, Read};
-use self::tree::{items, list, nodes_with, Node};
+use self::tree::{items, list, nodes_with, Listed, Node};
 use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
@@ -56,17 +58,16 @@ use super::{
     RefreshAt,
 };
 use crate::decoded::{self, Shape};
-use crate::design::space;
 use crate::{
     composer::{self, ComposerState, Quoted, Quotes},
-    design::{IconLine, OnIconLine as _, TOOL},
+    design::{space, IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, ReadError},
     held_menu::{Foot, HeldMenu},
     keys::in_page,
     machines::Place,
     path_links::{self, Located},
-    row_keys::RowCursor,
+    row_keys::{self, RowCursor},
     unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles},
     web_gaps::Gap,
     words::size,
@@ -166,6 +167,8 @@ pub(super) struct FilesSurface {
     /// The list in the tree, so a read that finds the same files leaves
     /// the tree, and its scroll position, alone.
     listing: Files,
+    index: Index,
+    find: Find,
     /// The files the tree shows though the listing lacks them, as they hold
     /// unsaved text: deleted, ignored by git, or outside the folder.
     unlisted: Vec<String>,
@@ -222,6 +225,8 @@ impl FilesSurface {
             expanded: HashSet::new(),
             status: Status::Loading,
             listing: Files::default(),
+            index: Index::default(),
+            find: Find::new(cx),
             unlisted: Vec::new(),
             load: Task::ready(()),
             reading: false,
@@ -252,10 +257,14 @@ impl FilesSurface {
         }
     }
 
-    fn listed(&mut self, read: Result<(Files, Vec<Node>), ReadError>, cx: &mut Context<'_, Self>) {
+    fn listed(&mut self, read: Result<Listed, ReadError>, cx: &mut Context<'_, Self>) {
         self.reading = false;
         self.status = match read {
-            Ok((listing, nodes)) => {
+            Ok(Listed {
+                files: listing,
+                nodes,
+                index,
+            }) => {
                 let unlisted = self.unlisted_in(&listing, cx);
                 if listing != self.listing || unlisted != self.unlisted {
                     let nodes = if unlisted.is_empty() {
@@ -265,7 +274,9 @@ impl FilesSurface {
                     };
                     self.set_nodes(&nodes, cx);
                     self.listing = listing;
+                    self.index = index;
                     self.unlisted = unlisted;
+                    self.find_again();
                 }
                 Status::Ready { failed: None }
             }
@@ -318,6 +329,7 @@ impl FilesSurface {
             let nodes = nodes_with(&self.listing.paths, &unlisted);
             self.set_nodes(&nodes, cx);
             self.unlisted = unlisted;
+            self.find_again();
         }
     }
 
@@ -652,51 +664,9 @@ impl FilesSurface {
         Some((at.line, at.character, selected))
     }
 
-    /// The folder's name and how many files it holds, and Refresh.
-    fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let count = self.listing.paths.len();
-        let mut text = match count {
-            1 => "1 file".to_owned(),
-            count => format!("{count} files"),
-        };
-        if self.listing.truncated {
-            text = format!("First {text} (truncated)");
-        }
-        let folder = self
-            .place
-            .path
-            .file_name()
-            .map_or_default(|name| name.to_string_lossy().into_owned());
-        let line = IconLine::of(rems(0.75), window, cx);
-        let theme = cx.theme();
-        h_flex()
-            .id("files-summary")
-            .test_support()
-            .aria_label(text.clone())
-            .flex_shrink_0()
-            .gap(space::SIBLING)
-            .pl_4()
-            .pr_3()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .on_icon_line(line)
-                    .child(folder),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .on_icon_line(line)
-                    .child(text),
-            )
-            .child(self.refresh_button(RefreshAt::Toolbar, cx))
+    /// Whether there is any file to list.
+    fn has_files(&self) -> bool {
+        !self.listing.paths.is_empty() || !self.unlisted.is_empty()
     }
 
     fn refresh_button(&self, at: RefreshAt, cx: &Context<'_, Self>) -> Button {
@@ -1138,7 +1108,8 @@ fn render_entry(
         (false, _) => Lucide::File,
     };
     let depth = u16::try_from(entry.depth()).unwrap_or(u16::MAX);
-    let indent = 0.75 + f32::from(depth);
+    // Its icon under the one in the field over it.
+    let indent = 1.25 + f32::from(depth);
     let row = ListItem::new(SharedString::from(format!("files-entry-{}", item.id)))
         .accessibility_label(item.label.clone())
         .p_0()
@@ -1173,6 +1144,7 @@ fn render_entry(
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.follow_keyboard(window, cx);
+        self.follow_find(window, cx);
         let browser = match &self.status {
             Status::Loading => message(
                 "Reading the files…",
@@ -1195,16 +1167,20 @@ impl Render for FilesSurface {
                     })
                 }))
                 .map(|list| {
-                    if self.listing.paths.is_empty() && self.unlisted.is_empty() {
+                    if self.has_files() {
+                        let list = list.child(self.render_controls(window, cx));
+                        if self.find.is_on() {
+                            list.child(self.render_found(window, cx))
+                        } else {
+                            list.child(self.render_tree(window, cx))
+                        }
+                    } else {
                         let refresh = self.refresh_button(RefreshAt::Message, cx);
                         list.child(div().flex_1().min_h_0().child(message_with_action(
                             "This folder has no files.",
                             None,
                             Some(refresh.into_any_element()),
                         )))
-                    } else {
-                        list.child(self.render_summary(window, cx))
-                            .child(self.render_tree(window, cx))
                     }
                 })
                 .into_any_element(),
@@ -1215,13 +1191,15 @@ impl Render for FilesSurface {
             .child(self.menu.clone())
             .child(browser)
             .into_any_element();
-        let Some(file) = self.render_file(window, cx) else {
-            return browser;
-        };
-        v_resizable("files-split")
-            .child(resizable_panel().child(browser))
-            .child(resizable_panel().child(file))
-            .into_any_element()
+        let surface = row_keys::finds(div().size_full(), Self::focus_find, cx);
+        match self.render_file(window, cx) {
+            None => surface.child(browser),
+            Some(file) => surface.child(
+                v_resizable("files-split")
+                    .child(resizable_panel().child(browser))
+                    .child(resizable_panel().child(file)),
+            ),
+        }
     }
 }
 

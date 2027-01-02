@@ -294,12 +294,20 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
 }
 
 /// On a phone's page the file list opens in the diff's place, where Escape
-/// goes back to the diff, and doesn't shut the panel too.
+/// clears its filter and then goes back to the diff, and doesn't shut the
+/// panel too.
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_diff() {
     let (mut ui, _) = open_pr_surface("pr-changes-escape", None);
-    ui.fake()
-        .set_changes(id(), patch(&["a.rs", "b.rs"].map(|path| added(path, &[]))));
+    ui.fake().set_changes(
+        id(),
+        patch(
+            &[
+                "a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs",
+            ]
+            .map(|path| added(path, &[])),
+        ),
+    );
     show_pr_tab(&mut ui, "Pull request changes");
     wait_for_files(&mut ui);
     scale_window(&mut ui, 100, (390., 844.));
@@ -311,6 +319,16 @@ fn escape_in_the_file_list_goes_back_to_the_diff() {
     ui.click("pull-request-files");
     settle(&mut ui);
     let has_list = |ui: &mut Harness| ui.label("changed-file-a.rs").is_some();
+    assert!(has_list(&mut ui));
+    ui.shot("phone-list");
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("b.rs", cx);
+    });
+    settle(&mut ui);
+    assert!(!has_list(&mut ui), "only b.rs is left");
+    ui.act(|window, cx| window.press("escape", cx));
+    settle(&mut ui);
     assert!(has_list(&mut ui));
     ui.act(|window, cx| window.press("escape", cx));
     settle(&mut ui);

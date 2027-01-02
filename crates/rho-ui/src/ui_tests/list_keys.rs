@@ -4,6 +4,7 @@
 use super::agents_tab::tab_to;
 use super::sidebar_keys::{highlighted, press};
 use super::*;
+use crate::local::test::git;
 
 /// A lead's agents, more than fit: the arrows scroll to each, Space opens
 /// the finished ones under their header and Enter an agent. One Tab leaves
@@ -71,25 +72,20 @@ fn a_leads_agents_open_from_the_keyboard() {
     ui.wait_for_session("the agent", |session| session.id().as_str() == "docs");
 }
 
-/// The tree in Files opens folders and files from the keyboard, goes on
-/// from a row the user clicked, and keeps its row as a turn adds a file
-/// above it, or its place as the file goes. Escape leaves it.
-#[test]
-fn files_open_from_the_keyboard() {
-    let repo = tempfile::tempdir().unwrap();
-    let repo = rho_ui_core::platform::canonicalize(repo.path()).unwrap();
-    std::fs::create_dir(repo.join("src")).unwrap();
-    for (file, text) in [
-        ("src/main.rs", "fn main() {}\n"),
-        ("notes.txt", "notes\n"),
-        ("todo.txt", "todo\n"),
-    ] {
-        std::fs::write(repo.join(file), text).unwrap();
+/// Files, of a session in a repository that has `files`.
+fn open_files(name: &'static str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Harness) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (file, text) in files {
+        let file = repo.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
     }
     let daemon = FakeDaemon::start(Script::default());
     keep(&daemon, &["s1"]);
     let mut ui = Harness::open_with(
-        "files-keys",
+        name,
         daemon.target(),
         Some(daemon),
         Machines {
@@ -103,10 +99,92 @@ fn files_open_from_the_keyboard() {
     ui.wait_for_session("the session", |_| true);
     ui.toggle_panel_key();
     ui.click("open-surface-files");
-    let main = "files-entry-src/main.rs";
     ui.wait_until("the folder's files", |window, _, _| {
         is_visible(window, "files-entry-src")
     });
+    (dir, repo, ui)
+}
+
+/// What is typed in Files finds files by name, but for those git ignores,
+/// while the arrows, Enter and the menu key work from the field. Escape
+/// brings the tree back, at the file opened, and then leaves.
+#[test]
+fn a_file_is_found_by_its_name() {
+    let (_dir, _repo, mut ui) = open_files(
+        "files-find",
+        &[
+            (".gitignore", "target/\n"),
+            ("src/card/control.rs", "fn control() {}\n"),
+            ("src/lead_card.rs", "fn lead() {}\n"),
+            ("src/main.rs", "fn main() {}\n"),
+            ("target/card.rs", "fn built() {}\n"),
+        ],
+    );
+    tab_to(&mut ui, "files-tree");
+    press(&mut ui, "secondary-f");
+    // From the field too, where the shortcut is Kit's own action.
+    press(&mut ui, "secondary-f");
+    ui.act(|window, cx| window.input("card", cx));
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "files-tree"));
+        assert!(window.try_find("files-found-src/main.rs").is_none());
+        assert!(window.try_find("files-found-target/card.rs").is_none());
+    });
+    let (lead, control) = ("src/lead_card.rs", "src/card/control.rs");
+    let row = |path: &str| Some(format!("files-found-{path}"));
+    assert_eq!(highlighted(&mut ui), row(lead));
+    shots(&mut ui, "found");
+    press(&mut ui, "down");
+    assert_eq!(highlighted(&mut ui), row(control));
+    press(&mut ui, "shift-f10");
+    ui.wait_until("the row's menu", |window, _, _| {
+        !window.find_all_by_role(gpui_kit::Role::MenuItem).is_empty()
+    });
+    press(&mut ui, "escape");
+    press(&mut ui, "enter");
+    ui.wait_until("the file's text", |_, cx, app| {
+        app.open_file(cx).is_some_and(|(path, _)| path == control)
+    });
+
+    press(&mut ui, "escape");
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "files-entry-src/main.rs"));
+    });
+    ui.act(|window, cx| window.input("main", cx));
+    ui.frame();
+    assert_eq!(
+        highlighted(&mut ui),
+        row("src/main.rs"),
+        "still in the field"
+    );
+    press(&mut ui, "escape");
+    press(&mut ui, "escape");
+    ui.act(|window, cx| window.input("hello", cx));
+    assert_eq!(ui.composer_text(), "hello");
+    tab_to(&mut ui, "files-tree");
+    assert_eq!(
+        highlighted(&mut ui),
+        Some(format!("files-entry-{control}")),
+        "the tree is at the file opened"
+    );
+}
+
+/// The tree in Files opens folders and files from the keyboard, goes on
+/// from a row the user clicked, and keeps its row as a turn adds a file
+/// above it, or its place as the file goes. Escape leaves it.
+#[test]
+fn files_open_from_the_keyboard() {
+    let (_dir, repo, mut ui) = open_files(
+        "files-keys",
+        &[
+            ("src/main.rs", "fn main() {}\n"),
+            ("notes.txt", "notes\n"),
+            ("todo.txt", "todo\n"),
+        ],
+    );
+    let main = "files-entry-src/main.rs";
 
     tab_to(&mut ui, "files-tree");
     assert_eq!(highlighted(&mut ui).as_deref(), Some("files-entry-src"));

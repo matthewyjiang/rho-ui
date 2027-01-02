@@ -222,3 +222,58 @@ fn the_list_works_from_the_keyboard() {
     assert_eq!(diff_at(&mut ui), name(13));
     assert!(!has_keyboard(&mut ui));
 }
+
+/// The filter leaves the files it finds, with the first ready for Enter.
+/// Escape brings them all back, at the diff's file, and then goes to the
+/// diff. The line over the list folds it, and the filter's key opens it.
+#[test]
+fn the_list_is_filtered_and_folded() {
+    let (_dir, _repo, mut ui) = open("changed-files-filter");
+    let press = |ui: &mut Harness, key: &str| {
+        ui.act(|window, cx| window.press(key, cx));
+        settle(ui);
+    };
+    let is_listed = |ui: &mut Harness, n: usize| {
+        let mut listed = false;
+        ui.act(|window, _| listed = window.try_find(row(&name(n))).is_some());
+        listed
+    };
+    ui.act(|window, cx| {
+        let first = window.find(row(&name(1))).bounds().center();
+        window.pointer_down(first, MouseButton::Left, cx);
+        window.pointer_up(first, MouseButton::Left, cx);
+    });
+    settle(&mut ui);
+    let list = ui.bounds_of("changed-files");
+    press(&mut ui, "secondary-f");
+    ui.act(|window, cx| window.input("F2", cx));
+    settle(&mut ui);
+    assert!(!is_listed(&mut ui, 1));
+    assert_eq!(marked(&mut ui), Some(name(20)));
+    assert_eq!(ui.bounds_of("changed-files"), list, "the diff stays put");
+    ui.shot("filtered");
+    press(&mut ui, "down");
+    press(&mut ui, "enter");
+    assert_eq!(diff_at(&mut ui), name(21));
+
+    press(&mut ui, "secondary-f");
+    press(&mut ui, "escape");
+    assert_eq!(marked(&mut ui), Some(name(21)));
+    press(&mut ui, "up");
+    assert_eq!(marked(&mut ui), Some(name(20)), "of all of them");
+    press(&mut ui, "escape");
+    assert_eq!(marked(&mut ui), Some(name(21)), "back in the diff");
+
+    ui.click("diff-summary");
+    settle(&mut ui);
+    ui.settle();
+    ui.act(|window, _| assert!(window.try_find("changed-files").is_none()));
+    assert_eq!(diff_at(&mut ui), name(21));
+    ui.shot("folded");
+    press(&mut ui, "secondary-f");
+    ui.settle();
+    assert_eq!(ui.bounds_of("changed-files"), list);
+    ui.act(|window, cx| window.input("f03", cx));
+    settle(&mut ui);
+    assert_eq!(marked(&mut ui), Some(name(3)));
+}
