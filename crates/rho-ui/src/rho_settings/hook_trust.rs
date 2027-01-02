@@ -37,11 +37,6 @@ impl HookSwitch {
             Self::Chosen(trust) | Self::ByEnvironment(trust) => Some(trust),
         }
     }
-
-    /// Whether sessions opened now trust their projects' hooks, for sure.
-    pub(crate) fn is_trusted(self) -> bool {
-        self.trust() == Some(HookTrust::Trusted)
-    }
 }
 
 impl RhoSettings {

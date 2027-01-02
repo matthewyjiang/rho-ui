@@ -782,7 +782,7 @@ impl RhoApp {
         let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
         let panel = cx.new(|cx| {
             let (prs, sidebar, own) = (prs.clone(), sidebar.clone(), own.clone());
-            RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), own, cx)
+            RightPanel::new(spaces, unsaved, prs, sidebar, own, cx)
         });
         let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.resume_side_chat(window, cx);
@@ -5023,13 +5023,6 @@ impl RhoApp {
     ) -> Option<(Option<rho_ui_core::ReportError>, Option<u64>, usize)> {
         self.panel.read(cx).context_read(cx)
     }
-    /// What the right panel's Hooks surface last read, as
-    /// [`crate::right_panel::RightPanel::hooks_read`] says, if it is open,
-    /// for UI tests.
-    #[cfg(test)]
-    pub(crate) fn hooks_read(&self, cx: &App) -> Option<crate::right_panel::HooksRead> {
-        self.panel.read(cx).hooks_read(cx)
-    }
     /// The frame the right panel's Browser surface shows, for UI tests.
     #[cfg(test)]
     pub(crate) fn browser_frame(&self, cx: &App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
@@ -5099,9 +5092,6 @@ impl RhoApp {
             .on_action(cx.listener(|this, asked: &OpenHooksFile, window, cx| {
                 let start = settings_view::Start::HooksFile(asked.clone());
                 this.open_settings_at(start, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
-                this.open_settings_at(settings_view::Start::HookTrust, window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenBotSettings, window, cx| {
                 this.open_settings_at(settings_view::Start::Bot, window, cx);

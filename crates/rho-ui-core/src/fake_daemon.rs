@@ -544,7 +544,7 @@ use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
-pub use reports::{ProjectHooks, ReportMethod};
+pub use reports::ReportMethod;
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};

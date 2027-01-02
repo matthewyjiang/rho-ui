@@ -274,34 +274,14 @@ fn pick_large(ui: &mut Harness) {
     ui.act(|window, cx| window.press("escape", cx));
 }
 
-/// On a phone, the link to the switch that trusts projects' hooks goes past
-/// Settings' list of pages.
-fn leads_to_the_switch_on_a_phone(ui: &mut Harness) {
-    scale_window(ui, 100, (390., 844.));
-    ui.act(|window, cx| window.dispatch_action(Box::new(crate::OpenHookTrust), cx));
-    ui.wait_until("the page read, and the switch on it", |window, _, _| {
-        window.try_find("hooks-file-user").is_some()
-            && is_visible(window, "settings-back")
-            && is_visible(window, "hook-trust-switch")
-    });
-    // Past the dialog's entrance.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.shot("phone");
-    ui.act(|window, cx| window.press("escape", cx));
-    wait_gone(ui, "settings-view");
-    scale_window(ui, 100, (1200., 800.));
-}
-
-/// The Hooks tab of a session that skips its project's hooks leads to the
-/// switch that trusts them, past the servers listed above it. Turning it
-/// on asks first, and Cancel leaves it off; on, the project's file loads,
-/// and still does once the daemon restarts, when the session opens with
-/// it too. Turning it off doesn't ask, and reaches a draft, whose session
-/// is open before its first message: that runs in one that skips them, on
-/// the model picked.
+/// The switch that trusts projects' hooks asks first when turned on, and
+/// Cancel leaves it off; on, the project's file loads, and still does once
+/// the daemon restarts, when the session opens with it too. Turning it off
+/// doesn't ask, and reaches a draft, whose session is open before its first
+/// message: that runs in one that skips them, on the model picked.
 #[test]
-fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
-    use rho_ui_core::{fake_daemon::ProjectHooks, HookTrust};
+fn the_switch_trusts_projects_hooks_once_asked() {
+    use rho_ui_core::HookTrust;
     const SWITCH: &str = "hook-trust-switch";
     let daemon = FakeDaemon::start(Script {
         mcp_config: McpConfigSeed::Listed,
@@ -320,25 +300,18 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
     });
     ui.click("session-local-s1");
     ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
-    let key = active_key(&mut ui);
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Untrusted);
-    leads_to_the_switch_on_a_phone(&mut ui);
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Hooks");
-    ui.wait_until("the link to the switch", |window, _, _| {
-        is_visible(window, "hooks-trust")
-    });
-    // Past the panel's reveal.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    shots(&mut ui, "tab-untrusted");
-
-    ui.click("hooks-trust");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Hooks");
     ui.wait_until("the page read, and the switch on screen", |window, _, _| {
         window.try_find("hooks-file-user").is_some() && is_visible(window, SWITCH)
     });
     // Past the dialog's entrance.
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "off");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("phone");
+    scale_window(&mut ui, 100, (1200., 800.));
     let checked = |ui: &mut Harness| {
         ui.cx
             .update_window(ui.window, |_, window, _| window.find(SWITCH).checked())
@@ -366,10 +339,6 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
 
     ui.act(|window, cx| window.press("escape", cx));
     wait_gone(&mut ui, "settings-view");
-    ui.wait_until("no link once trusted", |window, _, _| {
-        is_visible(window, "hooks-untrusted") && !is_visible(window, "hooks-trust")
-    });
-    ui.shot("tab-trusted-since");
     ui.fake().restart();
     ui.wait_for_daemon("s1 opened again, trusting", |fake| {
         fake.session_hook_trust("s1") == Some(HookTrust::Trusted)

@@ -798,7 +798,7 @@ fn a_request_says_that_hooks_are_off_on_a_short_page() {
         } else {
             let mut ui = Harness::start("phone-hook-mark", Script::default());
             let old = SessionId::from("old");
-            ui.fake().set_hooks_file(&old, ProjectHooks::Untrusted);
+            ui.fake().skip_project_hooks(&old);
             super::hooks_notice::open_old(&mut ui);
             super::hooks_notice::skips_hooks(&mut ui);
             ui

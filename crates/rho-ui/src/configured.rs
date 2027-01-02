@@ -7,8 +7,6 @@
 //! `config.toml` and hooks files that the dialogs edit; and the user's
 //! global instructions, prompt templates and per-model prompts ([`prompts`]). All are read at
 //! once, since a plugin brings MCP servers and agents.
-//! How hooks are worded, which the panel's Hooks surface shares, is here
-//! too.
 //!
 //! Nothing pushes changes to them. The pages read them when Settings
 //! opens, when another machine or project is picked, on Refresh, and after
@@ -26,8 +24,8 @@ use std::{
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError, HookEvent,
-    HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
+    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError,
+    HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
     InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
     Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
     PluginsUpdateResponse, PromptTemplatesListResponse, SkillsListResponse,
@@ -680,36 +678,4 @@ fn update_state(answer: &PluginsUpdateResponse, target: &PluginTarget) -> Outcom
 /// A commit as git abbreviates it.
 pub(crate) fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
-}
-
-/// What `warning` means, if this rho-ui knows it.
-pub(crate) fn warning_line(warning: &HookWarning) -> Option<String> {
-    match warning {
-        HookWarning::MissingEditTools { tools } => Some(format!(
-            "Doesn't name {}, which a session may edit with instead.",
-            tools.join(", ")
-        )),
-        _ => None,
-    }
-}
-
-/// `event` by the name a hooks file gives it.
-pub(crate) fn event_name(event: HookEvent) -> &'static str {
-    match event {
-        HookEvent::SessionStarted => "session_started",
-        HookEvent::BeforeToolUse => "before_tool_use",
-        HookEvent::AfterToolUse => "after_tool_use",
-        HookEvent::RunCompleted => "run_completed",
-        HookEvent::RunFailed => "run_failed",
-        HookEvent::InputRequested => "input_requested",
-        HookEvent::SessionCompleted => "session_completed",
-        HookEvent::SessionFailed => "session_failed",
-        HookEvent::WorkflowStarted => "workflow_started",
-        HookEvent::WorkflowNodeStarted => "workflow_node_started",
-        HookEvent::WorkflowNodeFinished => "workflow_node_finished",
-        HookEvent::WorkflowCompleted => "workflow_completed",
-        HookEvent::WorkflowFailed => "workflow_failed",
-        HookEvent::WorkflowCancelled => "workflow_cancelled",
-        _ => "another event",
-    }
 }

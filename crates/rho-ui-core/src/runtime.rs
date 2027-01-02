@@ -382,8 +382,6 @@ pub enum Capability {
     Delegation,
     /// Reload its MCP servers.
     McpReload,
-    /// Run rho's hooks.
-    Hooks,
     /// Report on its context and provider requests.
     ContextReports,
     /// Take images in a prompt.
@@ -400,7 +398,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    /// `None` for a capability a newer daemon added.
+    /// `None` for a capability nothing here depends on, or a newer daemon's.
     fn from_wire(capability: SessionCapability) -> Option<Self> {
         Some(match capability {
             SessionCapability::Rewind => Self::Rewind,
@@ -414,7 +412,6 @@ impl Capability {
             SessionCapability::AddContext => Self::AddContext,
             SessionCapability::Delegation => Self::Delegation,
             SessionCapability::McpReload => Self::McpReload,
-            SessionCapability::Hooks => Self::Hooks,
             SessionCapability::ContextReports => Self::ContextReports,
             SessionCapability::Attachments => Self::Attachments,
             SessionCapability::Steer => Self::Steer,

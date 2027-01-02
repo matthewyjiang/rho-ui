@@ -18,15 +18,15 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksConfigScope, HooksFile,
-    HooksFileScope, MissingHook, TimeUnit,
+    Enablement, HookContract, HookDraft, HookStatus, HookTools, HookWarning, HooksConfigScope,
+    HooksFile, HooksFileScope, MissingHook, TimeUnit,
 };
 
 use super::edit::{self, Opened, Where};
 use super::HooksPage;
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
-    configured::{warning_line, ChangeState, Configured, HookChange, HookKey, Outcome},
+    configured::{ChangeState, Configured, HookChange, HookKey, Outcome},
     design::space,
     machines::MachineId,
     menus::DropdownMenu as _,
@@ -417,4 +417,15 @@ fn removal(path: &str, place: &str) -> SharedString {
          hooks."
     )
     .into()
+}
+
+/// What `warning` means, if this rho-ui knows it.
+fn warning_line(warning: &HookWarning) -> Option<String> {
+    match warning {
+        HookWarning::MissingEditTools { tools } => Some(format!(
+            "Doesn't name {}, which a session may edit with instead.",
+            tools.join(", ")
+        )),
+        _ => None,
+    }
 }
