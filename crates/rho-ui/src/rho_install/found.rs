@@ -77,18 +77,21 @@ impl Installs {
             .is_some_and(|(current, newest)| fit::needs_beta(current, newest))
     }
 
-    /// Says of `machine`, whose daemon refused rho-ui for being older, that
-    /// its rho is, once a check found that no restart helps.
+    /// Says of `machine`, whose daemon refused rho-ui for being older, what
+    /// the last check found: that no restart helps, and whether only the
+    /// beta does, which ends once its Stable has a new enough rho.
     pub(super) fn rule_out_restart(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if !self.needs_beta(machine) {
+        if self.newest(machine).is_none() {
             return;
         }
+        let needs_beta = self.needs_beta(machine);
         self.machines.update(cx, |machines, cx| {
-            let older = matches!(
-                machines.status(machine),
-                Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })
-            );
-            if older && machines.set_status(machine, MachineStatus::OlderRho { needs_beta: true }) {
+            let follows = match machines.status(machine) {
+                Some(MachineStatus::OlderDaemon { .. }) => needs_beta,
+                Some(MachineStatus::OlderRho { .. }) => true,
+                _ => false,
+            };
+            if follows && machines.set_status(machine, MachineStatus::OlderRho { needs_beta }) {
                 cx.notify();
             }
         });
