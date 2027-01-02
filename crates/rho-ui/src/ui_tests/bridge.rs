@@ -752,7 +752,7 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     let updating = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx
-            .update(|cx| app.read(cx).installs().read(cx).updating(&devbox))
+            .update(|cx| app.read(cx).installs().read(cx).is_changing(&devbox))
     };
 
     remote.hold(Answers::Updates);

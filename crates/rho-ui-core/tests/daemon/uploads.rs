@@ -32,7 +32,6 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         mesh: super::MeshMethods::Served,
         ..Script::default()
     });
-    fake.enable_named_uploads();
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
         let mut session = new_session(&daemon).await;
@@ -105,16 +104,15 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
     });
 }
 
-/// A stale or text-only steer must not send just the text or reach a later turn.
+/// A stale steer must not reach a later turn.
 #[test]
-fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
+fn uploaded_steer_requires_the_attached_turn() {
     let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     let prompt = Prompt::new("wait".to_owned(), vec![picked(&file)]);
     let fake = FakeDaemon::start(Script {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
-    fake.enable_uploads();
     block_on(async {
         let (d, _events) = connect(&fake).await;
         let id = SessionId::from(TUI_SESSION);
@@ -122,7 +120,7 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
         session.attached(d.attach(&id, None).await.unwrap());
         let action = UploadAction::Steer(session.running_turn().unwrap().clone());
         let prepared = d
-            .prepare_remote(&id, &prompt, action.clone(), pending(), |_| {})
+            .prepare_remote(&id, &prompt, action, pending(), |_| {})
             .await
             .unwrap();
         let other = new_session(&d).await;
@@ -152,16 +150,8 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
         };
         assert_eq!(accepted, repeated);
         assert!(
-            matches!(accepted.attachments(), [Attachment::File(file)] if file.uri() == "file:///C:/Rho%20UI/1/0")
+            matches!(accepted.attachments(), [Attachment::File(file)] if file.uri().starts_with("file:///C:/Rho%20UI/1/0/"))
         );
-        fake.steer_with_text_alone();
-        let (earlier, _events) = connect(&fake).await;
-        assert!(matches!(
-            earlier
-                .prepare_remote(&id, &prompt, action, pending(), |_| panic!())
-                .await,
-            Err(RemoteSendError::Unsupported)
-        ));
     });
 }
 
@@ -181,7 +171,6 @@ fn a_failed_upload_names_every_file_that_failed() {
     fs::remove_file(&paths[0]).unwrap();
     fs::write(&paths[2], b"another").unwrap();
     let fake = FakeDaemon::start(Script::default());
-    fake.enable_uploads();
     block_on(async {
         let (d, _events) = connect(&fake).await;
         let s = new_session(&d).await;
@@ -209,16 +198,9 @@ fn upload_fails_closed_after_selection_and_through_eof() {
     fs::write(&path, b"two").unwrap();
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
-        let (old, _events) = connect(&fake).await;
-        fake.enable_uploads();
         let (d, _events) = connect(&fake).await;
         let s = new_session(&d).await;
         let id = s.id();
-        assert!(matches!(
-            old.prepare_remote(id, &original, PROMPT, pending(), |_| panic!())
-                .await,
-            Err(RemoteSendError::Unsupported)
-        ));
         let mut first = 0;
         assert!(matches!(
             d.prepare_remote(id, &original, PROMPT, pending(), |p| first =

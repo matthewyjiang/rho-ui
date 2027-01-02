@@ -1654,7 +1654,7 @@ fn stopping_keeps_the_quote_and_leaves_the_reaction_waiting() {
     });
 }
 
-/// A legacy steer carries only content, so it must not silently drop a quote.
+/// A steer carries only content, so it must not silently drop a quote.
 #[test]
 fn steering_refuses_a_quoted_reply() {
     use rho_ui_core::chat::{AboutAuthor, PromptAbout, SearchLocation};
@@ -1663,7 +1663,6 @@ fn steering_refuses_a_quoted_reply() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
-    fake.without_prompt_about();
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let post = SearchLocation::ToolCall {
@@ -1757,13 +1756,11 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
     });
 }
 
-/// A refused prompt is an error in the daemon's words, and one that finds a
-/// turn under way, as one the daemon started itself, is told apart as busy,
-/// so the UI can hold it for later.
+/// A refused prompt is an error in the daemon's words, and one the session
+/// is too busy for is told apart.
 #[test]
 fn refused_prompts_say_why_and_busy_ones_are_told_apart() {
     let fake = FakeDaemon::start(Script::default());
-    fake.keep_no_queue();
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let session = new_session(&daemon).await;
@@ -1777,7 +1774,7 @@ fn refused_prompts_say_why_and_busy_ones_are_told_apart() {
             ))
         );
         let busy = daemon
-            .prompt(session.id(), &"busy".into(), &PromptKey::generate())
+            .prompt(session.id(), &"deleting".into(), &PromptKey::generate())
             .await;
         assert!(matches!(busy, Err(DaemonError::Busy(_))), "{busy:?}");
     });
@@ -1883,8 +1880,7 @@ async fn end(events: &mut DaemonEvents) -> Option<DaemonEvent> {
 /// What a test has the fake daemon do.
 type Act = fn(&FakeDaemon);
 
-/// A daemon that says how it ends says so last, before it closes each
-/// connection; an earlier one closes without a word.
+/// A daemon says how it ends last, before it closes each connection.
 #[test]
 fn a_daemon_says_how_it_ends_before_it_closes() {
     let fake = FakeDaemon::start(Script::default());
@@ -1902,8 +1898,7 @@ fn a_daemon_says_how_it_ends_before_it_closes() {
     ];
     block_on(async {
         for (act, ending) in ends {
-            let (daemon, mut events) = connect(&fake).await;
-            assert!(daemon.info().says_how_it_ends());
+            let (_daemon, mut events) = connect(&fake).await;
             act(&fake);
             let said = end(&mut events).await;
             assert!(
@@ -1915,12 +1910,6 @@ fn a_daemon_says_how_it_ends_before_it_closes() {
                 "{ending:?}: the stream ends"
             );
         }
-        fake.say_nothing_of_how_it_ends();
-        let (daemon, mut events) = connect(&fake).await;
-        assert!(!daemon.info().says_how_it_ends());
-        fake.restart();
-        let said = end(&mut events).await;
-        assert!(said.is_none(), "an earlier daemon says nothing: {said:?}");
     });
 }
 
@@ -1968,7 +1957,6 @@ fn a_local_daemon_finds_an_agent_on_the_login_path() {
         let runtimes = daemon.list_runtimes().await.expect("a runtime list");
         let claude = runtimes
             .iter()
-            .flatten()
             .find(|info| info.runtime() == Runtime::ClaudeCode)
             .expect("Claude Code is listed");
         assert_eq!(claude.unavailable(), None);

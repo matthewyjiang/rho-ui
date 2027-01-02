@@ -13,13 +13,10 @@
 //! While a turn runs, whoever started it, the composer steers it: Enter adds
 //! the message, with its attachments, to the turn's next model request, and
 //! it waits above the box until the model reads it, kept in the session's
-//! queue by a daemon that keeps steers ([`queue`]). A message the turn
-//! can't take, as one sent just as the daemon began a turn of its own to
-//! deliver background work, waits above the box too, and goes as a prompt
-//! once that turn ends. So does one the user sends for after the turn. The
-//! daemon keeps these in the queue too; for a daemon from before it, the view holds one ([`Session::hold`]), and so does a
-//! message with attachments for a daemon whose steers carry text alone, and
-//! any message after one waiting, which would otherwise overtake it.
+//! queue ([`queue`]), and so does one the user sends for after the turn. The
+//! view holds one itself ([`Session::hold`]) behind a settings change that
+//! has yet to go, or a message the daemon has yet to answer, and any message
+//! after it, which would otherwise overtake it.
 //!
 //! A side chat is a fork of the session (`rho/session/fork`), started with
 //! `/side` or `/btw` in the composer, or from the right panel. It shows in
@@ -124,11 +121,10 @@ use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
     text_links, Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, DaemonId, Delay, During, Entry, HandoffId, HandoffState, InputId, JobActivity,
-    Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run,
-    RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate, SteerId,
-    SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
-    UploadAction,
+    DaemonError, DaemonId, Delay, During, Entry, HandoffId, HandoffState, InputId, Kind, Location,
+    ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime,
+    Session, SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch,
+    TurnChange, TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
 };
 
 use self::back::Back;
@@ -2120,7 +2116,6 @@ impl SessionView {
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
-        self.composer.update(cx, ComposerState::reconnected);
         // The turn under way, if any, may have ended meanwhile, or another
         // begun: the session says so once it has caught up, and one that
         // showed until now shows until then. So may a question, which
@@ -2793,12 +2788,7 @@ impl SessionView {
             return;
         }
         let current = self.composer.read(cx).prompt(cx);
-        if self.needs_upload(&current)
-            && (self.link != Link::Following
-                || !self.composer.update(cx, |composer, cx| {
-                    composer.accepts(&current, &self.daemon, cx)
-                }))
-        {
+        if self.needs_upload(&current) && self.link != Link::Following {
             self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
@@ -3047,13 +3037,10 @@ impl SessionView {
                         this.give_back(prompt, window, cx);
                         this.warn_maybe_sent(cx);
                     }
-                    // A daemon that keeps messages kept this one but for a
-                    // command, or in a session it is deleting.
-                    Err(DaemonError::Busy(error)) if this.daemon.info().keeps_queue() => {
-                        this.refused_queue(prompt, &error, window, cx);
-                    }
+                    // The daemon keeps any but a command, or one in a
+                    // session it is deleting.
                     Err(DaemonError::Busy(error)) => {
-                        this.refused_busy(prompt, sent, error, window, cx);
+                        this.refused_queue(prompt, &error, window, cx);
                     }
                     // No daemon that could run it had it, or one did and
                     // the answer was lost: the key makes another try safe.
@@ -3127,23 +3114,21 @@ impl SessionView {
     }
 
     /// Whether `prompt` can steer the running turn: the session's runtime
-    /// takes input mid-turn, no held message would be overtaken, it runs no
-    /// command, which would reach the agent as text, and its attachments,
-    /// if any, go to a daemon whose steers carry them.
+    /// takes input mid-turn, no held message would be overtaken, and it runs
+    /// no command, which would reach the agent as text.
     fn can_steer(&self, prompt: &Prompt) -> bool {
         self.session.held().is_none()
             && self.session.command_of(prompt.text()).is_none()
             && self.unavailable(Capability::Steer).is_none()
-            && (prompt.attachments().is_empty() || self.daemon.info().steers_with_attachments())
     }
 
     /// Adds `steer` to the running turn. It shows as unread until the
     /// model reads it. The daemon keeps it until then, and would run it next
-    /// if the turn doesn't read it. So with a daemon that keeps none, or
-    /// behind a settings change that is still here, the view keeps it, and a
-    /// refused steer goes back in the composer.
+    /// if the turn doesn't read it. So behind a settings change that is still
+    /// here, the view keeps it, and a refused steer goes back in the
+    /// composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.daemon.info().keeps_steers() && self.queues(cx) {
+        if self.queues(cx) {
             self.send_prompt(Unsent::new(steer, During::Steer, cx), window, cx);
             return;
         }
@@ -3178,9 +3163,7 @@ impl SessionView {
                         this.send_unread_steers(window, cx);
                     }
                     // The turn is past its last model request, or ended.
-                    Err(DaemonError::Busy(error)) => {
-                        this.refused_busy(steer, sent, error, window, cx);
-                    }
+                    Err(DaemonError::Busy(_)) => this.hold(steer, sent, window, cx),
                     Err(error) => {
                         this.error = Some(format!("Couldn't steer the turn: {error}"));
                         this.give_back(steer, window, cx);
@@ -3192,7 +3175,7 @@ impl SessionView {
         .detach();
     }
 
-    /// The daemon, which keeps messages, didn't keep `prompt`, saying `why`.
+    /// The daemon didn't keep `prompt`, saying `why`.
     fn refused_queue(
         &mut self,
         prompt: Prompt,
@@ -3206,59 +3189,6 @@ impl SessionView {
             Some(command) => self.refuse_send(SendRefusal::MidTurn(command), cx),
             None => self.error = Some(format!("Couldn't send the message: {why}")),
         }
-    }
-
-    /// `prompt` was refused as busy, the daemon saying `why`. A turn this
-    /// view knows of, under way or ended since `prompt` was sent, explains
-    /// it: `prompt` waits for that turn. Otherwise either the turn's events
-    /// have yet to arrive, or the session is busy with no turn at all, as
-    /// while it is deleted; the daemon's job list tells which.
-    fn refused_busy(
-        &mut self,
-        prompt: Prompt,
-        sent: SentAt,
-        why: String,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let queues = self.daemon.info().keeps_queue();
-        if queues || self.session.has_turn_since(sent.after.as_ref()) {
-            self.hold(prompt, sent, window, cx);
-            return;
-        }
-        let prompt = Rc::new(prompt);
-        self.steers_early(&prompt);
-        self.in_flight.push(Rc::clone(&prompt));
-        let daemon = self.daemon.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let jobs = daemon.jobs().await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.finish_message(&prompt) {
-                    return;
-                }
-                let prompt = Rc::unwrap_or_clone(prompt);
-                let id = this.session.id();
-                // Only a turn under way or waiting for a person refuses one.
-                let listed = jobs.is_ok_and(|jobs| {
-                    jobs.active
-                        .iter()
-                        .filter(|job| job.session() == id)
-                        .any(|job| {
-                            let at_rest = [JobActivity::Background, JobActivity::Resting];
-                            !at_rest.contains(&job.activity())
-                        })
-                });
-                // The turn's events may have come in meanwhile.
-                if listed || this.session.has_turn_since(sent.after.as_ref()) {
-                    this.hold(prompt, sent, window, cx);
-                } else {
-                    this.error = Some(format!("Couldn't send the message: {why}"));
-                    this.give_back(prompt, window, cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn sent_now(&self) -> SentAt {
@@ -4648,7 +4578,6 @@ impl SessionView {
             .status(self.mcp.clone())
             .refused(self.send_refusal(cx))
             .suggestion(self.suggestion())
-            .on_machine(&self.cwd.machine)
             .into_any_element()
     }
 
@@ -4917,7 +4846,7 @@ impl SessionView {
         });
         Handlers {
             session: self.session.id().clone(),
-            chat: if !self.daemon.info().prompt_about() || self.bot_session().is_none() {
+            chat: if self.bot_session().is_none() {
                 rho_ui_core::chat::Chat::Unsupported
             } else if self.in_channel() {
                 rho_ui_core::chat::Chat::Channel

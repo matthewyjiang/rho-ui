@@ -641,9 +641,7 @@ pub enum StartedSessionChange {
     /// Open them on `runtime`, on `model`: for rho's own loop one of rho's
     /// ([`crate::Daemon::list_models`]), for another runtime one it lists, or
     /// with `None`, the runtime's default, for rho's loop the config's
-    /// model. Another runtime than rho's takes a daemon that
-    /// [chooses started runtimes](crate::DaemonInfo::chooses_started_runtimes);
-    /// rho's goes as the change every daemon takes.
+    /// model.
     Model {
         /// What runs them, as its built-in agent for another runtime.
         runtime: Runtime,
@@ -651,8 +649,7 @@ pub enum StartedSessionChange {
         model: Option<ModelRef>,
     },
     /// Open them at this reasoning level, or the nearest their model
-    /// takes. Takes a daemon that
-    /// [chooses started reasoning](crate::DaemonInfo::chooses_started_reasoning).
+    /// takes.
     Reasoning(Option<ReasoningLevel>),
 }
 

@@ -25,7 +25,7 @@ impl SessionView {
     /// the settings picked before it: not behind a change that is still
     /// here, unsent.
     pub(super) fn queues(&self, cx: &App) -> bool {
-        self.daemon.info().keeps_queue() && !self.settings.read(cx).keeps_change()
+        !self.settings.read(cx).keeps_change()
     }
 
     /// Whether a prompt waits here for a settings change: while a turn
@@ -35,23 +35,20 @@ impl SessionView {
     }
 
     pub(super) fn instant_chat(&self) -> bool {
-        self.daemon.info().supports_send_now()
-            && self
-                .bot_session()
-                .is_some_and(|bot| bot.seat == super::Seat::Private)
+        self.bot_session()
+            .is_some_and(|bot| bot.seat == super::Seat::Private)
     }
 
     /// Whether the composer offers to send its message after this turn.
     pub(super) fn offers_queue(&self) -> bool {
-        self.turn_runs() && self.holds() && self.daemon.info().keeps_queue() && !self.instant_chat()
+        self.turn_runs() && self.holds() && !self.instant_chat()
     }
 
-    /// For a daemon that keeps no steers: those a completed turn never read go
-    /// as a message, as the person may have walked away. After any other end,
+    /// Steers the view kept behind a settings change: those a completed turn
+    /// never read go as a message, as the person may have walked away. After any other end,
     /// or a stop that came as it completed, they go back in the composer.
     pub(super) fn send_unread_steers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let goes = self.daemon.info().keeps_queue()
-            && self.stopped.is_none()
+        let goes = self.stopped.is_none()
             && *self.session.state() == RunState::Idle
             && !self.session.is_replaying()
             && self.discarding == Discarding::No;

@@ -148,7 +148,6 @@ impl Open {
         &self,
         listed: Option<&super::Listed>,
         probe: Option<Probe>,
-        daemon: &rho_ui_core::DaemonInfo,
     ) -> Option<SessionSettings> {
         let runtimes = listed.map_or(&[][..], |l| l.runtimes.as_slice());
         let engine = self.session.engine();
@@ -181,11 +180,10 @@ impl Open {
             });
         let runtime = engine.runtime().unwrap_or(Runtime::Rho);
         let lead = self.session.agent().map(Kind::of) == Some(Kind::Lead);
-        // A lead keeps to the runtimes a lead runs on, and a Rho before 3.43
-        // would make it a plain session. From an agent the way is back only.
-        let fixed = if lead && !daemon.switch_keeps_agent() {
-            Some("An open lead can’t switch runtimes.".to_owned())
-        } else if lead && runtime == Runtime::Rho && listed.is_some_and(|l| !l.leads_on_claude) {
+        // A lead keeps to the runtimes a lead runs on. From an agent the way
+        // is back only.
+        let fixed = if lead && runtime == Runtime::Rho && listed.is_some_and(|l| !l.leads_on_claude)
+        {
             Some("Claude Code isn’t available for this lead.".to_owned())
         } else {
             engine
@@ -222,11 +220,7 @@ impl Open {
             one_way: others
                 .iter()
                 .map(|r| r.runtime)
-                .filter(|r| match r {
-                    Runtime::Rho => false,
-                    Runtime::ClaudeCode => !daemon.switch_keeps_agent(),
-                    _ => true,
-                })
+                .filter(|r| !matches!(r, Runtime::Rho | Runtime::ClaudeCode))
                 .collect(),
             hidden_tools: matches!(&leaving, Some(Switch::Ask(ask)) if ask.hides_tools())
                 .then_some(runtime),
@@ -546,7 +540,7 @@ impl Client {
             return Err(unavailable());
         }
         let settings = open
-            .settings(listed.as_deref(), probe, daemon.info())
+            .settings(listed.as_deref(), probe)
             .ok_or_else(unavailable)?;
         f(&link, events, open, generation, daemon, settings)
     }

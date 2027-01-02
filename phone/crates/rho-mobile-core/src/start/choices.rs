@@ -118,15 +118,13 @@ pub(super) async fn read(daemon: &Daemon, icons: &Icons) -> Result<StartChoices,
 }
 
 /// The runtimes a new session may run on, rho's own first, each with its
-/// models, as rho-ui's model picker offers them; rho's own alone on a
-/// daemon before rho 3.10. `models` are those rho's own loop runs.
+/// models, as rho-ui's model picker offers them. `models` are those rho's
+/// own loop runs.
 pub(crate) async fn runtimes(
     daemon: &Daemon,
     models: &[ModelChoice],
 ) -> Result<Vec<RuntimeChoice>, ClientError> {
-    let Some(listed) = daemon.list_runtimes().await? else {
-        return Ok(vec![rho(models)]);
-    };
+    let listed = daemon.list_runtimes().await?;
     let mut runtimes = Vec::with_capacity(listed.len());
     for info in listed {
         let runtime = info.runtime();

@@ -1,16 +1,15 @@
-//! The settings panel's model list. From a daemon that lists its runtimes
-//! (`rho/runtime/list`, rho 3.10), one list grouped by runtime: rho's own
+//! The settings panel's model list: the runtimes the daemon lists
+//! (`rho/runtime/list`), one list grouped by runtime: rho's own
 //! models under their providers, then each other runtime's. In a new
 //! session's draft, a model of another runtime opens the draft's session
 //! again on that runtime ([`Pick::Runtime`]). An open session that can
-//! switch runtime (rho 3.17's on rho's loop) lists the others' models too,
+//! switch runtime lists the others' models too,
 //! whose pick is a model change that hands the session off to that
 //! runtime's agent, and Antigravity's load while the picker asks for them
 //! ([`Probe`]); in any other, the others list only their heading, with why
-//! ([`Fixed`]). A runtime this machine can't run is greyed out with
+//! ([`Others::Fixed`]). A runtime this machine can't run is greyed out with
 //! the daemon's reason, or where the daemon can install what is missing,
-//! a row that does ([`super::install`]). From an older daemon, the session's own models
-//! alone.
+//! a row that does ([`super::install`]).
 //!
 //! The same list picks the model of the sessions a session starts
 //! ([`Target::Started`]): `Default`, which leaves them on the config's
@@ -100,8 +99,10 @@ pub(super) enum Others {
     /// off to that runtime's agent ([`Pick::Model`]); one that lists no
     /// model to switch to yet says how asking for them goes.
     Switch(Probe),
-    /// The open session's runtime is fixed: its heading alone, saying why.
-    Fixed(Fixed),
+    /// Only a new session can run on it: the open one's engine can't
+    /// switch, or the runtime lists no model to switch to. Its heading
+    /// alone, saying so.
+    Fixed,
 }
 
 /// How asking the daemon for Antigravity's models goes, before rho has
@@ -113,28 +114,6 @@ pub(super) enum Probe {
     Asking,
     /// Asked, and they still list none.
     Failed,
-}
-
-/// Why an open session's picker lists another runtime by its heading
-/// alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Fixed {
-    /// Only a new session can run on it: the session's engine can't
-    /// switch, or the runtime lists no model to switch to.
-    NewSessionsOnly,
-    /// The session is a lead, on a daemon that runs leads on rho's loop
-    /// alone.
-    Lead,
-}
-
-impl Fixed {
-    /// What the heading says, for people.
-    fn note(self) -> &'static str {
-        match self {
-            Self::NewSessionsOnly => "New sessions only",
-            Self::Lead => "Leads run on Rho",
-        }
-    }
 }
 
 /// What a row picks.
@@ -166,28 +145,16 @@ pub(super) enum Target {
     Session,
     /// The sessions it starts, on `runtime` (`None` for one this client
     /// can't name) and `model`. Without a model on rho's loop they take
-    /// the config's, which `default` names once known. With `runtimes`,
-    /// any runtime the daemon lists.
+    /// the config's, which `default` names once known.
     Started {
         runtime: Option<Runtime>,
         model: Option<ModelRef>,
         default: Option<SharedString>,
         /// What rho's loop runs them on.
         rho_models: Vec<ModelChoice>,
-        runtimes: StartedRuntimes,
     },
     /// A setting's.
     Setting(SettingModels),
-}
-
-/// Whether the daemon runs the sessions a session starts on other runtimes
-/// than rho's own loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StartedRuntimes {
-    /// It names `started_session_runtimes`.
-    Any,
-    /// An earlier daemon: rho's loop alone.
-    RhoOnly,
 }
 
 /// What the list shows.
@@ -217,7 +184,7 @@ pub(super) enum Listing {
     /// It hasn't answered yet: the session's own models, under its
     /// runtime's heading, which says more are coming.
     Loading,
-    /// It lists none, as a daemon before rho 3.10, or runs a lead on rho's
+    /// The list couldn't be read, or a lead runs on rho's
     /// loop alone: the session's own, untitled.
     None,
     Listed(Runtimes),
@@ -259,7 +226,7 @@ enum HeadingState {
     /// Its models are being asked for ([`Probe::Asking`]).
     Asking,
     /// An open session's runtime is fixed, so its models aren't listed.
-    Fixed(Fixed),
+    Fixed,
 }
 
 /// How a header that folds its group shows it.
@@ -345,21 +312,18 @@ impl Catalog {
             Target::Started {
                 default,
                 rho_models,
-                runtimes,
                 ..
-            } => self.started_sections(default.clone(), rho_models, *runtimes),
+            } => self.started_sections(default.clone(), rho_models),
             Target::Setting(setting) => setting.sections(&self.providers),
         }
     }
 
     /// `Default`, then rho's models, which the daemon takes for the
-    /// sessions it starts on rho's loop; then, from a daemon that runs them
-    /// on others, each other runtime's.
+    /// sessions it starts on rho's loop; then each other runtime's.
     fn started_sections(
         &self,
         default: Option<SharedString>,
         rho_models: &[ModelChoice],
-        runtimes: StartedRuntimes,
     ) -> Vec<Section> {
         let rho = |model: &ModelRef| {
             Some(Pick::Started {
@@ -393,7 +357,7 @@ impl Catalog {
                 groups: by_provider(rows_of(rho_models, rho), &self.providers),
             },
         ];
-        if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
+        if let Listing::Listed(listed) = &self.runtimes {
             sections.extend(
                 listed
                     .listed
@@ -467,14 +431,12 @@ impl Catalog {
                 (Others::Switch(_), _)
                     if self.own_runtime != Runtime::Rho && runtime != Runtime::Rho =>
                 {
-                    Others::Fixed(Fixed::NewSessionsOnly)
+                    Others::Fixed
                 }
                 (Others::Switch(probe), _) if awaits_models(info) => {
                     return unlisted_section(runtime, probe);
                 }
-                (Others::Switch(_), RuntimeModels::Unlisted) => {
-                    Others::Fixed(Fixed::NewSessionsOnly)
-                }
+                (Others::Switch(_), RuntimeModels::Unlisted) => Others::Fixed,
                 (others, _) => others,
             };
             if let Others::Switch(_) = others {
@@ -484,10 +446,10 @@ impl Catalog {
             }
             // A fixed runtime's others list only their heading, saying
             // why, or with why none can run there.
-            if let Others::Fixed(fixed) = others {
+            if others == Others::Fixed {
                 let rows = unavailable_rows(info, &runtimes.attempts);
                 let state = if rows.is_empty() {
-                    HeadingState::Fixed(fixed)
+                    HeadingState::Fixed
                 } else {
                     HeadingState::Refused
                 };
@@ -1062,7 +1024,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
                 .child(Spinner::new().small().color(theme.muted_foreground))
                 .into_any_element(),
         ),
-        HeadingState::Asking | HeadingState::Fixed(_) => heading_note(heading.state).map(|note| {
+        HeadingState::Asking | HeadingState::Fixed => heading_note(heading.state).map(|note| {
             Label::new(note)
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -1070,10 +1032,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
                 .into_any_element()
         }),
     };
-    let dim = matches!(
-        heading.state,
-        HeadingState::Refused | HeadingState::Fixed(_)
-    );
+    let dim = matches!(heading.state, HeadingState::Refused | HeadingState::Fixed);
     let name = h_flex()
         .gap(space::SIBLING)
         .justify_between()
@@ -1111,7 +1070,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
 fn heading_note(state: HeadingState) -> Option<&'static str> {
     match state {
         HeadingState::Asking => Some("Loading…"),
-        HeadingState::Fixed(fixed) => Some(fixed.note()),
+        HeadingState::Fixed => Some("New sessions only"),
         HeadingState::Open | HeadingState::Refused | HeadingState::Loading => None,
     }
 }

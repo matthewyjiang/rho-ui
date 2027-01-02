@@ -20,18 +20,12 @@
 //!   takes the adapter away ([`FakeDaemon::lose_claude_code`]), the list
 //!   offers `rho/runtime/install`, which does what [`FakeInstall`] says.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
-//!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
-//!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
-//!   ignores the runtime it names and opens on rho's own loop, and
-//!   sessions send no `engine` and list none. With
-//!   [`RuntimeMethods::BeforeSwitch`], it is from rho 3.10 to 3.16, whose
-//!   sessions can't switch runtime. With
-//!   [`RuntimeMethods::ClaudeDelegates`], it is rho 3.30, whose sessions on
-//!   Claude Code can start sessions.
+//!   [`Script::runtimes`] [`RuntimeMethods::ClaudeDelegates`], sessions on
+//!   Claude Code can start sessions and switch to rho's loop.
 //! - Every reset replay sends the session's `engine` right after the
 //!   choice for the sessions it starts: every capability, each its runtime
 //!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
-//!   everything, as rho 3.17's: a model of Claude Code or Antigravity
+//!   everything: a model of Claude Code or Antigravity
 //!   hands the session off to that runtime (`fake_daemon/model_handoff.rs`).
 //!   Claude Code can switch among its own models alone. A request for something the engine can't do is refused as
 //!   `EngineUnsupported`, with [`runtimes::unavailable`]'s reason: the tree
@@ -213,8 +207,6 @@
 //!   one rho's terminal UI started: it is listed, its job runs, and a steer
 //!   is read at once, answered, and ends the turn. The steer "wait" is
 //!   never read: it stays queued until withdrawn or the turn is cancelled.
-//!   The steer "taken" is too, but the provider has taken it
-//!   (`steering_delivered`), so it can't be withdrawn.
 //!   The steer "keep going" is read, and the turn runs on unanswered. The
 //!   steers "background" and "service" start the background process the
 //!   prompt of that name does, before the answer ends the turn. A steer's
@@ -247,8 +239,7 @@
 //!   refused until a mode replaces it;
 //!   [`FakeDaemon::save_unknown_started_mode`] one whose mode it doesn't
 //!   know, with a model. A session follows its starter's choice until
-//!   it takes its own. Only [`StartedInheritance::Before`] waits for
-//!   the turn to end before applying a change.
+//!   it takes its own.
 //! - rho's own settings are three pages. "General" holds
 //!   `general.auto_compact` (on/off, on by default), `behavior.permission_mode`
 //!   (a choice of auto, plan or supervised) and, under "Models", `model`,
@@ -556,7 +547,7 @@ use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
-pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
+pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};
 use runtimes::ClaudeAdapter;
 pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
@@ -565,8 +556,7 @@ use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 use shared::FakeShared;
 pub use shared::{FileTrouble, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
-use started::{HeldChange, StartedChoice};
-pub use started::{StartedInheritance, StartedRuntimes};
+use started::StartedChoice;
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use triggers::TriggerMethods;
 pub use update::{FakeCheck, FakeUpdate};
@@ -838,21 +828,14 @@ pub struct Script {
     /// Whether the daemon pushes what changes in its job list, or is from
     /// before that.
     pub jobs: JobLists,
-    /// Whether the daemon runs sessions on Claude Code and Antigravity as
-    /// well as rho's own loop, or is from before that.
+    /// What sessions on Claude Code can do besides their turns.
     pub runtimes: RuntimeMethods,
     /// Whether the daemon's machine has Claude Code's adapter.
     pub claude_code: ClaudeCode,
     /// Whether the daemon's machine has agy.
     pub antigravity: Antigravity,
-    /// What the daemon knows of Devin's options, and whether it is rho
-    /// 3.18's.
+    /// What the daemon knows of Devin's options.
     pub devin: DevinOptions,
-    /// Whether a client can choose the runtime of the sessions a session
-    /// starts, or only their model, on rho's own loop.
-    pub started_runtimes: StartedRuntimes,
-    /// Whether a session follows its starter's choice live.
-    pub started_inheritance: StartedInheritance,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// Whether rho's cap on concurrent agents can be turned off, or the
@@ -1448,12 +1431,6 @@ impl FakeDaemon {
     /// a client finds a daemon that restarts but isn't listening yet.
     pub fn turn_away(&self, connections: usize) {
         self.service.lock().turn_away = connections;
-    }
-
-    /// Has the daemon close connections without saying how it ends, as a
-    /// rho from before 3.8 does.
-    pub fn say_nothing_of_how_it_ends(&self) {
-        self.service.lock().says_how_it_ends = false;
     }
 
     /// Has the daemon name no session that holds a question, nor say when
@@ -3090,9 +3067,6 @@ struct Turn {
     input: Option<InputRequest>,
     /// Steers it accepted and has not read.
     queued: Vec<SteerId>,
-    /// Those of [`Self::queued`] the provider took, which can't be
-    /// withdrawn.
-    delivered: Vec<SteerId>,
     began: Instant,
     /// How long it had run by then: [`FakeDaemon::ran_for`].
     ran: Duration,
@@ -3173,8 +3147,6 @@ struct FakeSession {
     started: StartedChoice,
     /// Whose choice this session follows or overrides, if any.
     started_source: Option<rho_protocol::StartedSessionsSource>,
-    /// Changes to `started` sent while a turn ran, waiting for its end.
-    held_started: Vec<HeldChange>,
     state: JobState,
     /// When its last turn ended and a client said a person saw it since, as
     /// its job says: stamped as rho's are ([`Self::publish_as`],
@@ -3235,7 +3207,6 @@ struct FakeSession {
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
     /// that turn.
-    last_prompt: Option<(IdempotencyKey, TurnId)>,
     prompt_receipts: BTreeMap<IdempotencyKey, TurnId>,
     staged: BTreeMap<IdempotencyKey, SteerId>,
     live_seq: u64,
@@ -3345,7 +3316,6 @@ impl FakeSession {
             secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             started_source: None,
-            held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
             sights: 0,
@@ -3370,7 +3340,6 @@ impl FakeSession {
             resumes: 0,
             places: Places::Held,
             prompts: 0,
-            last_prompt: None,
             prompt_receipts: BTreeMap::new(),
             staged: BTreeMap::new(),
             live_seq: 0,
@@ -3470,8 +3439,7 @@ impl FakeSession {
                 conversation,
                 unmarked,
             } = self.saved_replay();
-            // After the agent, unless the daemon is from before `runtimes`:
-            // what runs the session, and its agent's options, which no
+            // After the agent: what runs the session, and its agent's options, which no
             // saved transcript holds.
             for (ix, event) in self.runtime_events(runtimes).into_iter().enumerate() {
                 state.insert(1 + ix, StreamEvent::new(Seq(0), event));
@@ -4084,7 +4052,6 @@ impl FakeSession {
     /// the caller sends. Returns the turn's id.
     fn begin_own_turn(&mut self, turn: Turn) -> TurnId {
         // A prompt's key names only the session's latest turn.
-        self.last_prompt = None;
         let id = turn.id.clone();
         self.turn = Some(turn);
         self.state(JobState::Running);
@@ -4158,7 +4125,6 @@ impl FakeSession {
         self.publish(SessionEvent::Activity {
             state: self.activity(),
         });
-        self.apply_held_started();
         self.run_waiting_handoffs();
         if completed {
             self.run_queued();
@@ -4742,8 +4708,6 @@ struct State {
     agent_logins: runtime_logins::FakeAgentLogins,
     bedrock: bedrock::FakeBedrock,
     /// Whether it takes a runtime for the sessions a session starts.
-    started_runtimes: StartedRuntimes,
-    started_inheritance: StartedInheritance,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     path_refreshes: usize,
@@ -4797,10 +4761,6 @@ struct State {
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
-    /// Whether it says how it ends before it closes a connection
-    /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
-    /// 3.8 on.
-    says_how_it_ends: bool,
     /// Whether it keeps each session's ended background work
     /// (`ended_background`); see `ended.rs`.
     ended_work: ended::EndedWork,
@@ -4818,7 +4778,7 @@ struct State {
     new_session_environment: Option<ClientEnvironment>,
     turns: u64,
     steers: steers::FakeSteers,
-    uploads: Option<uploads::Uploads>,
+    uploads: uploads::Uploads,
     /// Jobs of runs no session writes, listed after the sessions' own.
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
@@ -5028,8 +4988,6 @@ impl State {
             claude_adapter: script.claude_code.adapter(),
             agent_logins: runtime_logins::FakeAgentLogins::default(),
             bedrock: bedrock::FakeBedrock::default(),
-            started_runtimes: script.started_runtimes,
-            started_inheritance: script.started_inheritance,
             runtime_lists: 0,
             path_refreshes: 0,
             asked_runtime: None,
@@ -5053,7 +5011,6 @@ impl State {
             older: None,
             newer: false,
             turn_away: 0,
-            says_how_it_ends: true,
             ended_work: ended::EndedWork::Kept,
             holders: Holders::Named,
             ending: None,
@@ -5063,7 +5020,7 @@ impl State {
             new_session_environment: None,
             turns: 0,
             steers: steers::FakeSteers::default(),
-            uploads: None,
+            uploads: uploads::Uploads::default(),
             extra_jobs: Vec::new(),
             config: FakeConfig::new(&script),
             failed_provider_lists: script.failed_provider_lists,
@@ -5168,9 +5125,7 @@ impl State {
         if let Some(parent) = parent {
             session.parent = Some(parent.to_owned());
             session.started.clone_from(&owner.started);
-            if self.started_inheritance == StartedInheritance::Live {
-                session.started_source = Some(owner.source_for_child(parent));
-            }
+            session.started_source = Some(owner.source_for_child(parent));
         }
         if started == Started::Working {
             session.turn = Some(self.next_turn());
@@ -5192,7 +5147,6 @@ impl State {
             tool: ToolCallId::new(format!("tool-{}", self.turns)),
             input: None,
             queued: Vec::new(),
-            delivered: Vec::new(),
             began: Instant::now(),
             ran: Duration::ZERO,
         }

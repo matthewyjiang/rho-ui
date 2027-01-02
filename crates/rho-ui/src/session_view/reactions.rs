@@ -26,7 +26,7 @@ impl SessionView {
             }
             return;
         }
-        if self.in_channel() || self.bot_session().is_none() || !self.daemon.info().prompt_about() {
+        if self.in_channel() || self.bot_session().is_none() {
             return;
         }
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
