@@ -1,7 +1,9 @@
 name: Release
 
 # A tag such as v0.1.0 builds rho-ui on each OS and publishes the builds as
-# that tag's GitHub release. A tag with a pre-release part, such as
+# that tag's GitHub release. A beta's tag, such as v0.43.0-beta.1, publishes a
+# prerelease, which GitHub never calls the latest release, so only who asks
+# for betas gets it. A tag with any other pre-release part, such as
 # v0.1.0-test.1, makes a draft instead, so trying this publishes nothing.
 on:
   push:
@@ -221,18 +223,22 @@ jobs:
         run: |
           cd dist
           sha256sum -- * > SHA256SUMS
-          draft=()
-          case "$TAG" in *-*) draft=(--draft) ;; esac
+          as=()
+          case "$TAG" in
+            *-beta.*) as=(--prerelease) ;;
+            *-*) as=(--draft) ;;
+          esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "rho-ui $TAG" --notes-file ../notes.md "${draft[@]}" -- *
+            --title "rho-ui $TAG" --notes-file ../notes.md "${as[@]}" -- *
 
   # Installs the published release with the install scripts, as a user
   # would, so a build the scripts can't install fails here: the tag's
-  # release first, then again as the latest, which updates it. A draft's
-  # files aren't public, so only a published release is checked.
+  # release first, then again as the latest, which updates it, or takes a
+  # beta back to Stable. A draft's files aren't public, so only a published
+  # release is checked.
   install:
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !contains(github.ref_name, '-') || contains(github.ref_name, '-beta.') }}
     strategy:
       fail-fast: false
       matrix:
