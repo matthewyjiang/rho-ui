@@ -557,6 +557,8 @@ pub(crate) struct SidebarView {
     moving: Option<moving::Moving>,
     /// Neighbours sliding aside.
     slides: HashMap<SessionKey, moving::Slide>,
+    /// Where the pinned sessions end, while one is dragged.
+    pins_end: Option<moving::PinsEnd>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -728,6 +730,7 @@ impl SidebarView {
             pressed: None,
             moving: None,
             slides: HashMap::new(),
+            pins_end: None,
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
@@ -2513,6 +2516,7 @@ impl SidebarView {
         )
         .absolute()
         .size_full();
+        let pins_end = self.render_pins_end(cx);
         let lifted = self.render_lifted(&sizes, window, cx);
         Self::movable(div(), cx)
             .id("session-list")
@@ -2532,6 +2536,7 @@ impl SidebarView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .children(pins_end)
             .children(lifted)
             .map(|list| self.cursor.list(list, Self::row_key, window, cx))
             .on_action(cx.listener(|this, by: &MoveRow, window, cx| {

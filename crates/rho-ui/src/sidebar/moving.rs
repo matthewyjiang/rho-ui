@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{v_flex, ActiveTheme as _};
+use gpui_kit::component::{separator::Separator, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase,
@@ -92,16 +92,42 @@ impl Slide {
     }
 
     fn remaining(&self, cx: &App) -> f32 {
-        let elapsed = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(self.start);
-        let motion = cx.theme().motion_tokens();
-        if cx.reduce_motion() || elapsed >= motion.duration_fast {
-            return 0.;
+        remaining(self.start, cx)
+    }
+}
+
+/// How much is left, of one, of the motion begun at `start`.
+fn remaining(start: Instant, cx: &App) -> f32 {
+    let elapsed = (cx.background_executor().now()).saturating_duration_since(start);
+    let motion = cx.theme().motion_tokens();
+    if cx.reduce_motion() || elapsed >= motion.duration_fast {
+        return 0.;
+    }
+    let t = elapsed.as_secs_f32() / motion.duration_fast.as_secs_f32();
+    1. - motion.easing_move.sample(t)
+}
+
+/// The line under the pinned sessions while one is dragged: let go above it,
+/// it is pinned.
+pub(super) struct PinsEnd {
+    /// How far under the top of the list's first row.
+    top: Pixels,
+    /// It makes way for the dragged row as the others do.
+    slide: Slide,
+    fade: Fade,
+}
+
+enum Fade {
+    In(Instant),
+    Out(Instant),
+}
+
+impl PinsEnd {
+    fn opacity(&self, cx: &App) -> f32 {
+        match self.fade {
+            Fade::In(start) => 1. - remaining(start, cx),
+            Fade::Out(start) => remaining(start, cx),
         }
-        let t = elapsed.as_secs_f32() / motion.duration_fast.as_secs_f32();
-        1. - motion.easing_move.sample(t)
     }
 }
 
@@ -495,7 +521,8 @@ impl SidebarView {
             .retain(|_, slide| slide.offset(cx) != Pixels::ZERO);
         self.moving
             .take_if(|it| matches!(it, Moving::Settling(_, slide) if slide.remaining(cx) <= 0.));
-        if !self.slides.is_empty() || matches!(self.moving, Some(Moving::Settling(..))) {
+        let marks = self.mark_pins_end(window, cx);
+        if !self.slides.is_empty() || matches!(self.moving, Some(Moving::Settling(..))) || marks {
             window.request_animation_frame();
         }
         let Some(Moving::Held(held)) = &mut self.moving else {
@@ -538,6 +565,73 @@ impl SidebarView {
         window.request_animation_frame();
     }
 
+    /// Where the pinned sessions end, if the lifted row can be pinned.
+    fn pins_end_top(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        self.held().filter(|held| held.blocked.is_none())?;
+        let (id, to) = self.list.lifted()?;
+        self.list.row(id).filter(|row| row.can_pin())?;
+        let (start, own) = self.list.lifted_among()?;
+        let end = start + own + usize::from(to != Spot::Automatic);
+        Some(self.heights(window, cx)[..end].iter().copied().sum())
+    }
+
+    /// Keeps the line under the pinned sessions where they end while one is
+    /// dragged. Returns whether it is in motion.
+    fn mark_pins_end(&mut self, window: &Window, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let top = self.pins_end_top(window, cx);
+        self.pins_end = match (self.pins_end.take(), top) {
+            (Some(mut line), Some(top)) if matches!(line.fade, Fade::In(_)) => {
+                if line.top != top {
+                    let from = line.top - top + line.slide.offset(cx);
+                    line.slide = Slide { from, start: now };
+                    line.top = top;
+                }
+                Some(line)
+            }
+            (_, Some(top)) => Some(PinsEnd {
+                top,
+                slide: Slide {
+                    from: Pixels::ZERO,
+                    start: now,
+                },
+                fade: Fade::In(now),
+            }),
+            (Some(mut line), None) => {
+                if matches!(line.fade, Fade::In(_)) {
+                    line.fade = Fade::Out(now);
+                }
+                Some(line).filter(|line| line.opacity(cx) > 0.)
+            }
+            (None, None) => None,
+        };
+        (self.pins_end.as_ref())
+            .is_some_and(|line| line.slide.remaining(cx) > 0. || line.opacity(cx) < 1.)
+    }
+
+    pub(super) fn render_pins_end(&self, cx: &App) -> Option<AnyElement> {
+        let line = self.pins_end.as_ref()?;
+        let top = line.top + self.scroll.offset().y + line.slide.offset(cx);
+        let rule = div()
+            .id("pins-end")
+            .test_support()
+            .absolute()
+            .left_0()
+            .w_full()
+            .top(top)
+            .px_2()
+            .opacity(line.opacity(cx))
+            .child(Separator::horizontal_dashed().color(cx.theme().ring));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(rule)
+                .into_any_element(),
+        )
+    }
+
     /// Puts the lifted row down where the list shows it.
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(Moving::Held(held)) = self.moving.take_if(|it| matches!(it, Moving::Held(_)))
@@ -562,6 +656,7 @@ impl SidebarView {
     /// The sidebar's layout changed: no row is under the pointer once the
     /// rows are gone, nor held by it, as nothing hears it let go.
     pub(super) fn leave_rows(&mut self, cx: &mut Context<'_, Self>) {
+        self.pins_end = None;
         self.slides.clear();
         self.hover = None;
         self.draft_hover = None;
