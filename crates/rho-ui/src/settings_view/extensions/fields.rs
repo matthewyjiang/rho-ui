@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{
     message, path_row, problem,
-    review::{permissions, CHECKS, CHECKS_VALUE},
+    review::{permissions, CHECKS, CHECKS_VALUE, CONNECTS, FILE},
     ExtensionEntry, ExtensionWrite, Section, Status, Target,
 };
 use crate::{
@@ -59,6 +59,9 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
     }
     let mut facts = Section::named("What it may do");
     if let Some(d) = &entry.definition {
+        if !d.git_hosts.is_empty() {
+            facts = facts.item(fact(CONNECTS, permissions(&d.git_hosts)));
+        }
         facts = facts.items([
             fact("Runs", permissions(&d.runs)),
             fact("Writes to", permissions(&d.writes)),
@@ -72,8 +75,9 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
     if let Some(d) = &entry.definition {
         facts = facts.item(fact("Version", d.version.clone()));
     }
+    facts = facts.item(fact("Name in commands", entry.id.clone()));
     for (name, path) in [
-        ("File", entry.path.as_ref()),
+        (FILE, entry.path.as_ref()),
         ("Settings file", entry.settings.as_ref().map(|s| &s.path)),
     ] {
         if let Some(path) = path.cloned() {

@@ -15,8 +15,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, App, Context, Div, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    div, prelude::FluentBuilder as _, App, Context, Div, Entity, InteractiveElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
@@ -46,6 +46,18 @@ impl Target {
         self.configured.update(cx, |state, cx| {
             state.change_extension(&self.spot.machine, &self.daemon, write, cx);
         });
+    }
+
+    /// Turns a built-in one on. It is Rho's own code, so there is nothing to
+    /// review.
+    fn enable(&self, entry: &ExtensionEntry, cx: &mut App) {
+        if let Some(revision) = entry.revision.clone() {
+            let workspace = self.spot.workspace.clone();
+            self.send(
+                ExtensionWrite::Approval(Approval::enable(workspace, entry.id.clone(), revision)),
+                cx,
+            );
+        }
     }
 
     fn disable(&self, id: String, cx: &mut App) {
@@ -221,15 +233,21 @@ fn list(
     view: &WeakEntity<SettingsView>,
 ) -> Vec<Section> {
     let mut groups = vec![Section::new().item(message(
-        "Small scripts that add to what Rho does. They only run once you turn them on.".into(),
+        "Small scripts that add to what Rho does. Extensions you add stay off until you turn them on."
+            .into(),
     ))];
     if entries.is_empty() {
         groups.push(Section::new().item(nothing("No extensions yet")));
     }
-    for (origin, title) in [
-        (ExtensionOrigin::User, "Yours"),
-        (ExtensionOrigin::Project, "From this project"),
-        (ExtensionOrigin::Unknown, "Other"),
+    for (origin, title, about) in [
+        (ExtensionOrigin::User, "Yours", None),
+        (ExtensionOrigin::Project, "From this project", None),
+        (ExtensionOrigin::Unknown, "Other", None),
+        (
+            ExtensionOrigin::BuiltIn,
+            "Built in",
+            Some("Included with Rho and on by default."),
+        ),
     ] {
         let rows = entries
             .iter()
@@ -237,7 +255,11 @@ fn list(
             .map(|entry| row(entry, target, view))
             .collect::<Vec<_>>();
         if !rows.is_empty() {
-            groups.push(Section::named(title).items(rows));
+            groups.push(
+                Section::named(title)
+                    .when_some(about, Section::description)
+                    .items(rows),
+            );
         }
     }
     groups
@@ -292,7 +314,8 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
             under = under.child(div().text_color(theme.danger).child(problem));
         }
         if entry.install.is_some()
-            || matches!(entry.status, Status::Disabled | Status::Enabled)
+            || (entry.origin != ExtensionOrigin::BuiltIn
+                && matches!(entry.status, Status::Disabled | Status::Enabled))
             || (entry.settings.is_some() && needs_review(&entry.status))
         {
             let (view, id, name, spot) = (
@@ -358,7 +381,9 @@ fn control(entry: &ExtensionEntry, target: &Target, cx: &App) -> Div {
                     locked
                 })
                 .on_click(move |on, window, cx| {
-                    if *on {
+                    if *on && entry.origin == ExtensionOrigin::BuiltIn {
+                        target.enable(&entry, cx);
+                    } else if *on {
                         review::ask(&entry, &target, window, cx);
                     } else {
                         target.disable(entry.id.clone(), cx);
