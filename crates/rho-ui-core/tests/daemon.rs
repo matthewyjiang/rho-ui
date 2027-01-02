@@ -10,8 +10,8 @@ use rho_ui_core::{
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
         tree_start, tree_turn, AgentMethods, Answers, BotMethods, Delivered, DeviceMethods,
-        FakeDaemon, JobLists, MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod,
-        Script, SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
+        FakeDaemon, JobLists, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script,
+        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
         LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
@@ -51,10 +51,7 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents) {
 /// read of them.
 #[test]
 fn linking_linked_machines_again_keeps_their_grants() {
-    let linking = || Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    };
+    let linking = || Script::default();
     let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
     workstation.link_with(&mac);
     block_on(async {
@@ -88,10 +85,7 @@ fn linking_linked_machines_again_keeps_their_grants() {
 /// they were apart, counts: linking again would reset what it allows.
 #[test]
 fn a_half_kept_link_counts_as_linked() {
-    let linking = || Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    };
+    let linking = || Script::default();
     let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
     let mac_is = DaemonIdentity::new(mac.daemon_id(), mac.machine_name());
     let online = LinkState::Online {
@@ -831,30 +825,20 @@ fn pull_request_refusals_read_as_what_they_are() {
     });
 }
 
-/// A daemon from before paired devices reads as one that serves none, and
-/// a machine without a bridge as such, with the daemon's word on what to
-/// run, for every device call.
+/// A machine without a bridge reads as such, with the daemon's word on what
+/// to run, for every device call.
 #[test]
 fn device_refusals_read_as_what_they_are() {
-    let refusals = |methods: DeviceMethods| {
-        let fake = FakeDaemon::start(Script {
-            devices: methods,
-            ..Script::default()
-        });
-        block_on(async {
-            let (daemon, _events) = connect(&fake).await;
-            [
-                daemon.devices().await.expect_err("no list"),
-                daemon.pair_device().await.expect_err("no pairing"),
-                daemon.revoke_device("phone").await.expect_err("no revoke"),
-            ]
-        })
-    };
-    assert_eq!(
-        refusals(DeviceMethods::Missing),
-        [const { DeviceError::Unserved }; 3]
-    );
-    for refusal in refusals(DeviceMethods::Served) {
+    let fake = FakeDaemon::start(Script::default());
+    let refusals = block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        [
+            daemon.devices().await.expect_err("no list"),
+            daemon.pair_device().await.expect_err("no pairing"),
+            daemon.revoke_device("phone").await.expect_err("no revoke"),
+        ]
+    });
+    for refusal in refusals {
         assert!(
             matches!(&refusal, DeviceError::NoBridge(message) if !message.is_empty()),
             "no bridge, not {refusal:?}"
@@ -864,8 +848,7 @@ fn device_refusals_read_as_what_they_are() {
 
 /// The hello says whether the machine sends push. Off the bridge, as over
 /// the daemon's socket, push is refused as the connection's being no
-/// device's, whether or not push is set up; a daemon from before paired
-/// devices reads as one from before push.
+/// device's, whether or not push is set up.
 #[test]
 fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
     let registration = DevicePushRegisterParams::new(
@@ -873,10 +856,9 @@ fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
         PushEnvironment::Sandbox,
         "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
     );
-    for (methods, sends, refused) in [
-        (DeviceMethods::Served, true, PushError::NotABridgeDevice),
-        (DeviceMethods::NoPush, false, PushError::NotABridgeDevice),
-        (DeviceMethods::Missing, false, PushError::Unserved),
+    for (methods, sends) in [
+        (DeviceMethods::Served, true),
+        (DeviceMethods::NoPush, false),
     ] {
         let fake = FakeDaemon::start(Script {
             devices: methods,
@@ -887,10 +869,14 @@ fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
             assert_eq!(daemon.info().sends_push(), sends, "{methods:?}");
             assert_eq!(
                 daemon.register_push(&registration).await,
-                Err(refused.clone()),
+                Err(PushError::NotABridgeDevice),
                 "{methods:?}"
             );
-            assert_eq!(daemon.unregister_push().await, Err(refused), "{methods:?}");
+            assert_eq!(
+                daemon.unregister_push().await,
+                Err(PushError::NotABridgeDevice),
+                "{methods:?}"
+            );
         });
     }
 }
@@ -1394,7 +1380,7 @@ fn no_linked_folder_is_asked_of_a_daemon_that_would_take_its_own() {
 /// machine's session started by that one's address, in the list and in its
 /// job. Its list's first page carries the sessions its own started on
 /// linked machines, however many pages follow, and it lists those machines
-/// with how each link is doing. One from before names none of it.
+/// with how each link is doing.
 #[test]
 fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
     let workstation = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
@@ -1451,13 +1437,6 @@ fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
             panic!("one link: {links:?}")
         };
         assert_eq!((&link.machine, link.state.clone()), (&workstation, asleep));
-    });
-
-    let older = FakeDaemon::start(Script::default());
-    block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        assert_eq!(daemon.info().identity(), None);
-        assert!(daemon.links().await.unwrap().is_empty(), "not asked");
     });
 }
 

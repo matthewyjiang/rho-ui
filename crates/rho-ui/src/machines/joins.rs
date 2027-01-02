@@ -5,7 +5,7 @@
 //! token is then kept as any bridge machine's, in the keychain and the
 //! settings.
 //!
-//! A machine asleep, or on a Rho that takes no vouch, waits, across runs:
+//! A machine asleep, or on a Rho to update, waits, across runs:
 //! [`JoinStore`] keeps those under [`Key::PendingJoins`].
 //!
 //! Each round that adds a machine says so in a toast ([`JoinToast`]),
@@ -176,7 +176,7 @@ impl JoinToast {
         let mut lines = waiting(NotAdded::Asleep, "adds when it connects.");
         lines.extend(waiting(
             NotAdded::NeedsUpdate,
-            "adds once it runs Rho 3.19.",
+            "will be added once Rho is updated.",
         ));
         Some(Self {
             id: format!("join-added-{via}").into(),
@@ -268,8 +268,6 @@ impl JoinToast {
 pub(crate) enum ViaJoin {
     /// Waiting for the machine's links to be read.
     Starting,
-    /// Its Rho vouches for no device: update it there.
-    NeedsUpdate,
     /// Under way.
     Running(Join, HashMap<DaemonId, JoinIssue>),
 }
@@ -293,7 +291,7 @@ impl ViaJoin {
     pub(crate) fn issue(&self, id: &DaemonId) -> Option<&JoinIssue> {
         match self {
             Self::Running(_, refusals) => refusals.get(id),
-            _ => None,
+            Self::Starting => None,
         }
     }
 }
@@ -327,28 +325,6 @@ impl Machines {
             }
         }
         cx.notify();
-    }
-
-    /// A socket host which didn't recognise the client may have just updated.
-    pub(super) fn resume_socket_join(&mut self, via: &MachineId) {
-        #[cfg(not(target_family = "wasm"))]
-        if matches!(
-            self.get(via).map(|machine| &machine.target),
-            Some(rho_ui_core::DaemonTarget::Bridge(_))
-        ) {
-            return;
-        }
-        if let Some(ViaJoin::Running(join, _)) = self.joins.get_mut(via) {
-            let retry: Vec<_> = join
-                .rows()
-                .iter()
-                .filter(|row| row.step == JoinStep::NotAdded(NotAdded::PairDirectly))
-                .map(|row| row.machine.id.clone())
-                .collect();
-            for machine in retry {
-                join.try_again(&machine);
-            }
-        }
     }
 
     /// Adds the machines `via` is linked with, through it, once its links
@@ -400,9 +376,6 @@ impl Machines {
             .joins
             .entry(via.clone())
             .or_insert_with(|| ViaJoin::running(Join::resume(JoinStore::saved(via, cx))));
-        if matches!(entry, ViaJoin::NeedsUpdate) {
-            *entry = ViaJoin::running(Join::default());
-        }
         if let ViaJoin::Running(join, _) = entry {
             join.include(selected);
         }
@@ -483,13 +456,7 @@ impl Machines {
             return;
         };
         if matches!(entry, ViaJoin::Starting) {
-            let join = Join::new(&links, &known);
-            if !join.rows().is_empty() && !daemon.info().joins_once() {
-                *entry = ViaJoin::NeedsUpdate;
-                cx.notify();
-                return;
-            }
-            *entry = ViaJoin::running(join);
+            *entry = ViaJoin::running(Join::new(&links, &known));
         }
         let ViaJoin::Running(join, _) = entry else {
             return;
@@ -506,19 +473,10 @@ impl Machines {
     }
 }
 
-/// Before rho#2708 an unpaired socket client cannot get a code even
-/// by turning on the host's listener.
-#[cfg(not(target_family = "wasm"))]
-fn needs_socket_update(version: &str) -> bool {
-    const SOCKET_INTRODUCTIONS: semver::Version = semver::Version::new(3, 32, 0);
-    semver::Version::parse(version).is_ok_and(|v| v < SOCKET_INTRODUCTIONS)
-}
-
 #[cfg(not(target_family = "wasm"))]
 async fn join_failure(
     error: rho_ui_core::AddFailure,
     daemon: &Daemon,
-    socket_version: Option<&str>,
     name: &str,
 ) -> (NotAdded, Option<JoinIssue>) {
     use rho_ui_core::AddFailure;
@@ -526,9 +484,6 @@ async fn join_failure(
         AddFailure::TooOld(_) => NotAdded::Failed("Rho update required".to_owned()),
         AddFailure::Registered(address) => {
             NotAdded::Failed(format!("Another machine already uses {address}"))
-        }
-        AddFailure::NoBridge(_) if socket_version.is_some_and(needs_socket_update) => {
-            NotAdded::PairDirectly
         }
         AddFailure::NoBridge(_) => {
             let issue = match daemon.devices().await {
@@ -587,12 +542,12 @@ fn add(
         return;
     }
     let client = ClientId::get(cx);
-    let (trusted, socket_version) = match cx.global::<Settings>().machine(via.as_str()) {
+    let trusted = match cx.global::<Settings>().machine(via.as_str()) {
         Some(RemoteMachine {
             reach: Reach::Bridge { trusted, .. },
             ..
-        }) => (trusted.clone(), None),
-        _ => (Vec::new(), Some(daemon.info().version().to_owned())),
+        }) => trusted.clone(),
+        _ => Vec::new(),
     };
     let (via, daemon) = (via.clone(), daemon.clone());
     cx.spawn(async move |this, cx| {
@@ -609,11 +564,9 @@ fn add(
             let added = if let Some((added, original)) = unkept {
                 networks = original;
                 Ok(added)
-            } else if daemon.info().joins_once() {
+            } else {
                 let registered = cx.update(|cx| registered_addresses(cx));
                 add_through_checked(&daemon, &link, &client, &name, &networks, &registered).await
-            } else {
-                Err(NotAdded::PairDirectly.into())
             };
             let mut issue = None;
             let outcome = match added {
@@ -629,8 +582,7 @@ fn add(
                     kept.map(|_| ()).map_err(|why| not_added(&why))
                 }
                 Err(error) => {
-                    let (why, detail) =
-                        join_failure(error, &daemon, socket_version.as_deref(), &link.name).await;
+                    let (why, detail) = join_failure(error, &daemon, &link.name).await;
                     issue = detail;
                     Err(why)
                 }
@@ -740,12 +692,6 @@ fn keep(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_an_older_socket_host_needs_an_update_when_no_bridge_is_set_up() {
-        assert!(needs_socket_update("3.31.0"));
-        assert!(!needs_socket_update("3.32.0"));
-    }
 
     fn identity(n: u8, name: &str) -> DaemonIdentity {
         let id =

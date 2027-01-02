@@ -41,7 +41,7 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::{open, open_on, open_switch};
+pub(crate) use dialog::{open, open_switch};
 pub(crate) use row::{Item, OlderFix, Row, RowState};
 use run::{Run, Stage};
 pub(crate) use switch::{followed, label, SwitchState};

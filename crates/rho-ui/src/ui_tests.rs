@@ -11588,8 +11588,9 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.click("add-machine");
     add_setup::leave_setup(&mut ui);
     ui.wait_until("the box's sessions", |window, _, _| {
-        is_visible(window, "session-box-s1") && is_visible(window, "remove-machine-box")
+        is_visible(window, "session-box-s1")
     });
+    sync::reveal(&mut ui, "remove-machine-box");
     ui.cx.update(|cx| {
         let hosts: Vec<String> = cx
             .global::<Settings>()
@@ -11744,6 +11745,7 @@ fn a_model_setting_picks_from_the_daemons_models() {
             model: model.to_owned(),
         }))
     };
+    sync::reveal(&mut ui, picker);
     ui.wait_until("the default model picked", shows("Small"));
 
     // Opens the picker and clicks `model`'s row once it is listed.

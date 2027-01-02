@@ -238,13 +238,6 @@ impl Joins {
 
 #[uniffi::export]
 impl Client {
-    /// Whether connected machine `machine`'s daemon links with other machines
-    /// (`mesh`, rho 3.16 on). Disconnected or unknown machines read as false.
-    pub fn links_machines(&self, machine: &str) -> bool {
-        self.daemon(machine)
-            .is_ok_and(|daemon| daemon.info().links_machines())
-    }
-
     /// The daemon ID of `machine`, if it has connected or its persisted ID was
     /// registered via [`Self::remember_daemon_id`].
     pub fn machine_daemon_id(&self, machine: &str) -> Option<String> {

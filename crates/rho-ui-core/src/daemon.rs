@@ -560,21 +560,6 @@ impl DaemonInfo {
         self.identity.as_ref()
     }
 
-    /// Whether it links with other machines' daemons (`mesh`, rho 3.16 on),
-    /// and so lists them ([`Daemon::links`]) and the sessions its own
-    /// started on them.
-    pub fn links_machines(&self) -> bool {
-        self.features.contains(&DaemonFeature::Mesh)
-    }
-
-    /// Whether it changes only the parts of a linked machine's grant a
-    /// change names (`rho/mesh/grant/update`, rho 3.17 on). An earlier
-    /// daemon sets a whole grant, so one with a mode Rho UI doesn't know
-    /// can't be changed there.
-    pub fn updates_grants(&self) -> bool {
-        self.features.contains(&DaemonFeature::GrantUpdates)
-    }
-
     /// Whether it keeps each session's ended background work and lists it
     /// (`ended_background`, rho 3.14 on).
     pub(crate) fn keeps_ended_background(&self) -> bool {

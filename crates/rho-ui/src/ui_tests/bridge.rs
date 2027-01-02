@@ -6,12 +6,12 @@
 
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate, MeshMethods},
+    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate},
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
 use super::add_setup::leave_setup;
-use super::machines::{inspect_machine, open_add_machine};
+use super::machines::{inspect_machine, open_add_machine, show_machine_list};
 use super::updates::offer_app_update;
 use super::*;
 use crate::{machines::Reach, web_gaps::Gap};
@@ -23,9 +23,8 @@ const ADDED: &str = "127.0.0.1";
 /// The ID of the bridge machine the settings list.
 const DEVBOX: &str = "devbox";
 
-/// The app, with a workstation reached over ssh (a fake daemon's socket in
-/// its place) and `bridged` machines, which reach `bridge`'s fake daemon,
-/// `remote`, on the Machines page.
+/// The app, on the Machines page. `bridge`'s fake daemon is `remote`, which
+/// a listed `workstation` reaches as over ssh.
 struct Rig {
     ui: Harness,
     bridge: FakeBridge,
@@ -51,7 +50,7 @@ enum Opens {
 
 fn open(
     name: &'static str,
-    bridged: impl FnOnce(&FakeBridge) -> Vec<RemoteMachine>,
+    listed: impl FnOnce(&FakeBridge) -> Vec<RemoteMachine>,
     keychain: Keychain,
     opens: Opens,
     remote: FakeDaemon,
@@ -62,9 +61,7 @@ fn open(
     };
     let bridge = FakeBridge::set_up(&remote, TOKEN);
     let mut settings = Settings::default();
-    settings.machines = std::iter::once(RemoteMachine::new("workstation"))
-        .chain(bridged(&bridge))
-        .collect();
+    settings.machines = listed(&bridge);
     let mut ui = Harness::open_with(
         name,
         local.target(),
@@ -80,6 +77,7 @@ fn open(
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    show_machine_list(&mut ui);
     match opens {
         Opens::AddForm => open_add_machine(&mut ui),
         Opens::Devbox(shown) => {
@@ -283,26 +281,13 @@ fn a_token_of_this_devices_own_is_ended_as_it_goes() {
         |_| Vec::new(),
         Keychain::memory(),
         Opens::AddForm,
-        FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        }),
+        FakeDaemon::start(Script::default()),
     );
-    // Its daemon is devbox's.
-    ui.cx.update(|cx| {
-        crate::settings::update(cx, |settings| settings.machines.clear());
-    });
-    ui.wait_until("the workstation gone", |_, cx, _| {
-        let workstation = MachineId::remote("workstation");
-        crate::machines::KnownDaemons::of(&workstation, cx).is_none()
-    });
     let code = || bridge.pairing_code(bridge.address().as_str(), DEVBOX);
     choose_reach(&mut ui, "Pairing code");
     paste_into(&mut ui, "new-machine-paste", &code());
     ui.click("add-machine");
     leave_setup(&mut ui);
-    // Beside the list, its settings need no scrolling to.
-    ui.click("machines-view-list");
     wait_connected(&mut ui, DEVBOX);
     let added = bridge.devices();
     assert_eq!(added.len(), 2, "{added:?}");
@@ -363,10 +348,7 @@ fn a_token_that_will_stay_is_said_before_the_removal() {
 /// nor leave the one its code got behind there.
 #[test]
 fn a_bridge_cant_add_the_same_machine_again() {
-    let remote = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     let id = remote.daemon_id();
     let Rig {
         mut ui,
@@ -375,7 +357,7 @@ fn a_bridge_cant_add_the_same_machine_again() {
         remote: _remote,
     } = open(
         "bridge-duplicate",
-        |_| Vec::new(),
+        |_| vec![RemoteMachine::new("workstation")],
         Keychain::memory(),
         Opens::AddForm,
         remote,

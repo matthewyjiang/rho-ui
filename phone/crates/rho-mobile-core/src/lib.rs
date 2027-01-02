@@ -56,7 +56,7 @@ pub use client::upload::{UploadError, UploadPart, UploadTicket};
 pub use client::{
     Client, Focus, InputReply, Machine, PromptKey, PushOwnership, UndoMove, WriteLease,
 };
-pub use devices::{PairedDevice, PairedDevices, PairingCode};
+pub use devices::{PairedDevice, PairingCode};
 pub use event::{ClientError, ClientEvent, ConnectionState, DetachReason, ListState, Resume};
 pub use handoff::{tokens_text, HandoffMode, HandoffModel, HandoffRow, HandoffStage};
 pub use image::{ImageError, ImageRef};

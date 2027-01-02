@@ -3,7 +3,7 @@
 //! with its own.
 
 use rho_ui_core::{
-    fake_daemon::{BotMethods, FakeCard, FakeSubject, MeshMethods, WORK_STARTED},
+    fake_daemon::{BotMethods, FakeCard, FakeSubject, WORK_STARTED},
     AwayReason, Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
     BotServer, DaemonIdentity, Folders, Grant, LinkState,
 };
@@ -17,7 +17,6 @@ use super::{
 pub(super) fn keeper() -> FakeDaemon {
     FakeDaemon::start(Script {
         bot: BotMethods::Served,
-        mesh: MeshMethods::Served,
         ..Script::default()
     })
 }
@@ -181,7 +180,6 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
 fn an_older_rho_is_offered_its_own_folders_alone() {
     let local = FakeDaemon::start(Script {
         bot: BotMethods::Alone,
-        mesh: MeshMethods::Served,
         ..Script::default()
     });
     let node0 = keeper();

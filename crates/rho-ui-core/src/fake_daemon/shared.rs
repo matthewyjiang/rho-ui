@@ -503,11 +503,7 @@ impl State {
     pub(super) fn shared_start(&mut self) -> Result<SharedSetup, RpcError> {
         self.shared_file()?;
         if self.shared.active.is_none() {
-            let machine = self
-                .mesh
-                .identity()
-                .expect("a machine that shares settings links machines")
-                .id;
+            let machine = self.mesh.identity().id;
             self.shared.starts += 1;
             self.shared.active = Some(Active {
                 writer: SharedWriter::new(machine, format!("start-{}", self.shared.starts)),

@@ -6,8 +6,17 @@ use crate::machine_icon::MachineIcon;
 
 use super::*;
 
+/// Shows the Machines page's list, where a connected machine has it open on
+/// the graph.
+pub(super) fn show_machine_list(ui: &mut Harness) {
+    let list = "machines-view-list";
+    ui.wait_until("the views", |window, _, _| is_visible(window, list));
+    ui.click(list);
+}
+
 /// Shows machine `id` in the Machines page's inspector, from its row.
 pub(super) fn inspect_machine(ui: &mut Harness, id: &str) {
+    show_machine_list(ui);
     let row = SharedString::from(format!("machine-row-{id}"));
     let name = SharedString::from(format!("machine-name-{id}"));
     ui.wait_until(&format!("{id}'s row"), |window, _, _| {
@@ -105,10 +114,10 @@ pub(super) fn open_sync(ui: &mut Harness) {
 #[test]
 fn the_page_fits_the_smallest_window() {
     use super::machine_graph::assert_revealed;
-    use super::machine_links::{chip, linking, node, open_machines};
+    use super::machine_links::{chip, node, open_machines};
     use gpui_kit::{point, ScrollDelta};
-    let local = FakeDaemon::start(linking());
-    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     let mut ui = open_machines(
         "machines-smallest",
@@ -212,6 +221,7 @@ fn the_list_picks_the_machine_the_inspector_shows() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    show_machine_list(&mut ui);
     let says = |window: &Window, id: &'static str| {
         window
             .try_find(id)
@@ -330,9 +340,7 @@ fn each_machines_fields_are_named_after_it() {
     ui.act(|window, cx| window.input("box", cx));
     ui.click("add-machine");
     super::add_setup::leave_setup(&mut ui);
-    ui.wait_until("the box's fields, in the inspector", |window, _, _| {
-        is_visible(window, "remove-machine-box")
-    });
+    super::sync::reveal(&mut ui, "remove-machine-box");
     ui.shot("added");
 
     let named = [
@@ -360,6 +368,7 @@ fn each_machines_fields_are_named_after_it() {
     });
 
     // This machine's name, emptied, goes back to "local", setting and field.
+    super::configured::scroll_page(&mut ui, super::configured::End::Top);
     inspect_machine(&mut ui, "local");
     click_label(&mut ui, "Name on local");
     ui.act(|window, cx| {

@@ -1,6 +1,6 @@
 use super::*;
 use nsh_base::alert_dialog;
-use rho_mobile_core::{PairedDevice, PairedDevices};
+use rho_mobile_core::PairedDevice;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Page {
@@ -145,7 +145,7 @@ impl Page {
                 };
                 let now = crate::rows::minute_clock();
                 let refresh = signal(false);
-                let list = signal(None::<Result<PairedDevices, ()>>);
+                let list = signal(None::<Result<Vec<PairedDevice>, ()>>);
                 effect(move || {
                     refresh.get();
                     let Some(machine) = self.current(live) else {
@@ -181,7 +181,7 @@ impl Page {
                         if self.revoking.with(|ids| ids.contains(&m.saved.id)) {
                             return sides(view()).child(pending());
                         }
-                        let mut rows = view().children(self.problem.get().map(message));
+                        let rows = view().children(self.problem.get().map(message));
                         if m.state != ConnectionState::Connected {
                             return rows.child(message("Not connected."));
                         }
@@ -193,26 +193,15 @@ impl Page {
                                     refresh.update(|v| *v = !*v)
                                 })),
                             Some(Ok(list)) => {
-                                if !list.revokes_on_the_bridge {
-                                    rows = rows.child(message(&format!(
-                                        "Update Rho on {}. A revoked device may still get in.",
-                                        m.saved.label
-                                    )));
-                                }
-                                if list.devices.is_empty() {
+                                if list.is_empty() {
                                     return rows.child(sides(
                                         row_title("No paired devices").text_color(quiet),
                                     ));
                                 }
-                                rows.children(list.devices.into_iter().map(move |device| {
+                                rows.children(list.into_iter().map(move |device| {
                                     let saved = m.saved.clone();
                                     device_row(device, now, move |d| {
-                                        self.confirm(
-                                            live,
-                                            saved.clone(),
-                                            Some((d, list.revokes_on_the_bridge)),
-                                            removed,
-                                        )
+                                        self.confirm(live, saved.clone(), Some(d), removed)
                                     })
                                 }))
                             }
@@ -226,7 +215,7 @@ impl Page {
         self,
         live: Live,
         machine: machines::SavedMachine,
-        device: Option<(PairedDevice, bool)>,
+        device: Option<PairedDevice>,
         removed: impl Fn(&str) + Copy + 'static,
     ) {
         if self.revoking.with(|ids| ids.contains(&machine.id)) {
@@ -242,18 +231,14 @@ impl Page {
                 format!("Sessions stay on {name}."),
                 "Remove",
             ),
-            Some((d, _)) if d.this_device => (
+            Some(d) if d.this_device => (
                 format!("Revoke this {DEVICE}?"),
                 format!("{name} will also be removed here."),
                 "Revoke",
             ),
-            Some((d, enforced)) => (
+            Some(d) => (
                 format!("Revoke {}?", d.name),
-                if *enforced {
-                    format!("{} will lose access to {name}.", d.name)
-                } else {
-                    format!("Update Rho on {name}. This device may still get in.")
-                },
+                format!("{} will lose access to {name}.", d.name),
                 "Revoke",
             ),
         };
@@ -273,7 +258,7 @@ impl Page {
                 }
                 self.problem.set(None);
                 let mut forget = true;
-                if let Some((d, _)) = device {
+                if let Some(d) = device {
                     self.revoking.update(|ids| {
                         ids.insert(id.clone());
                     });

@@ -359,12 +359,10 @@
 //!   `NotABridgeDevice` on a connection the bridge didn't open, as
 //!   `fake_daemon/devices.rs` says; each is refused as `BridgeNotSetUp`
 //!   until a bridge is set up. The hello names `push` unless
-//!   [`Script::devices`] is [`DeviceMethods::NoPush`]; with
-//!   [`DeviceMethods::Missing`] each answers `MethodNotFound`.
+//!   [`Script::devices`] is [`DeviceMethods::NoPush`].
 //! - `rho/mesh/*` link this daemon's machine with another fake daemon's,
-//!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is
-//!   [`MeshMethods::Served`]; with [`MeshMethods::JoinOnce`] it vouches
-//!   for devices too (`rho/device/vouch`).
+//!   as `fake_daemon/mesh.rs` says, and vouch for devices
+//!   (`rho/device/vouch`).
 //! - `rho/worktree/*` serve the folders a test puts in the worktree
 //!   directory (`fake_daemon/worktrees.rs`): only `prune` does if
 //!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
@@ -533,7 +531,7 @@ pub use mcp::{
 pub use mcp_login::{MCP_AUTHORIZE_URL, MCP_SIGN_IN_URL};
 pub use mcp_probe::{Probed, PROBE_TOOLS};
 pub use mcp_serve::delivered_at;
-pub use mesh::{GrantCall, MeshMethods};
+pub use mesh::GrantCall;
 pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY, NOTHING_TO_HAND_OFF};
 pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
@@ -869,8 +867,7 @@ pub struct Script {
     /// Whether the daemon serves host calls and terminals, or is from
     /// before rho 3.12 or 3.11.
     pub host: HostMethods,
-    /// Whether the daemon serves paired devices, or is from before them,
-    /// as it is too with a [`Self::host`] from before rho 3.12.
+    /// Whether push is set up for the daemon's paired devices.
     pub devices: DeviceMethods,
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
@@ -881,8 +878,6 @@ pub struct Script {
     /// Whether the daemon lists skills and changes the user's, or is from
     /// before that.
     pub skills: SkillMethods,
-    /// Whether the daemon links machines, or is from before that.
-    pub mesh: MeshMethods,
     /// Whether the daemon can keep its settings the same as other machines',
     /// or is from before that.
     pub shared_settings: SharedSettings,
@@ -5054,8 +5049,8 @@ impl State {
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
             commands: commands::FakeCommands::new(&script),
-            devices: devices::FakeDevices::new(script.devices, script.host),
-            mesh: mesh::FakeMesh::new(script.mesh),
+            devices: devices::FakeDevices::new(script.devices),
+            mesh: mesh::FakeMesh::new(),
             shared: FakeShared::new(script.shared_settings),
             mcp_serve: None,
             restart_at_prompt: false,

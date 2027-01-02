@@ -1,7 +1,7 @@
 use gpui_kit::{test::TestWindowExt as _, ClipboardItem};
 use rho_ui_core::{
     fake_bridge::FakeBridge,
-    fake_daemon::{Answers, FakeDaemon, GuestInstalls, MeshMethods, Script},
+    fake_daemon::{Answers, FakeDaemon, GuestInstalls, Script},
     GuestAccess,
 };
 
@@ -17,7 +17,6 @@ const ORIGIN: &str = "https://guests.example.com";
 fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness {
     let daemon = FakeDaemon::start(Script {
         guest,
-        mesh: MeshMethods::Served,
         ..Script::default()
     });
     daemon.save_session("another", std::path::Path::new("/w/b"), "Map the coast");

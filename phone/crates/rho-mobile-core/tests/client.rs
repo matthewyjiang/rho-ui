@@ -2414,10 +2414,7 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
     });
     for answers in [Answers::PromptAnswers, Answers::Steers] {
         let kept = matches!(answers, Answers::PromptAnswers);
-        let machine = Machine1::start(Script {
-            mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
-            ..Script::default()
-        });
+        let machine = Machine1::start(Script::default());
         let client = Client::new();
         client.connect(&machine.machine(TOKEN)).unwrap();
         block_on(async {

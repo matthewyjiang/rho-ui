@@ -3,7 +3,7 @@
 //! by `rho/device/revokes`), linking with every machine another is linked
 //! with (`rho/mesh/link_all`), and removing a machine from all of them
 //! (`rho/mesh/remove_everywhere`, listed as `removals`). What a linked
-//! machine that isn't connected, or whose Rho is older, is owed waits
+//! machine that isn't connected is owed waits
 //! until [`FakeDaemon::set_link`] shows the two online, as rho's outbox
 //! holds it.
 
@@ -15,7 +15,7 @@ use rho_protocol::{
     PendingRevoke, PendingRevokeState, RevokePendingOn, RpcError, VouchRefusal,
 };
 
-use super::{kept, link, lock, now, online, vouch_refused, with_vouches, Fake, Shared};
+use super::{kept, link, lock, now, online, with_vouches, Fake, Shared};
 use crate::fake_daemon::FakeDaemon;
 
 /// A revoke of a client a fake machine owes the linked machines that have
@@ -53,10 +53,9 @@ fn links_of(machine: &Shared) -> Vec<(DaemonIdentity, Option<Shared>, LinkState)
         .collect()
 }
 
-/// Whether `peer` takes what another machine owes it now: connected, on a
-/// Rho that knows join once.
+/// Whether `peer` takes what another machine owes it now: connected.
 fn takes_now(peer: Option<&Shared>, state: &LinkState) -> bool {
-    matches!(state, LinkState::Online { .. }) && peer.is_some_and(|peer| lock(peer).joins_once)
+    matches!(state, LinkState::Online { .. }) && peer.is_some()
 }
 
 /// Revokes `client` on `machine`'s bridge: the names of the devices it held.
@@ -93,11 +92,8 @@ impl Fake {
     pub(in crate::fake_daemon) fn revoke_everywhere(
         &self,
         params: &DeviceRevokeEverywhereParams,
-    ) -> Result<DeviceRevokeEverywhereResponse, RpcError> {
-        let machine = self
-            .lock()
-            .mesh
-            .served(rho_protocol::DEVICE_REVOKE_EVERYWHERE)?;
+    ) -> DeviceRevokeEverywhereResponse {
+        let machine = self.lock().mesh.machine();
         let revoked = revoke_on(&machine, &params.client_id);
         let links = links_of(&machine);
         let mut pending = Vec::new();
@@ -118,24 +114,21 @@ impl Fake {
             });
         }
         let told = links.into_iter().map(|(identity, ..)| identity).collect();
-        Ok(DeviceRevokeEverywhereResponse::new(revoked, told))
+        DeviceRevokeEverywhereResponse::new(revoked, told)
     }
 
     /// Answers `rho/device/revokes`: each revoke owed, with why each
     /// machine has yet to take it.
-    pub(in crate::fake_daemon) fn revokes(&self) -> Result<DeviceRevokesResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::DEVICE_REVOKES)?;
+    pub(in crate::fake_daemon) fn revokes(&self) -> DeviceRevokesResponse {
+        let machine = self.lock().mesh.machine();
         let links = links_of(&machine);
         let state_of = |id: &DaemonId| {
-            let Some((_, peer, state)) = links.iter().find(|(identity, ..)| identity.id == *id)
-            else {
+            let Some((.., state)) = links.iter().find(|(identity, ..)| identity.id == *id) else {
                 return PendingRevokeState::Unlinked { since: now() };
             };
             match state {
                 LinkState::Unlinked { since } => PendingRevokeState::Unlinked { since: *since },
-                _ if !peer.as_ref().is_some_and(|peer| lock(peer).joins_once) => {
-                    PendingRevokeState::NeedsUpdate
-                }
+                LinkState::NeedsUpdate { .. } => PendingRevokeState::NeedsUpdate,
                 link => PendingRevokeState::Waiting { link: link.clone() },
             }
         };
@@ -164,7 +157,7 @@ impl Fake {
                 PendingRevoke::new(client, at, pending_on).with_device(device)
             })
             .collect();
-        Ok(DeviceRevokesResponse::new(revokes))
+        DeviceRevokesResponse::new(revokes)
     }
 
     /// Answers `rho/device/revokes/dismiss`: forgets a revoke owed to a
@@ -172,16 +165,13 @@ impl Fake {
     pub(in crate::fake_daemon) fn dismiss_revoke(
         &self,
         params: &DeviceRevokesDismissParams,
-    ) -> Result<DeviceRevokesDismissResponse, RpcError> {
-        let machine = self
-            .lock()
-            .mesh
-            .served(rho_protocol::DEVICE_REVOKES_DISMISS)?;
+    ) -> DeviceRevokesDismissResponse {
+        let machine = self.lock().mesh.machine();
         let linked = links_of(&machine).into_iter().any(|(identity, _, state)| {
             identity.id == params.machine && !matches!(state, LinkState::Unlinked { .. })
         });
         if linked {
-            return Ok(DeviceRevokesDismissResponse::was_not_listed());
+            return DeviceRevokesDismissResponse::was_not_listed();
         }
         let mut machine = lock(&machine);
         let mut dismissed = false;
@@ -193,11 +183,11 @@ impl Fake {
             }
         }
         machine.owed_revokes.retain(|owed| !owed.pending.is_empty());
-        Ok(if dismissed {
+        if dismissed {
             DeviceRevokesDismissResponse::dismissed()
         } else {
             DeviceRevokesDismissResponse::was_not_listed()
-        })
+        }
     }
 
     /// Answers `rho/mesh/link_all` as rho 3.19 does: the linked machine
@@ -207,7 +197,7 @@ impl Fake {
         &self,
         params: &MeshLinkAllParams,
     ) -> Result<MeshLinkAllResponse, RpcError> {
-        let machine = self.lock().mesh.served(rho_protocol::MESH_LINK_ALL)?;
+        let machine = self.lock().mesh.machine();
         let (this, via, via_identity) = {
             let mut guard = lock(&machine);
             let this = guard.identity.id.clone();
@@ -220,12 +210,6 @@ impl Fake {
                 "no fake daemon is that machine",
             )
         })?;
-        if !lock(&via).joins_once {
-            return Err(vouch_refused(
-                &VouchRefusal::NeedsUpdate,
-                &format!("{} needs rho 3.19 to vouch for a link", via_identity.name),
-            ));
-        }
         let via_id = lock(&via).identity.id.clone();
         let mine: Vec<DaemonId> = links_of(&machine)
             .into_iter()
@@ -250,7 +234,6 @@ impl Fake {
                 Some(_) if !matches!(state, LinkState::Online { .. }) => {
                     refused(VouchRefusal::Unavailable { state })
                 }
-                Some(peer) if !lock(&peer).joins_once => refused(VouchRefusal::NeedsUpdate),
                 Some(peer) => {
                     // Bound first: `link` takes the peer's lock again.
                     let refusal = lock(&peer).refusal_of(&via_id);
@@ -286,10 +269,7 @@ impl Fake {
         &self,
         params: &MeshRemoveEverywhereParams,
     ) -> Result<MeshRemoveEverywhereResponse, RpcError> {
-        let machine = self
-            .lock()
-            .mesh
-            .served(rho_protocol::MESH_REMOVE_EVERYWHERE)?;
+        let machine = self.lock().mesh.machine();
         let (this, removed) = {
             let mut guard = lock(&machine);
             let this = guard.identity.id.clone();
@@ -340,12 +320,8 @@ pub(super) fn removals(machine: &Shared) -> Vec<PendingRemoval> {
         .collect()
 }
 
-/// Hands `to` what `from` owes it, now that the two are connected and
-/// `to` knows join once: each revoke, then each removal.
+/// Hands `to` what `from` owes it, now that the two are connected: each revoke, then each removal.
 pub(super) fn deliver(from: &Shared, to: &Shared) {
-    if !lock(to).joins_once {
-        return;
-    }
     let to_id = lock(to).identity.id.clone();
     let (revokes, removals) = {
         let mut from = lock(from);

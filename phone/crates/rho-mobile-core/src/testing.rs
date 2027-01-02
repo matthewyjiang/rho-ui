@@ -9,8 +9,8 @@ use std::{path::PathBuf, sync::Mutex};
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{
-        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, MeshMethods, NextHandoff, Pose,
-        Recording, RuntimeMethods, Script, SessionLists, Started, StreamPart, LEAD_CARDS,
+        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, NextHandoff, Pose, Recording,
+        RuntimeMethods, Script, SessionLists, Started, StreamPart, LEAD_CARDS,
     },
     AwayReason, LinkState, Origin, SessionId, VouchSetting,
 };
@@ -167,10 +167,7 @@ impl FakeMachine {
     /// If the OS refuses a temporary directory, a socket or a thread.
     #[uniffi::constructor]
     pub fn start_join_once(name: &str) -> Self {
-        let machine = Self::with(Script {
-            mesh: MeshMethods::JoinOnce,
-            ..Script::default()
-        });
+        let machine = Self::with(Script::default());
         machine.daemon.name_machine(name);
         machine
     }

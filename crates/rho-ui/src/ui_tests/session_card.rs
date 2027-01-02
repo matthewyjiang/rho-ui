@@ -50,7 +50,8 @@ fn every_state(home: &Path) -> Harness {
     }
     fake.start_session("starter", "agent", "Its agent", Started::Idle);
     fake.pose("agent", Pose::AsksStarter("Which grammar?"));
-    let node0 = DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID");
+    // No fake daemon's: those count up from 1.
+    let node0 = DaemonId::new("10000000-0000-4000-8000-000000000000").expect("a UUID");
     let grok = MachineStarter::new(node0, Some("grok".to_owned()));
     fake.start_for(grok, "mcp", "Started over MCP", Started::Idle);
     for id in ["works", "failed", "done", "queued"] {

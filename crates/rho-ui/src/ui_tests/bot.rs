@@ -3,8 +3,8 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, FakeCard, MeshMethods, NextHandoff, Pose, StreamPart, ANSWERED,
-        CARDS, REFUSED_BOT_TOKEN, REMINDED, WORK_STARTED,
+        BotMethods, Delivered, FakeCard, NextHandoff, Pose, StreamPart, ANSWERED, CARDS,
+        REFUSED_BOT_TOKEN, REMINDED, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
     DiscordMessage, HandoffState, Origin, RhoNotice,
@@ -25,7 +25,6 @@ pub(super) fn open_page(name: &'static str) -> Harness {
     let script = Script {
         bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
-        mesh: MeshMethods::Served,
         ..Script::default()
     };
     let mut ui = Harness::start(name, script);
@@ -2652,7 +2651,6 @@ fn a_new_session_starts_outside_the_folder_of_a_bot_not_known_yet() {
     let daemon = FakeDaemon::start(Script {
         bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
-        mesh: MeshMethods::Served,
         ..Script::default()
     });
     daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));

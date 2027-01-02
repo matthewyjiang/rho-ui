@@ -30,9 +30,9 @@ impl SettingsView {
         let mut best = HashMap::new();
         let mut peers = Vec::new();
         for via in super::links::machine_ids(cx) {
-            let Some(daemon) = self.machines.links.daemon(&via, cx) else {
+            if !self.machines.links.connected(&via, cx) {
                 continue;
-            };
+            }
             for link in machines.live_links(&via) {
                 if known.iter().any(|(_, id)| *id == link.machine) {
                     continue;
@@ -48,7 +48,6 @@ impl SettingsView {
                 let active = matches!(step, Some(JoinStep::Pending | JoinStep::Adding));
                 let rank = (
                     !active,
-                    !daemon.info().joins_once(),
                     link.vouch_accepted == Some(false),
                     !matches!(link.state, LinkState::Online { .. }),
                     step.is_some(),

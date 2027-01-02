@@ -46,7 +46,7 @@ const WIDTH_REMS: f32 = 30.;
 /// The dialog's content.
 struct LinkDialog {
     view: WeakEntity<SettingsView>,
-    /// The machines it may link: those whose Rho links machines, in the
+    /// The machines it may link: those connected, in the
     /// settings' order, each named as assistive technology names it.
     linkable: Vec<(MachineId, SharedString)>,
     from: Option<MachineId>,
@@ -91,7 +91,7 @@ pub(super) fn open(
     };
     let linkable: Vec<(MachineId, SharedString)> = machine_ids(cx)
         .into_iter()
-        .filter(|id| settings.read(cx).machines.links.links_machines(id, cx))
+        .filter(|id| settings.read(cx).machines.links.connected(id, cx))
         .map(|id| {
             let label = list::spoken_label(&id, cx).into();
             (id, label)

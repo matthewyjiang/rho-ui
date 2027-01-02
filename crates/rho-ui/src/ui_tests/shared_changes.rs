@@ -6,7 +6,7 @@
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
-        Compaction, FileTrouble, MeshMethods, PermissionClassifier, SharedSettings, COMPACT_TARGET,
+        Compaction, FileTrouble, PermissionClassifier, SharedSettings, COMPACT_TARGET,
         COMPACT_THRESHOLD, PERMISSION_CLASSIFIER,
     },
     shared_setup::{
@@ -822,7 +822,6 @@ fn model(model: &str) -> SettingValue {
 /// A machine in Supervised whose settings list the permission classifier.
 fn classified(classifier: Option<&str>) -> FakeDaemon {
     let fake = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
         shared_settings: SharedSettings::Served,
         permission_classifier: PermissionClassifier::Listed,
         ..Script::default()
@@ -1570,7 +1569,6 @@ fn a_value_kept_while_the_question_is_open_is_not_shared() {
 fn a_reset_to_bypass_says_what_it_allows() {
     let machine = || {
         FakeDaemon::start(Script {
-            mesh: MeshMethods::JoinOnce,
             shared_settings: SharedSettings::Served,
             default_mode: Some("bypass"),
             ..Script::default()
@@ -1620,7 +1618,6 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     const LINE: &str = "setting-compaction.compact_threshold_percent-line-0";
     let automatic = || {
         FakeDaemon::start(Script {
-            mesh: MeshMethods::JoinOnce,
             shared_settings: SharedSettings::Served,
             compaction: Compaction::Automatic,
             ..Script::default()

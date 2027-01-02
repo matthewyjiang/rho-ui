@@ -1,4 +1,4 @@
-//! Joining once (rho 3.19 on, `join_once`): a machine vouches for a device
+//! Joining once: a machine vouches for a device
 //! paired with it to the machines linked with it, revokes a device on every
 //! machine at once, links a new machine with every machine one is linked
 //! with, and removes a machine from every machine. Each call is a person's,
@@ -6,22 +6,13 @@
 //! [`crate::join`] drives a client's join, one machine at a time.
 
 use rho_protocol::{
-    methods, DaemonFeature, DaemonId, DaemonIdentity, DeviceClientId, DeviceRevokeEverywhereParams,
+    methods, DaemonId, DaemonIdentity, DeviceClientId, DeviceRevokeEverywhereParams,
     DeviceRevokesDismissParams, DeviceRevokesParams, DeviceVouchParams, JoinOutcome, JoinedMachine,
     MeshAcceptVouchedParams, MeshLinkAllParams, MeshRemoveEverywhereParams, PendingRevoke,
     VouchedPairing,
 };
 
-use super::{Daemon, DaemonInfo, DeviceError, MachineLink, MeshError};
-
-impl DaemonInfo {
-    /// Whether it vouches for devices and takes vouches, revokes a device
-    /// everywhere, and links or removes a machine everywhere (`join_once`,
-    /// rho 3.19 on).
-    pub fn joins_once(&self) -> bool {
-        self.features.contains(&DaemonFeature::JoinOnce)
-    }
-}
+use super::{Daemon, DeviceError, MachineLink, MeshError};
 
 /// Whether a machine accepts devices the machines linked with it vouch
 /// for.

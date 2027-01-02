@@ -5,7 +5,7 @@
 use gpui_kit::{point, ScrollDelta};
 use rho_ui_core::{
     agent_settings::SettingValue,
-    fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
+    fake_daemon::{FileTrouble, SharedSettings, COMPACT_THRESHOLD},
     shared_setup::{sync, Answer, Comparison, Daemons, Machine, Overview, Reach},
     AwayReason, Daemon, Folders, Grant, LinkState, MachineId,
 };
@@ -29,7 +29,6 @@ pub(super) fn mode(mode: &str) -> SettingValue {
 /// A machine that links others, and syncs settings if `shared` says so.
 pub(super) fn machine(shared: SharedSettings) -> FakeDaemon {
     FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
         shared_settings: shared,
         ..Script::default()
     })
