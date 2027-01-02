@@ -87,7 +87,10 @@ impl Permit {
 /// Rejects oversized input before spawning, or failure to start the thread.
 pub fn still(bytes: Vec<u8>) -> Result<Decode, Error> {
     crate::check(crate::Payload::Input, bytes.len(), crate::INPUT_LIMIT)?;
-    Decode::start(move |cancel, ready| crate::first_picture(&bytes, cancel, ready))
+    Decode::start(move |cancel, ready| {
+        progress::leave_out_thread();
+        crate::first_picture(&bytes, cancel, ready)
+    })
 }
 
 type Outcome = Result<Arc<Clip>, Error>;

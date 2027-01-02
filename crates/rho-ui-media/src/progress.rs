@@ -1,6 +1,7 @@
 //! What the slot's holder is doing, and how long each step took. A native
 //! call that never returns can't report itself, so say it before the call.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -24,6 +25,17 @@ static PROGRESS: Mutex<Progress> = Mutex::new(Progress {
     steps: Vec::new(),
     current: None,
 });
+
+thread_local! {
+    /// Whether this thread's steps are not the holder's.
+    static ASIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps what this thread does out of the record, as it decodes without the
+/// slot.
+pub(crate) fn leave_out_thread() {
+    ASIDE.set(true);
+}
 
 fn lock() -> MutexGuard<'static, Progress> {
     PROGRESS.lock().expect("decode progress lock")
@@ -87,6 +99,9 @@ pub(crate) fn begin() {
 }
 
 pub(crate) fn enter(stream: &'static str, name: &'static str) {
+    if ASIDE.get() {
+        return;
+    }
     lock().enter(stream, name, Instant::now());
 }
 
