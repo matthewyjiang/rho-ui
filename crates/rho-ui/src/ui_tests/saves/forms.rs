@@ -344,9 +344,9 @@ fn a_lost_save_of_a_server_is_settled() {
         "Key not stored: The connection dropped before Rho stored Authorization. Save again.",
     );
     shots(&mut ui, "key");
-    assert_eq!(ui.fake().asked_secret("keyed", KEY), None);
+    assert_eq!(ui.fake().stored_secret("keyed", KEY), None);
     SERVER.saves(&mut ui);
-    let stored = ui.fake().asked_secret("keyed", KEY);
+    let stored = ui.fake().stored_secret("keyed", KEY);
     assert_eq!(stored.as_deref(), Some("key one"));
     assert_eq!(url(&ui, "keyed"), "https://a2.test/mcp");
 
@@ -374,8 +374,8 @@ fn a_lost_save_of_a_server_is_settled() {
     );
     shots(&mut ui, "both");
     SERVER.saves(&mut ui);
-    assert_eq!(ui.fake().asked_secret("keyed", KEY), None);
-    let stored = ui.fake().asked_secret("keyed", "X-New");
+    assert_eq!(ui.fake().stored_secret("keyed", KEY), None);
+    let stored = ui.fake().stored_secret("keyed", "X-New");
     assert_eq!(stored.as_deref(), Some("key new"));
 
     // One that drops its key, whose deletion rho wasn't asked for.
@@ -385,7 +385,7 @@ fn a_lost_save_of_a_server_is_settled() {
     back(&mut ui);
     SERVER.says(&mut ui, "Old key not deleted");
     SERVER.saves(&mut ui);
-    assert_eq!(ui.fake().asked_secret("keyed", "X-New"), None);
+    assert_eq!(ui.fake().stored_secret("keyed", "X-New"), None);
 
     // It never landed.
     pick(&mut ui, "mcp-menu-keyed", "Edit…", "mcp-url");

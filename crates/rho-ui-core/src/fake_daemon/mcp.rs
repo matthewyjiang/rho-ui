@@ -7,7 +7,7 @@
 //! sources load. With [`McpStartup::NeedsKey`] the GitHub server waits for
 //! its stored secret [`MCP_GITHUB_SECRET`] instead, which it names in
 //! `missing_secrets`, until one is stored (`rho/mcp/secret/set`, kept
-//! where [`FakeDaemon::asked_secret`] reads) and a reload
+//! where [`FakeDaemon::stored_secret`] reads) and a reload
 //! (`rho/session/mcp/reload`) starts it again. With
 //! [`McpStartup::NeedsLogin`] it needs an OAuth sign-in instead, until it
 //! signs in (`fake_daemon/mcp_login.rs`).

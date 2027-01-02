@@ -41,7 +41,7 @@ use rho_protocol::{
     PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
     PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
     ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
-    RuntimeListParams, RuntimeListResponse, SecretAsk, Service, SessionAnswerParams,
+    RuntimeListParams, RuntimeListResponse, SecretAsks, Service, SessionAnswerParams,
     SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery, SessionBackgroundEndedParams,
     SessionBackgroundEndedResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
     SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
@@ -950,14 +950,9 @@ fn reply(answer: &InputAnswer) -> String {
 /// a timeout for "questions timeout", [`super::long_questions`] for
 /// "questions long", and one whose clock waits, as if
 /// behind an older request, for "questions queued"; a plan approval; or,
-/// for "secret", where the session's opener shows `secret_asks`,
-/// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`]; or, for
-/// "session secret", where it shows `session_secret_asks`,
+/// for "secret", where the session's opener shows `session_secret_asks`,
 /// [`super::SESSION_SECRET_NAME`] for the session's commands.
-fn other_ask(
-    prompt: &str,
-    secret_asks: super::SecretAsksShown,
-) -> Option<(Ask, Option<InputTimeout>)> {
+fn other_ask(prompt: &str, secret_asks: SecretAsks) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
             title: "Set up the tool".to_owned(),
@@ -998,18 +993,7 @@ fn other_ask(
             }),
             None,
         )),
-        "secret" if secret_asks.mcp => Some((
-            Ask::Secret(SecretAsk {
-                server: super::SECRET_SERVER.to_owned(),
-                name: super::SECRET_NAME.to_owned(),
-                reason: Some("To read the repo's pull requests".to_owned()),
-                destination: rho_protocol::SecretDestination::Http {
-                    url: "https://api.githubcopilot.com/mcp/".to_owned(),
-                },
-            }),
-            None,
-        )),
-        "session secret" if secret_asks.session => Some((
+        "secret" if secret_asks == SecretAsks::Shown => Some((
             Ask::SessionSecret(SessionSecretAsk::new(
                 super::SESSION_SECRET_NAME,
                 Some("Exa API key, to store for the exa MCP server".to_owned()),
@@ -1056,32 +1040,24 @@ fn lang_timeout() -> InputTimeout {
 /// secret, and it takes nothing else but a decline.
 fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<String> {
     match (ask, answer) {
-        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Secret { value }) => {
-            secret_refusal(ask, value.expose())
-        }
-        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Decline) => None,
-        (Ask::Secret(_) | Ask::SessionSecret(_), _) => {
-            Some("a secret takes a value or a decline".to_owned())
-        }
+        (Ask::SessionSecret(_), InputAnswer::Secret { value }) => secret_refusal(value.expose()),
+        (Ask::SessionSecret(_), InputAnswer::Decline) => None,
+        (Ask::SessionSecret(_), _) => Some("a secret takes a value or a decline".to_owned()),
         (_, InputAnswer::Secret { .. }) => Some("only a secret ask takes a secret".to_owned()),
         _ => None,
     }
 }
 
-/// Why rho would refuse `value` for secret ask `ask`: it is empty, or, for
-/// the session's commands, shorter than rho's `MIN_SECRET_CHARS`, 8. The
-/// fake also refuses "refuse" for an MCP server, so a test can make an
-/// answer fail.
-fn secret_refusal(ask: &Ask, value: &str) -> Option<String> {
-    let chars = value.chars().count();
-    match ask {
-        _ if chars == 0 => Some("a secret must not be empty".to_owned()),
-        Ask::Secret(_) if value == "refuse" => {
-            Some("the fake daemon refuses this secret".to_owned())
-        }
-        Ask::SessionSecret(_) if chars < 8 => Some(format!(
+/// Why rho would refuse the secret `value`: it is empty, or shorter than
+/// rho's `MIN_SECRET_CHARS`, 8. The fake also refuses "refuse it", so a test
+/// can make an answer fail.
+fn secret_refusal(value: &str) -> Option<String> {
+    match value.chars().count() {
+        0 => Some("a secret must not be empty".to_owned()),
+        chars @ 1..8 => Some(format!(
             "a secret must be at least 8 characters; this one has {chars}"
         )),
+        _ if value == "refuse it" => Some("the fake daemon refuses this secret".to_owned()),
         _ => None,
     }
 }
@@ -1416,7 +1392,7 @@ fn open_session(
     {
         return Err(RpcError::new(ErrorCode::SessionOpenFailed, why.clone()));
     }
-    let secret_asks = super::SecretAsksShown::of(&params.setup);
+    let secret_asks = params.setup.session_secret_asks;
     let mut settings = Settings::opened_with(params.setup.additional_directories)?;
     settings.mode = mode;
     if engine != AgentRuntime::Rho {
@@ -1964,19 +1940,11 @@ impl Service for Fake {
         let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
         let answered = (&request, Resolution::Answered, &params.answer);
         session.go_on(answered, &tool, &turn_id);
-        // The daemon stores an MCP server's secret itself, as
-        // `rho/mcp/secret/set` does, and gives the session's commands one
-        // of their own.
-        match (&request.ask, &params.answer) {
-            (Ask::Secret(ask), InputAnswer::Secret { value }) => {
-                let slot = (ask.server.clone(), ask.name.clone());
-                state.secrets.stored.insert(slot, value.expose().to_owned());
-            }
-            (Ask::SessionSecret(ask), InputAnswer::Secret { value }) => {
-                let value = value.expose().to_owned();
-                session.secrets.insert(ask.name.clone(), value);
-            }
-            _ => {}
+        if let (Ask::SessionSecret(ask), InputAnswer::Secret { value }) =
+            (&request.ask, &params.answer)
+        {
+            let value = value.expose().to_owned();
+            session.secrets.insert(ask.name.clone(), value);
         }
         Ok(SessionAnswerResponse {})
     }

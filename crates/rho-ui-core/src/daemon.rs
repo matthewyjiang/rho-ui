@@ -1673,15 +1673,12 @@ impl PromptKey {
 /// counts it among the clients a waiting `ui` call can be answered in.
 /// The input card masks a secret, so it asks for `session_secret_asks:
 /// shown`: a session it opens may ask the user for one for its commands.
-/// It asks for `secret_asks: shown` too, which only a Rho before 3.16
-/// reads: there the agent asks for an MCP server's secret instead. An
-/// attach leaves both as the session's opener set them.
+/// An attach leaves that as the session's opener set it.
 fn session_setup() -> rho_protocol::SessionSetup {
     rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
-        secret_asks: rho_protocol::SecretAsks::Shown,
         session_secret_asks: rho_protocol::SecretAsks::Shown,
         ..Default::default()
     }

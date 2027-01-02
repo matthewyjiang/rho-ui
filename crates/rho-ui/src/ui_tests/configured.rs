@@ -333,7 +333,7 @@ fn a_server_row_turns_it_off_and_removes_it() {
     reveal(&mut ui, "mcp-menu-notes");
     ui.click("mcp-menu-notes");
     assert!(
-        ui.fake().asked_secret("notes", MCP_NOTES_SECRET).is_some(),
+        ui.fake().stored_secret("notes", MCP_NOTES_SECRET).is_some(),
         "notes has a key stored"
     );
     click_menu_item(&mut ui, "Remove…");
@@ -351,7 +351,7 @@ fn a_server_row_turns_it_off_and_removes_it() {
         "the daemon removed it"
     );
     assert_eq!(
-        ui.fake().asked_secret("notes", MCP_NOTES_SECRET),
+        ui.fake().stored_secret("notes", MCP_NOTES_SECRET),
         None,
         "and its key"
     );
@@ -525,7 +525,7 @@ fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
     assert!(ui.fake().mcp_server("linear").is_none());
     assert!(ui
         .fake()
-        .asked_secret("linear", "Authorization")
+        .stored_secret("linear", "Authorization")
         .is_some_and(|key| key == "previous"));
     ui.click("mcp-save");
     ui.wait_until("confirmation again", |window, _, _| {
@@ -535,7 +535,7 @@ fn a_new_mcp_server_cannot_silently_take_another_configs_key() {
     wait_gone(&mut ui, "mcp-form");
     assert!(ui
         .fake()
-        .asked_secret("linear", "Authorization")
+        .stored_secret("linear", "Authorization")
         .is_some_and(|key| key == "replacement"));
 }
 
@@ -559,7 +559,7 @@ fn a_pasted_server_is_saved_with_its_values_in_the_store() {
     assert!(literals.is_empty(), "no value in config.toml");
     assert!(ui
         .fake()
-        .asked_secret("linear", "Authorization")
+        .stored_secret("linear", "Authorization")
         .is_some_and(|key| key == "Bearer lin_api"));
 }
 
@@ -585,7 +585,7 @@ fn add_key_stores_the_key_a_server_waits_for() {
     wait_gone(&mut ui, "mcp-form");
     assert_eq!(
         ui.fake()
-            .asked_secret("github", MCP_GITHUB_SECRET)
+            .stored_secret("github", MCP_GITHUB_SECRET)
             .as_deref(),
         Some("Bearer gh")
     );
@@ -627,7 +627,7 @@ fn with_no_session_on_screen_rows_say_how_sessions_last_found_them() {
     wait_gone(&mut ui, "mcp-form");
     assert_eq!(
         ui.fake()
-            .asked_secret("github", MCP_GITHUB_SECRET)
+            .stored_secret("github", MCP_GITHUB_SECRET)
             .as_deref(),
         Some("Bearer gh")
     );

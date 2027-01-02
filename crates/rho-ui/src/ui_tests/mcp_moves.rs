@@ -50,7 +50,7 @@ fn edit(ui: &mut Harness, host: &str, key: &str) {
 fn there(ui: &Harness) -> (String, Option<String>) {
     let (value, _) = ui.fake().mcp_server("linear").expect("linear stays");
     let url = value["url"].as_str().expect("a URL").to_owned();
-    (url, ui.fake().asked_secret("linear", KEY))
+    (url, ui.fake().stored_secret("linear", KEY))
 }
 
 fn at(host: &str, key: Option<&str>) -> (String, Option<String>) {

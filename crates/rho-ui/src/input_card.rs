@@ -1,6 +1,6 @@
 //! The card pinned above a session's composer while a turn waits for a
 //! person: permission to run a tool, approval of a plan, questions, or a
-//! secret for the session's commands or an MCP server.
+//! secret for the session's commands.
 //!
 //! An approval or a plan approval is a row of buttons, with a text box for
 //! what some of them carry: a denial's reason, a plan approval's feedback.
@@ -9,11 +9,10 @@
 //! buttons.
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
 //! Decline, under why the agent asks, if it says. A secret is the sign-in
-//! screen's masked key box, with Give (Save for an MCP server's) on Enter
-//! and Decline on Esc. A value the daemon would refuse, as blank or too
-//! short, stays in the box, saying why under it. Otherwise the box empties
-//! as the value goes, and stays empty if the daemon refuses it, so the
-//! secret never lingers in the card.
+//! screen's masked key box, with Give on Enter and Decline on Esc. A value
+//! the daemon would refuse, as blank or too short, stays in the box, saying
+//! why under it. Otherwise the box empties as the value goes, and stays
+//! empty if the daemon refuses it, so the secret never lingers in the card.
 //!
 //! Between its header and its answers, which stay put, the card's middle
 //! (a command to run, why the agent asks, a plan, the question that shows)
@@ -75,7 +74,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, PermissionMode, Question,
-    Questions, SecretRefusal, SecretTarget, Suggestion, Timeout,
+    Questions, SecretRefusal, Suggestion, Timeout,
 };
 
 use crate::{
@@ -192,9 +191,8 @@ enum Body {
         decline: InputChoice,
     },
     Secret {
-        /// The variable or header it is given as.
+        /// The variable it is given as.
         name: String,
-        target: SecretTarget,
         /// The masked box the user types the secret in.
         value: Entity<InputState>,
         decline: InputChoice,
@@ -392,12 +390,7 @@ impl InputCard {
                     decline: questions.decline.clone(),
                 }
             }
-            Form::Secret {
-                name,
-                decline,
-                target,
-                ..
-            } => {
+            Form::Secret { name, decline, .. } => {
                 let value = sign_in::key_box(name.clone(), window, cx);
                 subscriptions.push(cx.subscribe_in(
                     &value,
@@ -410,7 +403,6 @@ impl InputCard {
                 ));
                 Body::Secret {
                     name: name.clone(),
-                    target: *target,
                     value,
                     decline: decline.clone(),
                     refused: None,
@@ -653,19 +645,13 @@ impl InputCard {
     /// empties first, so the value lives on only in the answer on its way
     /// to the daemon.
     fn save_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Body::Secret {
-            target,
-            value,
-            refused,
-            ..
-        } = &mut self.body
-        else {
+        let Body::Secret { value, refused, .. } = &mut self.body else {
             return;
         };
         if self.sending {
             return;
         }
-        let answer = match target.answer(&value.read(cx).value()) {
+        let answer = match Answer::secret(&value.read(cx).value()) {
             Ok(answer) => answer,
             Err(refusal) => {
                 *refused = Some(refusal);
@@ -1797,23 +1783,16 @@ impl Render for InputCard {
             }
             Body::Secret {
                 name,
-                target,
                 value,
                 decline,
                 refused,
                 ..
             } => {
-                // The daemon stores an MCP server's secret; the session's
-                // commands are given theirs for the turn.
-                let label = match target {
-                    SecretTarget::McpServer => "Save",
-                    SecretTarget::Session => "Give",
-                };
                 let save = Button::new("secret-save")
                     .with_size(TOOL)
                     .touch_area(window)
                     .primary()
-                    .label(label)
+                    .label("Give")
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
                 let decline =
