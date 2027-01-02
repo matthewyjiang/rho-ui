@@ -4,17 +4,40 @@
 //! then writes against what it read, so a hand edit in between is refused
 //! rather than lost; an edit also refuses to write over a hook that changed
 //! since its draft was read. rho checks the whole file as a session would
-//! load it before it writes any of it.
+//! load it before it writes any of it, then has the open sessions take the
+//! change, each once its turn has ended ([`OpenSessions`]).
 
 use rho_protocol::{
     methods, ErrorCode, HookConfigChange, HookConfigEntry, HooksConfigGetParams,
-    HooksConfigGetResponse, HooksConfigScope, HooksConfigSetParams,
+    HooksConfigGetResponse, HooksConfigScope, HooksConfigSetParams, SessionId,
 };
 use serde_json::Value;
 
 use super::{Daemon, DaemonError, Enablement};
 use crate::became::Became;
 use crate::hook_draft::{HookDraft, HookProblem};
+
+/// What the sessions open on a machine make of a change to its hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSessions {
+    /// Each takes it, once its turn has ended.
+    Take,
+    /// Some keep the hooks they run until rho restarts: those that started
+    /// without this kind of hook, or all of them on a rho from before
+    /// changes reached open sessions.
+    Keep,
+}
+
+impl OpenSessions {
+    /// As a daemon answered a change, with the sessions that keep their
+    /// hooks. An older one doesn't say.
+    pub(super) fn answered(needs_reopen: Option<&[SessionId]>) -> Self {
+        match needs_reopen {
+            Some([]) => Self::Take,
+            Some(_) | None => Self::Keep,
+        }
+    }
+}
 
 /// Why a change to a hook didn't land.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -122,7 +145,7 @@ impl Daemon {
         &self,
         file: &HooksConfigScope,
         draft: &HookDraft,
-    ) -> Result<(), HookEditError> {
+    ) -> Result<OpenSessions, HookEditError> {
         let id = draft.id.trim();
         let read = self.hooks_to_edit(file).await?;
         draft.may_replace(&read.hooks)?;
@@ -145,7 +168,7 @@ impl Daemon {
         file: &HooksConfigScope,
         id: &str,
         enablement: Enablement,
-    ) -> Result<(), HookEditError> {
+    ) -> Result<OpenSessions, HookEditError> {
         let (revision, hook) = self.hook(file, id).await?;
         let mut value = hook.value;
         if let Value::Object(fields) = &mut value {
@@ -176,7 +199,7 @@ impl Daemon {
         &self,
         file: &HooksConfigScope,
         id: &str,
-    ) -> Result<(), HookEditError> {
+    ) -> Result<OpenSessions, HookEditError> {
         let (revision, _) = self.hook(file, id).await?;
         let change = HookConfigChange::Remove { id: id.to_owned() };
         self.set_hooks_config(file, revision, change).await
@@ -216,12 +239,13 @@ impl Daemon {
         file: &HooksConfigScope,
         revision: rho_protocol::ConfigRevision,
         change: HookConfigChange,
-    ) -> Result<(), HookEditError> {
+    ) -> Result<OpenSessions, HookEditError> {
         let params = HooksConfigSetParams::new(file.clone(), revision, vec![change]);
-        self.client
+        let saved = self
+            .client
             .request::<methods::HooksConfigSet>(&params)
             .await
             .map_err(DaemonError::from)?;
-        Ok(())
+        Ok(OpenSessions::answered(saved.needs_reopen.as_deref()))
     }
 }

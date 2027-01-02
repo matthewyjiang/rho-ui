@@ -7,8 +7,6 @@
 //! `config.toml` and hooks files that the dialogs edit; and the user's
 //! global instructions, prompt templates and per-model prompts ([`prompts`]). All are read at
 //! once, since a plugin brings MCP servers and agents.
-//! How hooks are worded, which the panel's Hooks surface shares, is here
-//! too.
 //!
 //! Nothing pushes changes to them. The pages read them when Settings
 //! opens, when another machine or project is picked, on Refresh, and after
@@ -26,8 +24,8 @@ use std::{
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError, HookEvent,
-    HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
+    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError,
+    HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
     InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
     Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
     PluginsUpdateResponse, PromptTemplatesListResponse, SkillsListResponse,
@@ -178,6 +176,9 @@ struct MachineConfig {
     mcp_tests: BTreeSet<String>,
     /// The latest change to each hook of its hooks files.
     hook_changes: Changes<HookKey, HookChange>,
+    /// What to say at a hooks file of its latest change, when open sessions
+    /// don't take it and no hook's row says so.
+    hooks_files_left: Vec<(HooksConfigScope, SharedString)>,
     /// The latest change to each agent, by the workspace it was asked for.
     agent_changes: Changes<AgentKey, AgentChange>,
     /// The latest deletion of each global file.
@@ -299,6 +300,7 @@ impl Configured {
             mcp_notice: None,
             mcp_tests: BTreeSet::new(),
             hook_changes: Changes::default(),
+            hooks_files_left: Vec::new(),
             agent_changes: Changes::default(),
             deletions: Changes::default(),
             skill_deletions: Changes::default(),
@@ -458,16 +460,16 @@ impl Configured {
     /// written or found changed, reads it all again, as a change for `workspace` does. It
     /// isn't tracked as a row's change is: the file's dialog stays open and
     /// busy until it lands.
-    fn save_file<E: Into<Unsaved>>(
+    fn save_file<O: 'static, E: Into<Unsaved>>(
         machine: &MachineId,
         workspace: Option<PathBuf>,
-        saved: impl Future<Output = Result<(), E>> + 'static,
+        saved: impl Future<Output = Result<O, E>> + 'static,
         cx: &mut Context<'_, Self>,
-    ) -> Task<Result<(), Unsaved>> {
+    ) -> Task<Result<O, Unsaved>> {
         let machine = machine.clone();
         cx.spawn(async move |this, cx| {
             let saved = saved.await.map_err(Into::into);
-            if matches!(saved, Ok(()) | Err(Unsaved::Changed)) {
+            if matches!(saved, Ok(_) | Err(Unsaved::Changed)) {
                 let _ = this.update(cx, |this, cx| this.read_again(&machine, workspace, cx));
             }
             saved
@@ -680,36 +682,4 @@ fn update_state(answer: &PluginsUpdateResponse, target: &PluginTarget) -> Outcom
 /// A commit as git abbreviates it.
 pub(crate) fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
-}
-
-/// What `warning` means, if this rho-ui knows it.
-pub(crate) fn warning_line(warning: &HookWarning) -> Option<String> {
-    match warning {
-        HookWarning::MissingEditTools { tools } => Some(format!(
-            "Doesn't name {}, which a session may edit with instead.",
-            tools.join(", ")
-        )),
-        _ => None,
-    }
-}
-
-/// `event` by the name a hooks file gives it.
-pub(crate) fn event_name(event: HookEvent) -> &'static str {
-    match event {
-        HookEvent::SessionStarted => "session_started",
-        HookEvent::BeforeToolUse => "before_tool_use",
-        HookEvent::AfterToolUse => "after_tool_use",
-        HookEvent::RunCompleted => "run_completed",
-        HookEvent::RunFailed => "run_failed",
-        HookEvent::InputRequested => "input_requested",
-        HookEvent::SessionCompleted => "session_completed",
-        HookEvent::SessionFailed => "session_failed",
-        HookEvent::WorkflowStarted => "workflow_started",
-        HookEvent::WorkflowNodeStarted => "workflow_node_started",
-        HookEvent::WorkflowNodeFinished => "workflow_node_finished",
-        HookEvent::WorkflowCompleted => "workflow_completed",
-        HookEvent::WorkflowFailed => "workflow_failed",
-        HookEvent::WorkflowCancelled => "workflow_cancelled",
-        _ => "another event",
-    }
 }

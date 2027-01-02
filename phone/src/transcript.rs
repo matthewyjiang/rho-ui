@@ -123,6 +123,20 @@ impl Arrivals {
     }
 }
 
+/// The message a cell shows. The cell is drawn anew for another one, which may
+/// have to come in or fly from the message box.
+#[derive(Clone, Copy, PartialEq)]
+enum Identity {
+    Message {
+        entry: u32,
+        sent: bool,
+    },
+    /// Told by its place, as Rho may list its text cut short.
+    Waiting {
+        at: usize,
+    },
+}
+
 pub(crate) fn message(row: &TimelineRow) -> Option<(u32, bool)> {
     match row {
         TimelineRow::User {
@@ -439,9 +453,18 @@ fn messages(
                 return None;
             }
             item.with(|item| match item {
-                Some(Item::Row(row, _)) => message(row),
-                Some(Item::Chat(BotChatRow::Person { entry, .. })) => Some((*entry, true)),
-                Some(Item::Chat(BotChatRow::Post { entry, .. })) => Some((*entry, false)),
+                Some(Item::Row(row, _)) => {
+                    message(row).map(|(entry, sent)| Identity::Message { entry, sent })
+                }
+                Some(Item::Chat(BotChatRow::Person { entry, .. })) => Some(Identity::Message {
+                    entry: *entry,
+                    sent: true,
+                }),
+                Some(Item::Chat(BotChatRow::Post { entry, .. })) => Some(Identity::Message {
+                    entry: *entry,
+                    sent: false,
+                }),
+                Some(Item::Waiting(_)) => Some(Identity::Waiting { at: at.index() }),
                 _ => None,
             })
         });
@@ -481,7 +504,7 @@ fn messages(
         dynamic(move || {
             let mut entrance = None;
             let mut typed = false;
-            if let Some((entry, sent)) = identity.get() {
+            if let Some(Identity::Message { entry, sent }) = identity.get() {
                 open.arrivals.update(|a| {
                     if let Some(index) = a.pending.iter().position(|id| *id == entry) {
                         a.pending.swap_remove(index);

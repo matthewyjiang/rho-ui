@@ -93,7 +93,7 @@ use crate::{
 use agents::AgentsFields;
 use bot::BotFields;
 pub(crate) use configured::ask_to_trust_hooks;
-use configured::{ConfiguredFields, Reveal};
+use configured::ConfiguredFields;
 use detail::Detail;
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
@@ -144,8 +144,6 @@ const CLOSE_ROOM_REMS: f32 = 3.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
     FirstPage,
-    /// The switch that trusts projects' hooks, on Tools → Hooks.
-    HookTrust,
     /// The bot, on whichever machine it lives.
     Bot,
     /// The channels of this bot; its only one's page.
@@ -178,11 +176,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
                 app.project = Some(Place::new(asked.machine.clone(), root.to_path_buf()));
             }
         }
-        Start::Bot
-        | Start::BotChannels(_)
-        | Start::FirstPage
-        | Start::HookTrust
-        | Start::AddMachine => {}
+        Start::Bot | Start::BotChannels(_) | Start::FirstPage | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
@@ -190,8 +184,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
             view.select_one();
         }
         match &start {
-            Start::HookTrust => view.reveal_hooks(Reveal::Trust, cx),
-            Start::HooksFile(asked) => view.reveal_hooks(Reveal::File(asked.path.clone()), cx),
+            Start::HooksFile(asked) => view.reveal_hooks_file(asked.path.clone(), cx),
             Start::AddMachine => view.start_add_machine(window, cx),
             Start::Bot => {
                 view.start_on(Tab::Bots, cx);

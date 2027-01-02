@@ -36,8 +36,8 @@ use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
         report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
-        LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
-        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, OTHER_KEY_AUTH, PULL_REQUEST_BODY,
+        LongReplies, Pose, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
+        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, OTHER_KEY_AUTH, PULL_REQUEST_BODY,
         QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
         SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
         WORKFLOW_ERROR,
@@ -9612,152 +9612,10 @@ fn the_context_ring_opens_what_fills_the_context() {
     // unload it. Back on screen, the panel reads before the session is
     // followed again; that read's answer, that the session isn't loaded,
     // mostly lands before the view caught up, which then reads again.
-    let_go_and_come_back(&mut ui, &key, ReportTab::Context, Answer::Prompt);
+    let_go_and_come_back(&mut ui, &key, Answer::Prompt);
     // When the answer comes only after the view caught up, as from a busy
     // daemon, the view catching up reads again too.
-    let_go_and_come_back(&mut ui, &key, ReportTab::Context, Answer::Late);
-}
-
-/// The panel's Hooks surface shows the hooks the session runs, and reads
-/// them again as a turn ends: a hooks file edited meanwhile shows as hooks
-/// the session doesn't run yet. Reload has the daemon load the files
-/// again, but not during a turn; then the session runs what they define.
-/// A file rho can't load keeps the hooks the session ran, and says so, as
-/// does a project's file it doesn't trust; with no files, none run.
-#[test]
-fn the_hooks_surface_shows_and_reloads_the_sessions_hooks() {
-    use rho_ui_core::HookStatus::{Active, Pending, Stale, Untrusted};
-    let mut ui = Harness::start("hooks", Script::default());
-    new_session_with(&mut ui, "list files");
-    approve_turn(&mut ui);
-    let key = active_key(&mut ui);
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Hooks");
-    let original = [
-        ("user:notify", Active),
-        ("project:fmt", Active),
-        ("project:lint", Active),
-    ];
-    let landed = wait_for_hooks(&mut ui, "the hooks", 0, &original);
-    ui.act(|window, _| {
-        assert!(is_visible(window, "panel-tab-hooks"));
-        assert!(is_visible(window, "hooks-run-0"), "the latest runs show");
-        assert!(
-            !is_visible(window, "hooks-changed"),
-            "the files are as loaded"
-        );
-    });
-    ui.shot("hooks");
-    ui.click("hooks-hook-project:fmt");
-    // Past the panel's reveal.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.wait_until("what the hook runs", |window, _, _| {
-        is_visible(window, "hooks-hook-project:fmt-contract")
-    });
-    ui.shot("open");
-
-    // Edited during a turn, which refuses a reload; its end reads again.
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Edited);
-    ui.send("list files");
-    ui.wait_until("the approval card", |window, _, _| {
-        is_visible(window, "approval-allow-once")
-    });
-    ui.click("hooks-reload");
-    ui.wait_until("the reload refused as busy", |window, _, _| {
-        is_visible(window, "hooks-reload-answer")
-    });
-    ui.shot("busy");
-    approve_turn(&mut ui);
-    let edited = [
-        ("user:notify", Active),
-        ("project:fmt", Active),
-        ("project:test", Pending),
-        ("project:lint", Stale),
-    ];
-    let landed = wait_for_hooks(&mut ui, "the hooks at the turn's end", landed, &edited);
-    ui.act(|window, _| {
-        assert!(is_visible(window, "hooks-changed"));
-        assert!(
-            !is_visible(window, "hooks-reload-answer"),
-            "the turn's end clears what the reload said"
-        );
-    });
-    assert_eq!(ui.fake().hook_reloads(), 0, "a turn refuses a reload");
-    ui.shot("changed");
-
-    ui.click("hooks-reload");
-    let reloaded = [
-        ("user:notify", Active),
-        ("project:fmt", Active),
-        ("project:test", Active),
-    ];
-    let landed = wait_for_hooks(&mut ui, "the reloaded hooks", landed, &reloaded);
-    assert_eq!(ui.fake().hook_reloads(), 1);
-    ui.act(|window, _| {
-        assert!(is_visible(window, "hooks-reload-answer"));
-        assert!(!is_visible(window, "hooks-changed"));
-    });
-    ui.shot("reloaded");
-
-    // rho keeps the hooks it ran while a file doesn't load.
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Invalid);
-    ui.click("hooks-reload");
-    let landed = wait_for_hooks(&mut ui, "the hooks kept", landed, &reloaded);
-    ui.act(|window, _| {
-        assert!(is_visible(window, "hooks-refused"));
-        assert!(is_visible(window, "hooks-invalid"));
-    });
-    assert_eq!(ui.fake().hook_reloads(), 1, "rho refused it");
-    ui.shot("refused");
-
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Untrusted);
-    ui.click("hooks-reload");
-    let untrusted = [
-        ("user:notify", Active),
-        ("project:fmt", Untrusted),
-        ("project:lint", Untrusted),
-    ];
-    let landed = wait_for_hooks(&mut ui, "the untrusted hooks", landed, &untrusted);
-    ui.act(|window, _| assert!(is_visible(window, "hooks-untrusted")));
-    ui.shot("untrusted");
-
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Absent);
-    ui.click("hooks-reload");
-    wait_for_hooks(&mut ui, "no hooks", landed, &[]);
-    ui.act(|window, _| assert!(is_visible(window, "hooks-empty")));
-    assert_eq!(ui.fake().hook_reloads(), 3);
-    ui.shot("empty");
-}
-
-/// Allows the turn's command and waits for the turn to end.
-fn approve_turn(ui: &mut Harness) {
-    ui.wait_until("the approval card", |window, _, _| {
-        is_visible(window, "approval-allow-once")
-    });
-    ui.click("approval-allow-once");
-    ui.wait_for_session("the turn to finish", |session| {
-        session.state() == &RunState::Idle
-    });
-}
-
-/// Waits for a read of the Hooks surface after the `landed`th that found
-/// `hooks`, and returns how many have landed.
-fn wait_for_hooks(
-    ui: &mut Harness,
-    what: &str,
-    landed: usize,
-    hooks: &[(&str, rho_ui_core::HookStatus)],
-) -> usize {
-    let want: Vec<(String, rho_ui_core::HookStatus)> = hooks
-        .iter()
-        .map(|&(id, status)| (id.to_owned(), status))
-        .collect();
-    ui.wait_until(what, |_, cx, app| {
-        app.hooks_read(cx)
-            .is_some_and(|read| read.failed.is_none() && read.landed > landed && read.hooks == want)
-    });
-    let read = ui.cx.update(|cx| ui.app.read(cx).hooks_read(cx));
-    read.expect("the hooks tab is open").landed
+    let_go_and_come_back(&mut ui, &key, Answer::Late);
 }
 
 /// When the daemon answers [`let_go_and_come_back`]'s first read.
@@ -9769,67 +9627,17 @@ enum Answer {
     Late,
 }
 
-/// The Hooks tab reads again once the session it came back to is loaded,
-/// as Context does: [`let_go_and_come_back`] with the Hooks tab open.
-#[test]
-fn the_hooks_tab_reads_again_once_the_session_is_loaded() {
-    let mut ui = Harness::start("hooks-come-back", Script::default());
-    new_session_with(&mut ui, "list files");
-    approve_turn(&mut ui);
-    let key = active_key(&mut ui);
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Hooks");
-    ui.wait_until("the hooks", |_, cx, app| {
-        ReportTab::Hooks
-            .read(app, cx)
-            .is_some_and(|(found, _)| found)
-    });
-    let_go_and_come_back(&mut ui, &key, ReportTab::Hooks, Answer::Prompt);
-    let_go_and_come_back(&mut ui, &key, ReportTab::Hooks, Answer::Late);
-}
-
-/// A panel tab that reads a session's reports.
-#[derive(Clone, Copy)]
-enum ReportTab {
-    Context,
-    Hooks,
-}
-
-impl ReportTab {
-    /// Whether the tab's latest read found its report, and how many reads
-    /// have landed, if the tab is open.
-    fn read(self, app: &RhoApp, cx: &App) -> Option<(bool, usize)> {
-        match self {
-            ReportTab::Context => app
-                .context_read(cx)
-                .map(|(failed, tokens, landed)| (failed.is_none() && tokens.is_some(), landed)),
-            ReportTab::Hooks => app
-                .hooks_read(cx)
-                .map(|read| (read.failed.is_none() && !read.hooks.is_empty(), read.landed)),
-        }
-    }
-
-    /// The reports one read asks for at once.
-    fn reports_per_read(self) -> usize {
-        match self {
-            ReportTab::Context => 2,
-            ReportTab::Hooks => 1,
-        }
-    }
-
-    /// An element the tab shows once it has its report.
-    fn shown(self) -> &'static str {
-        match self {
-            ReportTab::Context => "context-figure",
-            ReportTab::Hooks => "hooks-figure",
-        }
-    }
+/// Whether the Context tab's latest read found its report, and how many reads
+/// have landed, if the tab is open.
+fn context_landed(app: &RhoApp, cx: &App) -> Option<(bool, usize)> {
+    let (failed, tokens, landed) = app.context_read(cx)?;
+    Some((failed.is_none() && tokens.is_some(), landed))
 }
 
 /// Shows another session until the app lets `key`'s go, then `key`'s
-/// again, and waits for a fresh read of `tab` to land.
-fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, tab: ReportTab, answer: Answer) {
-    let read = ui.cx.update(|cx| tab.read(ui.app.read(cx), cx));
+/// again, and waits for a fresh read of its Context tab to land.
+fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, answer: Answer) {
+    let read = ui.cx.update(|cx| context_landed(ui.app.read(cx), cx));
     let Some((_, landed)) = read else {
         panic!("the tab's read")
     };
@@ -9846,17 +9654,16 @@ fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, tab: ReportTab, answ
         // Held, the first read is under way when the view catches up,
         // whichever reached the daemon first. Two reads are held: the one
         // as the session came back, and the one the view catching up
-        // sends, once its replay has ended.
-        let held = 2 * tab.reports_per_read();
+        // sends, once its replay has ended. Each asks for two reports.
+        let held = 2 * 2;
         ui.wait_for_daemon("a read once the view caught up", |fake| {
             fake.waiting(Answers::Reports) >= held
         });
         ui.fake().release(Answers::Reports);
     }
     ui.wait_until("the tab read once loaded", |window, cx, app| {
-        tab.read(app, cx)
-            .is_some_and(|(found, now)| found && now > landed)
-            && is_visible(window, tab.shown())
+        context_landed(app, cx).is_some_and(|(found, now)| found && now > landed)
+            && is_visible(window, "context-figure")
     });
 }
 

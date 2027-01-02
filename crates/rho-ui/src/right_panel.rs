@@ -20,8 +20,7 @@
 //! context window is and what fills it, and opens from the context ring in
 //! its composer ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
-//! time the browser runs ([`RightPanel::offer_browser`]). Hooks shows the hooks
-//! the session runs and reloads them. History shows the session's
+//! time the browser runs ([`RightPanel::offer_browser`]). History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
 //! work surfaces under the owner's defaults. The + menu offers closed tabs;
 //! the title bar's ⋯ menu opens the rest but Context ([`Surface::in_menu`]).
@@ -49,7 +48,6 @@ mod diff;
 mod files;
 mod follow;
 mod history;
-mod hooks;
 mod last_tab;
 mod links;
 mod note;
@@ -99,9 +97,6 @@ use self::diff::DiffSurface;
 pub(crate) use self::files::keys::init as bind_files_keys;
 use self::files::FilesSurface;
 use self::history::HistorySurface;
-#[cfg(test)]
-pub(crate) use self::hooks::HooksRead;
-use self::hooks::{HooksSurface, Why};
 use self::last_tab::LastTab;
 use self::links::TabLinks;
 use self::note::{Note, NoteSurface};
@@ -129,7 +124,6 @@ use crate::{
     panels::{Panel, Panels},
     path_links::Located,
     pull_requests::{PrLink, PullRequests},
-    rho_settings::RhoSettings,
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
@@ -193,8 +187,6 @@ pub(crate) enum Surface {
     Shared,
     /// How full the session's context window is, and what fills it.
     Context,
-    /// The hooks the session runs, and their latest runs.
-    Hooks,
     /// The session's conversation tree: each prompt, the branches left
     /// behind, and the moves along it.
     History,
@@ -206,7 +198,7 @@ pub(crate) enum Surface {
 impl Surface {
     /// Every surface of Rho UI's, in the order the panel and the ⋯ menu list
     /// them: the owner's defaults, then the work surfaces, then the rest.
-    const ALL: [Surface; 14] = [
+    const ALL: [Surface; 13] = [
         Surface::Memory,
         Surface::Agents,
         Surface::Shared,
@@ -220,7 +212,6 @@ impl Surface {
         Surface::Background,
         Surface::Context,
         Surface::History,
-        Surface::Hooks,
     ];
 
     /// Where a session of `owner`'s offers the surface: `None` where
@@ -235,7 +226,7 @@ impl Surface {
             }
             (Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
             (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
-            | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
+            | (Surface::SideChat | Surface::History, Owner::Bot { .. })
             | (Surface::Brief | Surface::Memory | Surface::Context | Surface::Custom, _) => None,
             (
                 Surface::Files
@@ -247,9 +238,7 @@ impl Surface {
                 | Surface::Shared,
                 _,
             ) => Some(Home::Work),
-            (Surface::Agents | Surface::Background | Surface::History | Surface::Hooks, _) => {
-                Some(Home::Menu)
-            }
+            (Surface::Agents | Surface::Background | Surface::History, _) => Some(Home::Menu),
         }
     }
 
@@ -276,7 +265,6 @@ impl Surface {
             Surface::Memory => "memory",
             Surface::Shared => "shared",
             Surface::Context => "context",
-            Surface::Hooks => "hooks",
             Surface::History => "history",
             Surface::Custom => "custom",
         }
@@ -296,7 +284,6 @@ impl Surface {
             Surface::Memory => "Memory",
             Surface::Shared => "Shared",
             Surface::Context => "Context",
-            Surface::Hooks => "Hooks",
             Surface::History => "History",
             Surface::Custom => "Panel",
         }
@@ -316,7 +303,6 @@ impl Surface {
             Surface::Memory => Lucide::Brain,
             Surface::Shared => Lucide::GalleryVerticalEnd,
             Surface::Context => Lucide::Gauge,
-            Surface::Hooks => Lucide::Webhook,
             Surface::History => Lucide::ListTree,
             Surface::Custom => Lucide::LayoutDashboard,
         }
@@ -338,7 +324,6 @@ impl Surface {
             Surface::SideChat => Some(Capability::SideChat),
             Surface::History => Some(Capability::Rewind),
             Surface::Context => Some(Capability::ContextReports),
-            Surface::Hooks => Some(Capability::Hooks),
             Surface::Background
             | Surface::Diff
             | Surface::Files
@@ -774,8 +759,6 @@ pub(crate) struct RightPanel {
     /// What the Agents surface reads a session's children through, and
     /// opens them with.
     sidebar: Entity<SidebarView>,
-    /// Whether each machine trusts projects' hooks, for the Hooks surface.
-    rho_settings: Entity<RhoSettings>,
     last_tab: LastTab,
     /// The panel's, around every surface: whether it holds the keyboard
     /// says whether something in the panel does.
@@ -793,7 +776,6 @@ impl RightPanel {
         unsaved: Entity<UnsavedFiles>,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
-        rho_settings: Entity<RhoSettings>,
         own: StateDb,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -826,7 +808,6 @@ impl RightPanel {
             hovered: None,
             prs,
             sidebar,
-            rho_settings,
             last_tab: LastTab::take(own),
             focus: cx.focus_handle(),
             _layout: layout,
@@ -1084,7 +1065,7 @@ impl RightPanel {
     }
 
     /// Reads `session`'s surfaces again whenever `view`'s turn ends or it
-    /// catches up after its connection dropped, and its Context and Hooks
+    /// catches up after its connection dropped, and its Context
     /// again on any change to `view`'s live state while their latest read
     /// may predate the session's load (see
     /// [`ContextSurface::may_predate_load`]). Coming back to a session the
@@ -1122,9 +1103,6 @@ impl RightPanel {
                         Tab::Context(context) if context.read(cx).may_predate_load() => {
                             read_context(&set.view, context, cx);
                         }
-                        Tab::Hooks(hooks) if hooks.read(cx).may_predate_load() => {
-                            read_hooks(&set.view, hooks, Why::CatchUp, cx);
-                        }
                         _ => {}
                     }
                 }
@@ -1133,7 +1111,7 @@ impl RightPanel {
         })
     }
 
-    /// Reads what `session`'s Diff, Files, Brief, Memory, Context and Hooks show again,
+    /// Reads what `session`'s Diff, Files, Brief, Memory and Context show again,
     /// and when its turn ended, its PR on screen (which is asked for again
     /// as it comes back).
     fn reload(&self, session: &SessionKey, why: Reload, cx: &mut Context<'_, Self>) {
@@ -1146,7 +1124,6 @@ impl RightPanel {
                 Tab::Files(files) => files.update(cx, FilesSurface::reload),
                 Tab::Brief(note) | Tab::Memory(note) => note.update(cx, NoteSurface::reload),
                 Tab::Context(context) => read_context(&set.view, context, cx),
-                Tab::Hooks(hooks) => read_hooks(&set.view, hooks, Why::Again, cx),
                 Tab::PullRequest { view, .. } if why == Reload::TurnEnded => {
                     view.update(cx, PullRequestSurface::turn_ended);
                 }
@@ -1427,22 +1404,6 @@ impl RightPanel {
                     read_context(&set.view, &context, cx);
                 }
                 Tab::Context(context)
-            }
-            Surface::Hooks => {
-                let settings = self.rho_settings.clone();
-                let hooks = cx.new(|cx| HooksSurface::new(place.machine.clone(), settings, cx));
-                if let Some(set) = self.sets.get(session) {
-                    read_hooks(&set.view, &hooks, Why::Again, cx);
-                }
-                // The notice over the composer says what is missing too.
-                let session = session.clone();
-                cx.subscribe(&hooks, move |this, _, _: &hooks::Reloaded, cx| {
-                    if let Some(set) = this.sets.get(&session) {
-                        let _ = set.view.update(cx, SessionView::read_hooks);
-                    }
-                })
-                .detach();
-                Tab::Hooks(hooks)
             }
             Surface::History => {
                 // A tab opens only in a session's set; past one, it shows
@@ -1924,15 +1885,6 @@ impl RightPanel {
         })
     }
 
-    /// What the Hooks surface last read, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn hooks_read(&self, cx: &App) -> Option<HooksRead> {
-        self.set()?.tabs.iter().find_map(|tab| match tab {
-            Tab::Hooks(hooks) => Some(hooks.read(cx).state()),
-            _ => None,
-        })
-    }
-
     /// The session's terminal in the pane that last had the keyboard in
     /// the terminal tab on screen, once its shell runs, for UI tests.
     #[cfg(test)]
@@ -2310,7 +2262,6 @@ impl RightPanel {
             Tab::Browser(browser) => browser.clone().into_any_element(),
             Tab::Shared(shared) => shared.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
-            Tab::Hooks(hooks) => hooks.clone().into_any_element(),
             Tab::History(history) => history.clone().into_any_element(),
             Tab::Custom { view, .. } => view.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
@@ -2342,18 +2293,6 @@ fn followed(view: &WeakEntity<SessionView>, cx: &App) -> Option<(Daemon, Session
 fn read_context(view: &WeakEntity<SessionView>, context: &Entity<ContextSurface>, cx: &mut App) {
     if let Some((daemon, session)) = followed(view, cx) {
         context.update(cx, |context, cx| context.reload(daemon, session, cx));
-    }
-}
-
-/// Has `hooks` read the hooks report of the session `view` shows.
-fn read_hooks(
-    view: &WeakEntity<SessionView>,
-    hooks: &Entity<HooksSurface>,
-    why: Why,
-    cx: &mut App,
-) {
-    if let Some((daemon, session)) = followed(view, cx) {
-        hooks.update(cx, |hooks, cx| hooks.read(daemon, session, why, cx));
     }
 }
 

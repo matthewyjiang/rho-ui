@@ -78,6 +78,8 @@ pub(super) struct FakeBot {
     pub(super) work_fails: Option<&'static str>,
     /// Why no channel's default mode changes, if a test says so.
     mode_fails: Option<&'static str>,
+    /// Why no channel's session opens, if a test says so.
+    open_fails: Option<&'static str>,
 }
 
 impl FakeBot {
@@ -92,6 +94,7 @@ impl FakeBot {
             leads: BTreeMap::new(),
             work_fails: None,
             mode_fails: None,
+            open_fails: None,
         }
     }
 
@@ -579,9 +582,11 @@ impl BotService for Fake {
         params: BotChannelParams,
     ) -> Result<BotChannelOpenResponse, RpcError> {
         self.bot_call().await?;
-        let session = self
-            .lock()
-            .open_bot_channel(params.bot_id.as_ref(), &params.channel)?;
+        let mut state = self.lock();
+        if let Some(why) = state.bot.open_fails {
+            return Err(failed(why));
+        }
+        let session = state.open_bot_channel(params.bot_id.as_ref(), &params.channel)?;
         Ok(BotChannelOpenResponse::new(session))
     }
 
@@ -841,6 +846,11 @@ impl FakeDaemon {
     /// them again.
     pub fn fail_default_mode(&self, why: Option<&'static str>) {
         self.service.lock().bot.mode_fails = why;
+    }
+
+    /// Refuses to open any channel's session for `why`, or opens them again.
+    pub fn fail_channel_open(&self, why: Option<&'static str>) {
+        self.service.lock().bot.open_fails = why;
     }
 
     /// Sets the default mode of `channel` of this bot, as `rho bot mode` in a

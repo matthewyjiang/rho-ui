@@ -244,9 +244,11 @@ fn a_switch_that_fails_after_settings_close_lets_the_session_go() {
 }
 
 /// Rho won't open the session: the row goes back to the model it has, with
-/// why, and the next pick goes through.
+/// why, and can be picked from again. So it can after that pick fails too,
+/// until one goes through, whatever the refused view does.
 #[test]
 fn a_channels_model_stays_where_its_session_wont_open() {
+    const FULL: &str = "The disk is full.";
     let local = keeper();
     let _bot = answers_in(&local, "Robin");
     let mut ui = open_bots("channel-model-refused", &local, &[], StateDb::in_memory());
@@ -258,7 +260,26 @@ fn a_channels_model_stays_where_its_session_wont_open() {
     wait_for_model(&mut ui, "Small");
     shots(&mut ui, "refused");
     local.take_attaches(&SessionId::from(SESSION));
+    local.fail_channel_open(Some(FULL));
     pick(&mut ui, "model-fake/large");
+    let full = format!("Couldn't change model: {FULL}");
+    ui.wait_until("the new reason", |window, _, _| {
+        window.try_find_by_label(&full).is_some()
+    });
+    wait_for_model(&mut ui, "Small");
+    local.fail_channel_open(None);
+    local.hold(Answers::BotCalls);
+    pick(&mut ui, "model-fake/large");
+    ui.wait_until("the session asked for", |_, _, _| {
+        local.waiting(Answers::BotCalls) == 1
+    });
+    // The view that was refused is told of each change of focus.
+    ui.blur();
+    ui.act(|window, _| {
+        window.activate_window();
+        assert!(!is_visible(window, TROUBLE), "refused for the last pick");
+    });
+    local.release(Answers::BotCalls);
     confirm_switch(&mut ui);
     wait_for_model(&mut ui, "Large");
     ui.act(|window, _| assert!(!is_visible(window, TROUBLE)));

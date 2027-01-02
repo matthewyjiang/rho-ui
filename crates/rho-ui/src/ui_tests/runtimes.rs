@@ -371,12 +371,10 @@ fn antigravity_models_appear_after_its_first_turn() {
     });
     ui.act(|window, _| {
         let labels = menu_labels(window);
-        for hidden in ["Hooks", "History"] {
-            assert!(
-                !labels.contains(&hidden.to_owned()),
-                "{hidden} should be hidden"
-            );
-        }
+        assert!(
+            !labels.contains(&"History".to_owned()),
+            "History should be hidden"
+        );
     });
     ui.act(|window, cx| window.press("escape", cx));
 }

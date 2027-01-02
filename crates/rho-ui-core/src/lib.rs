@@ -120,12 +120,12 @@ pub use daemon::{
     LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError,
     McpProbeError, McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
-    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError,
-    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
-    RestartCost, RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit, SearchPage,
-    SecretStep, ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, SetupSubmit,
-    Start, SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix,
+    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenSessions, OpenWith, OutputError,
+    PairedDevice, PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota,
+    ProxySetupError, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
+    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit,
+    SearchPage, SecretStep, ServiceState, SessionId, SessionListing, SessionMark, SessionSummary,
+    SetupSubmit, Start, SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix,
     VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
@@ -212,8 +212,8 @@ pub use rho_protocol::methods::{
 /// rho-protocol has them.
 pub use rho_protocol::methods::{
     ContextBasis, ContextMessageKind, ContextMessagePart, ContextPromptPart, ContextToolResultPart,
-    ContextToolSchemaPart, HookActivityRecord, HookOutcome, MissingHook, PromptSourceKind,
-    SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
+    ContextToolSchemaPart, MissingHook, PromptSourceKind, SessionCompactionReport,
+    SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
 /// What turning a machine's bridge on answers ([`Daemon::listen`]).
 pub use rho_protocol::MeshListenResponse;
