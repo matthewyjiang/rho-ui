@@ -1,10 +1,10 @@
 name: Release
 
 # A tag such as v0.1.0 builds rho-ui on each OS and publishes the builds as
-# that tag's GitHub release. A beta's tag, such as v0.43.0-beta.1, publishes a
-# prerelease, which GitHub never calls the latest release, so only who asks
-# for betas gets it. A tag with any other pre-release part, such as
-# v0.1.0-test.1, makes a draft instead, so trying this publishes nothing.
+# that tag's GitHub release. A beta's, such as v0.43.0-beta.1, is a prerelease,
+# which GitHub never calls the latest release, so only who asks for betas gets
+# it. A tag with more than rho-ui's version, such as v0.1.0-test.1 on 0.1.0,
+# makes a draft instead, so trying this publishes nothing.
 on:
   push:
     tags: ["v*"]
@@ -37,10 +37,12 @@ jobs:
         name: Check the tag against rho-ui's version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/rho-ui/Cargo.toml)
-          # As `contains` in the install job's condition.
-          shopt -s nocasematch
-          if [[ $GITHUB_REF_NAME != "v$version" &&
-                ($GITHUB_REF_NAME != "v$version"-* || $GITHUB_REF_NAME == *-beta.*) ]]; then
+          case "$GITHUB_REF_NAME" in
+            "v$version"-beta.*) named= ;;
+            "v$version" | "v$version"-*) named=1 ;;
+            *) named= ;;
+          esac
+          if [ -z "$named" ]; then
             echo "::error::the tag $GITHUB_REF_NAME doesn't name rho-ui's version, $version (crates/rho-ui/Cargo.toml)"
             exit 1
           fi
@@ -180,11 +182,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      draft: ${{ steps.publish.outputs.draft }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - *check-tag
       - name: Write release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -218,6 +223,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -225,10 +231,9 @@ jobs:
           cd dist
           sha256sum -- * > SHA256SUMS
           as=()
-          shopt -s nocasematch
           case "$TAG" in
-            *-beta.*) as=(--prerelease) ;;
-            *-*) as=(--draft) ;;
+            "v$VERSION"-*) as=(--draft); echo "draft=true" >> "$GITHUB_OUTPUT" ;;
+            *-*) as=(--prerelease) ;;
           esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "rho-ui $TAG" --notes-file ../notes.md "${as[@]}" -- *
@@ -240,7 +245,7 @@ jobs:
   # release is checked.
   install:
     needs: release
-    if: ${{ !contains(github.ref_name, '-') || contains(github.ref_name, '-beta.') }}
+    if: needs.release.outputs.draft != 'true'
     strategy:
       fail-fast: false
       matrix:
