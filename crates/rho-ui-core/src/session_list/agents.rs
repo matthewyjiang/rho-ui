@@ -8,7 +8,7 @@ use crate::{PullRequestState, SessionKey};
 use super::{Kind, LeadTree, Row, SessionList, Status, Stream};
 
 /// How far a session's agent has come.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
     /// It waits for the user, or can't go on without them.
     NeedsYou,

@@ -151,9 +151,7 @@ mod press;
 pub(crate) use children::Under;
 pub(crate) use filter::filter_button;
 pub(crate) use lead_card::says_shown;
-pub(crate) use lead_card::{
-    pr_state, progress_mark, question, rollup_line, rollup_text, stream_glyph,
-};
+pub(crate) use lead_card::{pr_state, question, rollup_text, RollupText};
 mod rail;
 
 use faces::Faces;

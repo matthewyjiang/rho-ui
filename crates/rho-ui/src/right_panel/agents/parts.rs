@@ -1,104 +1,80 @@
 //! The pieces the Agents surface's parts, headers and rows are built of.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    StyledExt as _,
+    h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _, Size, StyledExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    div, rems, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
     SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use crate::design::{self, space};
+use crate::design::space;
 use crate::fold::Folding;
 use crate::work::Disclosure;
+
+/// A line of a name or a question: 20 px under its 14 px text.
+const NAME_LINE: Rems = Rems(1.25);
+
+/// A line of small text: 16 px under its 12 px.
+const SMALL_LINE: Rems = Rems(1.);
+
+/// The icon that leads a row: 16 px.
+pub(super) const SIGN: Size = Size::Medium;
 
 /// `header` in a part header's type: small, bold and muted.
 pub(super) fn header_type<E: Styled>(header: E, cx: &App) -> E {
     header
         .text_xs()
+        .line_height(SMALL_LINE)
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Row `id`, one line [`design::LIST_ROW`] tall whatever it holds: `lead`,
-/// then `title`, taking the free width and cut to fit, then `marks`, which
-/// give way from the last in a narrow row ([`design::title_and_marks`]),
-/// and `state` at its right end.
+/// Row `id`, called `label`: `sign`, an icon, beside the first line of
+/// `text`, its name over what it says, which wraps, and `end` at the right
+/// of that line.
 pub(super) fn row(
     id: &SharedString,
-    lead: AnyElement,
-    title: SharedString,
-    marks: Vec<AnyElement>,
-    state: Option<AnyElement>,
+    label: SharedString,
+    sign: AnyElement,
+    text: Vec<AnyElement>,
+    end: Vec<AnyElement>,
     cx: &App,
 ) -> ListItem {
-    let shown = div()
-        .id(SharedString::from(format!("{id}-title")))
-        .test_support()
-        .child(title.clone());
+    let first_line = || h_flex().flex_shrink_0().h(NAME_LINE);
+    let row = h_flex()
+        .items_start()
+        .gap(space::SIBLING)
+        .child(first_line().child(sign))
+        .child(v_flex().flex_1().min_w_0().gap_0p5().children(text))
+        .children((!end.is_empty()).then(|| first_line().gap(space::PART).children(end)));
     ListItem::new(id.clone())
-        .accessibility_label(title)
-        .h(design::LIST_ROW)
+        .accessibility_label(label)
         .px_2()
+        .py_1p5()
         .rounded(cx.theme().radius)
-        .child(
-            h_flex()
-                .min_w_0()
-                // The lead stands apart from the title; the marks and state
-                // sit close, so a narrow row keeps its title.
-                .gap(space::PART)
-                .text_sm()
-                .child(div().flex_shrink_0().mr(space::PART).child(lead))
-                .child(design::title_and_marks(shown, marks))
-                .children(state),
-        )
+        .child(row)
 }
 
-/// Row `id` of a request that waits on the person: its `question` over
-/// `asker`, the title of the session that asks.
-pub(super) fn ask_row(
-    id: &SharedString,
-    question: SharedString,
-    asker: SharedString,
-    cx: &App,
-) -> ListItem {
-    let theme = cx.theme();
-    let alert = Icon::new(Lucide::CircleAlert).xsmall();
-    let who = div()
-        .id(SharedString::from(format!("{id}-asker")))
+/// `name`, whole, as the name in row `id`.
+pub(super) fn name(id: &SharedString, name: SharedString) -> impl Styled + IntoElement {
+    div()
+        .id(SharedString::from(format!("{id}-title")))
         .test_support()
-        .aria_label(asker.clone())
-        .truncate()
+        .text_sm()
+        .line_height(NAME_LINE)
+        .child(name)
+}
+
+/// A line under a row's name, small and muted.
+pub(super) fn under(cx: &App) -> gpui_kit::Div {
+    h_flex()
+        .flex_wrap()
+        .gap_x(space::PART)
         .text_xs()
-        .text_color(theme.muted_foreground)
-        .child(asker);
-    ListItem::new(id.clone())
-        .accessibility_label(question.clone())
-        .px_2()
-        .rounded(theme.radius)
-        .child(
-            h_flex()
-                .items_start()
-                .gap(space::SIBLING)
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        // As tall as the question's first line.
-                        .h(design::ROW_LINE)
-                        .text_color(theme.warning)
-                        .child(alert),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(question_text(format!("{id}-question").into(), question))
-                        .child(who),
-                ),
-        )
+        .line_height(SMALL_LINE)
+        .text_color(cx.theme().muted_foreground)
 }
 
 /// `question` as element `id`, on up to three lines, and whole in a tooltip
@@ -117,8 +93,7 @@ pub(super) fn question_text(id: SharedString, question: SharedString) -> impl In
                 .build(window, cx)
         })
         .text_sm()
-        // A card is a button, which keeps its text on one line.
-        .whitespace_normal()
+        .line_height(NAME_LINE)
         .line_clamp(3)
         .text_ellipsis()
         .child(question)
@@ -155,7 +130,13 @@ pub(super) fn part_rows(
         shows,
         |window, cx| {
             let rows = rows(window, cx);
-            v_flex().gap_0p5().children(rows).into_any_element()
+            v_flex().children(rows).into_any_element()
         },
     )
+}
+
+/// The space above a workstream that follows another thing in its part, more
+/// than is between the rows inside one.
+pub(super) fn apart(row: AnyElement) -> AnyElement {
+    div().pt(rems(0.75)).child(row).into_any_element()
 }

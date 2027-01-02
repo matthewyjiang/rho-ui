@@ -138,33 +138,25 @@ impl AgentsSurface {
                 "agents-show-list",
                 "Switch to list view",
                 Lucide::LayoutList,
-                false,
+                Layout::List,
             ),
             (
                 "agents-show-board",
                 "Switch to board view",
                 Lucide::Columns2,
-                true,
+                Layout::Board,
             ),
         ]
-        .map(|(id, label, icon, board)| {
+        .map(|(id, label, icon, layout)| {
             let pick = cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.board = board.then(board::Board::default);
-                this.scroll = InView::default();
+                this.show_as(layout);
                 cx.notify();
             });
-            segmented::item(
-                id,
-                "",
-                (board, self.board.is_some()),
-                Some(pick),
-                window,
-                cx,
-            )
-            .accessibility_label(label)
-            .touch_area(window)
-            .px_0()
-            .child(Icon::new(icon).small())
+            segmented::item(id, "", (layout, self.layout), Some(pick), window, cx)
+                .accessibility_label(label)
+                .touch_area(window)
+                .px_0()
+                .child(Icon::new(icon).small())
         });
         segmented::group("agents-layout", "View", items).flex_shrink_0()
     }
@@ -210,7 +202,7 @@ impl AgentsSurface {
 
     fn filter(&mut self, filters: Filters, cx: &mut Context<'_, Self>) {
         self.filters = filters;
-        self.reset_scroll();
+        self.scroll.scroll_to_top();
         cx.notify();
     }
 }

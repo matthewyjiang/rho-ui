@@ -34,7 +34,7 @@ fn a_leads_agents_never_call_with_done() {
     ui.click("agents-show-board");
     ui.wait_for_label("agents-finished", "Finished · 6");
     ui.wait_for_label("agents-item-local-w-notes-rollup", "Idle");
-    ui.wait_for_label("agents-item-local-o-nsh-rollup", "7 agents · 3 in progress");
+    ui.wait_for_label("agents-in-progress", "In progress · 2");
     shots_of(&mut ui, "board");
 
     ui.click("agents-show-list");

@@ -10,14 +10,9 @@ pub(super) struct Search {
     pub(super) input: Entity<InputState>,
     _events: Subscription,
     query: String,
-    /// Searching uses separate scroll handles, so an empty result can't
-    /// clamp the unfiltered list or board to the top.
-    before: Option<Position>,
-}
-
-enum Position {
-    List(InView<RowId>),
-    Board(board::Board),
+    /// Searching uses a scroll handle of its own, so an empty result can't
+    /// clamp the unfiltered rows to the top.
+    before: Option<InView<RowId>>,
 }
 
 impl Search {
@@ -50,25 +45,20 @@ impl AgentsSurface {
         let started = search.query.is_empty();
         search.query = query;
         if started {
-            search.before = Some(match &mut self.board {
-                Some(board) => Position::Board(std::mem::take(board)),
-                None => Position::List(std::mem::take(&mut self.scroll)),
-            });
-        } else if search.query.is_empty() {
-            match (search.before.take(), &mut self.board) {
-                (Some(Position::Board(saved)), Some(board)) => *board = saved,
-                (Some(Position::List(saved)), None) => self.scroll = saved,
-                _ => self.reset_scroll(),
-            }
+            search.before = Some(std::mem::take(&mut self.scroll));
+        } else if let Some(before) = search.before.take_if(|_| search.query.is_empty()) {
+            self.scroll = before;
         } else {
-            self.reset_scroll();
+            self.scroll.scroll_to_top();
         }
     }
 
-    pub(super) fn reset_scroll(&mut self) {
-        self.scroll.scroll_to_top();
-        if let Some(board) = &mut self.board {
-            *board = board::Board::default();
+    /// Shows the agents in `layout`, from its top.
+    pub(super) fn show_as(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.scroll = InView::default();
+        if let Some(search) = &mut self.search {
+            search.before = None;
         }
     }
 

@@ -38,7 +38,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     ui.wait_until("the tree", |window, _, _| is_visible(window, lexer));
     ui.act(|window, _| assert!(!is_visible(window, "title-back"), "nothing above a lead"));
     let down = ScrollDelta::Pixels(point(px(0.), px(-400.)));
-    ui.act(|window, cx| window.scroll("agents", down, cx));
+    ui.act(|window, cx| window.scroll("right-panel", down, cx));
     ui.settle();
     let seen = agent_row("task-15");
     let left_at = ui.bounds_of(seen);
@@ -50,7 +50,7 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     assert_eq!(ui.bounds_of(seen), left_at, "scrolled as it was left");
 
     let up = ScrollDelta::Pixels(point(px(0.), px(5000.)));
-    ui.act(|window, cx| window.scroll("agents", up, cx));
+    ui.act(|window, cx| window.scroll("right-panel", up, cx));
     ui.settle();
     ui.click(lexer);
     wait_for_shown(&mut ui, "lexer");
