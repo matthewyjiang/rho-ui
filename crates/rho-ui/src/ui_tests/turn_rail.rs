@@ -9,7 +9,7 @@ use gpui_kit::{
     InputEvent as _, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
 };
 use rho_ui_core::{
-    fake_daemon::{tree_start, tree_turn, Answers, MeshMethods, Script, TreeReads},
+    fake_daemon::{tree_start, tree_turn, Answers, Script, TreeReads},
     Daemon, Entry, RunState, SessionId,
 };
 
@@ -35,7 +35,6 @@ fn start(name: &'static str) -> Harness {
         Script {
             replay_turns: TURNS,
             // Names the daemon, so the app reopens its last session.
-            mesh: MeshMethods::Served,
             ..Script::default()
         },
     );

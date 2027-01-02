@@ -15,10 +15,7 @@
 //! environment. A token, environment or key rho refuses is refused as
 //! `InvalidParams`.
 //!
-//! Until a bridge is set up, each is refused as `BridgeNotSetUp`. With
-//! [`super::Script::devices`] [`DeviceMethods::Missing`], or a
-//! [`super::Script::host`] from before rho 3.12, the daemon is from before
-//! paired devices.
+//! Until a bridge is set up, each is refused as `BridgeNotSetUp`.
 
 use std::collections::HashMap;
 
@@ -32,7 +29,6 @@ use rho_protocol::{
 
 use super::{
     hold::{self, Answers},
-    host::HostMethods,
     service::Fake,
     FakeDaemon,
 };
@@ -45,19 +41,15 @@ const MACHINE: &str = "devbox";
 /// (`check_push_key`) but not a token, so its rule is copied from rho's.
 const PUSH_TOKEN_MAX: usize = 512;
 
-/// Whether the fake daemon serves `rho/device/*`.
+/// Whether the fake daemon sends push to its devices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DeviceMethods {
-    /// It names `devices`, `devices_in_bridge_store` and `push`, and
-    /// serves them.
+    /// It names `push`.
     #[default]
     Served,
-    /// As [`Self::Served`], on a machine where push isn't set up: it
-    /// doesn't name `push`, though it takes registrations, as rho does.
+    /// As on a machine where push isn't set up: it doesn't name `push`,
+    /// though it takes registrations, as rho does.
     NoPush,
-    /// As a daemon from before paired devices: it names none of them, and
-    /// answers each call `MethodNotFound`.
-    Missing,
 }
 
 /// The fake daemon's paired devices.
@@ -93,17 +85,8 @@ struct SetUp {
 }
 
 impl FakeDevices {
-    /// The devices of a daemon that serves them as `methods` says, on a
-    /// machine whose host calls are `host`'s, from before paired devices
-    /// unless rho 3.12's.
-    pub(super) fn new(methods: DeviceMethods, host: HostMethods) -> Self {
-        let methods = match host {
-            HostMethods::Served
-            | HostMethods::NoWrite
-            | HostMethods::NoForges
-            | HostMethods::ShellAlone => methods,
-            HostMethods::NoShell | HostMethods::Missing => DeviceMethods::Missing,
-        };
+    /// The devices of a daemon that sends push as `methods` says.
+    pub(super) fn new(methods: DeviceMethods) -> Self {
         Self {
             methods,
             ..Self::default()
@@ -119,21 +102,8 @@ impl FakeDevices {
         Some(address)
     }
 
-    /// Whether it serves `method`, as a daemon from before paired devices
-    /// doesn't.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        if self.methods == DeviceMethods::Missing {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            ));
-        }
-        Ok(())
-    }
-
-    /// The bridge set up, or why `method` is refused.
-    fn bridge(&self, method: &str) -> Result<&SetUp, RpcError> {
-        self.served(method)?;
+    /// The bridge set up, or the refusal without one.
+    fn bridge(&self) -> Result<&SetUp, RpcError> {
         self.bridge.as_ref().ok_or_else(|| {
             RpcError::new(
                 ErrorCode::BridgeNotSetUp,
@@ -148,7 +118,7 @@ impl FakeDevices {
     ///
     /// [`Daemon::pair_device`]: crate::Daemon::pair_device
     fn pair(&self, params: &DevicePairParams) -> Result<DevicePairResponse, RpcError> {
-        let bridge = self.bridge(rho_protocol::DEVICE_PAIR)?;
+        let bridge = self.bridge()?;
         if params.name.is_some() {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
@@ -159,7 +129,7 @@ impl FakeDevices {
     }
 
     fn list(&self, this_device: Option<&str>) -> Result<DeviceListResponse, RpcError> {
-        let bridge = self.bridge(rho_protocol::DEVICE_LIST)?;
+        let bridge = self.bridge()?;
         let devices = lock(&bridge.tokens)
             .devices()
             .into_iter()
@@ -181,7 +151,7 @@ impl FakeDevices {
     }
 
     fn revoke(&mut self, name: &str) -> Result<DeviceRevokeResponse, RpcError> {
-        let bridge = self.bridge(rho_protocol::DEVICE_REVOKE)?;
+        let bridge = self.bridge()?;
         let revoked = lock(&bridge.tokens).revoke(name);
         // Its connections stay open here, but are no device's now.
         self.bridged.retain(|_, device| device != name);
@@ -194,17 +164,16 @@ impl FakeDevices {
     }
 
     /// The bridge set up, and the caller's own bridge `device`, which a
-    /// push registration is always for, or why `method` is refused, in
-    /// rho's order.
-    fn own_device(&self, method: &str, device: Option<&str>) -> Result<(&SetUp, String), RpcError> {
-        self.served(method)?;
+    /// push registration is always for, or why there is none, in rho's
+    /// order.
+    fn own_device(&self, device: Option<&str>) -> Result<(&SetUp, String), RpcError> {
         let device = device.ok_or_else(|| {
             RpcError::new(
                 ErrorCode::NotABridgeDevice,
                 "only a device connected through the bridge with its own token may use push",
             )
         })?;
-        Ok((self.bridge(method)?, device.to_owned()))
+        Ok((self.bridge()?, device.to_owned()))
     }
 
     fn register_push(
@@ -212,7 +181,7 @@ impl FakeDevices {
         device: Option<&str>,
         params: DevicePushRegisterParams,
     ) -> Result<DevicePushRegisterResponse, RpcError> {
-        let (bridge, device) = self.own_device(rho_protocol::DEVICE_PUSH_REGISTER, device)?;
+        let (bridge, device) = self.own_device(device)?;
         check_registration(&params)?;
         if !lock(&bridge.tokens)
             .devices()
@@ -246,7 +215,7 @@ impl FakeDevices {
         &mut self,
         device: Option<&str>,
     ) -> Result<DevicePushUnregisterResponse, RpcError> {
-        let (_, device) = self.own_device(rho_protocol::DEVICE_PUSH_UNREGISTER, device)?;
+        let (_, device) = self.own_device(device)?;
         Ok(if self.pushes.remove(&device).is_some() {
             DevicePushUnregisterResponse::unregistered()
         } else {
@@ -328,7 +297,7 @@ impl DeviceService for Fake {
         _: Caller,
         params: rho_protocol::DeviceRevokeEverywhereParams,
     ) -> Result<rho_protocol::DeviceRevokeEverywhereResponse, RpcError> {
-        Fake::revoke_everywhere(self, &params)
+        Ok(Fake::revoke_everywhere(self, &params))
     }
 
     async fn revokes(
@@ -336,7 +305,7 @@ impl DeviceService for Fake {
         _: Caller,
         _: rho_protocol::DeviceRevokesParams,
     ) -> Result<rho_protocol::DeviceRevokesResponse, RpcError> {
-        Fake::revokes(self)
+        Ok(Fake::revokes(self))
     }
 
     async fn dismiss_revoke(
@@ -344,7 +313,7 @@ impl DeviceService for Fake {
         _: Caller,
         params: rho_protocol::DeviceRevokesDismissParams,
     ) -> Result<rho_protocol::DeviceRevokesDismissResponse, RpcError> {
-        Fake::dismiss_revoke(self, &params)
+        Ok(Fake::dismiss_revoke(self, &params))
     }
 
     async fn vouch(

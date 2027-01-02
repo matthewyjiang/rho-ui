@@ -11,7 +11,7 @@ use std::{
 use rho_ui_core::{
     end_key, end_replaced_key,
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, HostMethods, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, HostMethods, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
     CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DeviceClientId,
     DevicePushRegisterParams, DevicePushRegisterResponse, KeyThere, PairError, PairingCode,
@@ -343,10 +343,7 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
 /// go on. One the bridge takes no more is gone.
 #[test]
 fn only_the_clients_own_key_is_ended() {
-    let fake = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     let at = bridge.address();
     let pair = |name: &str, client| {
@@ -371,10 +368,7 @@ fn only_the_clients_own_key_is_ended() {
         for not_mine in [theirs, whole] {
             assert_eq!(end(not_mine, None).await, KeyThere::Stays);
         }
-        let elsewhere = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let elsewhere = FakeDaemon::start(Script::default());
         let elsewhere = Some(elsewhere.daemon_id());
         assert_eq!(end(mine.clone(), elsewhere).await, KeyThere::Stays);
         assert_eq!(bridge.devices(), everyone);
@@ -390,12 +384,7 @@ fn only_the_clients_own_key_is_ended() {
 /// where the new one opens another, or none.
 #[test]
 fn a_replaced_key_goes_only_to_its_own_daemon() {
-    let daemon = || {
-        FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        })
-    };
+    let daemon = || FakeDaemon::start(Script::default());
     let (fake, elsewhere) = (daemon(), daemon());
     let known = fake.daemon_id();
     let there = FakeBridge::set_up(&elsewhere, TOKEN);

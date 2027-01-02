@@ -5,13 +5,11 @@
 //! codes this app redeems at their own bridges. A toast says what was
 //! added.
 
-use rho_ui_core::{
-    fake_bridge::FakeBridge, fake_daemon::MeshMethods, AwayReason, LinkState, VouchSetting,
-};
+use rho_ui_core::{fake_bridge::FakeBridge, AwayReason, LinkState, VouchSetting};
 
 use super::bridge::{choose_reach, paste_into};
 use super::machine_graph::WIDE;
-use super::machine_links::{linking, two_hours_ago};
+use super::machine_links::two_hours_ago;
 use super::machines::open_add_machine;
 use super::*;
 use crate::machines::Reach;
@@ -24,11 +22,8 @@ struct Bridged {
     bridge: FakeBridge,
 }
 
-fn bridged(name: &str, mesh: MeshMethods) -> Bridged {
-    let fake = FakeDaemon::start(Script {
-        mesh,
-        ..Script::default()
-    });
+fn bridged(name: &str) -> Bridged {
+    let fake = FakeDaemon::start(Script::default());
     fake.name_machine(name);
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     Bridged { fake, bridge }
@@ -99,12 +94,12 @@ fn first_open(ui: &mut Harness) {
 /// The app adds lab-gpu-1 when it wakes and nas when it accepts vouches.
 #[test]
 fn pairing_with_one_machine_adds_the_others() {
-    let local = FakeDaemon::start(linking());
-    let workstation = bridged("workstation", MeshMethods::JoinOnce);
-    let mac = bridged("mac", MeshMethods::JoinOnce);
-    let lab = bridged("lab-gpu-1", MeshMethods::JoinOnce);
-    let vps = bridged("vps", MeshMethods::Served);
-    let nas = bridged("nas", MeshMethods::JoinOnce);
+    let local = FakeDaemon::start(Script::default());
+    let workstation = bridged("workstation");
+    let mac = bridged("mac");
+    let lab = bridged("lab-gpu-1");
+    let vps = bridged("vps");
+    let nas = bridged("nas");
     for other in [&mac, &lab, &vps, &nas] {
         workstation.fake.link_with(&other.fake);
     }
@@ -113,6 +108,10 @@ fn pairing_with_one_machine_adds_the_others() {
         reason: AwayReason::Sleep,
     };
     workstation.fake.set_link(&lab.fake, &asleep, None);
+    let older = LinkState::NeedsUpdate {
+        version: "0.0.1".to_owned(),
+    };
+    workstation.fake.set_link(&vps.fake, &older, None);
     nas.fake.set_vouch_setting(VouchSetting::Refuse);
     let keychain = Keychain::memory();
     let mut settings = Settings::default();
@@ -204,15 +203,12 @@ fn show_progress(ui: &mut Harness, ids: &[String]) {
 #[test]
 fn a_linked_machine_not_in_rho_ui_needs_consent() {
     use crate::settings_view::{graph_element_id, GraphItem};
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
-        ..Script::default()
-    });
+    let local = FakeDaemon::start(Script::default());
     local.vouch_on_socket();
     let _listener = FakeBridge::set_up(&local, TOKEN);
-    let mac = bridged("mac", MeshMethods::JoinOnce);
-    let nas = bridged("nas", MeshMethods::JoinOnce);
-    let late = bridged("lab", MeshMethods::JoinOnce);
+    let mac = bridged("mac");
+    let nas = bridged("nas");
+    let late = bridged("lab");
     local.link_with(&mac.fake);
     local.link_with(&nas.fake);
     let mut ui =
@@ -272,69 +268,16 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     }
 }
 
-/// A pre-update Rho on this computer doesn't know this client. Another
-/// route over ssh can still add the same machine.
-#[test]
-fn add_through_ssh_when_local_rho_needs_an_update() {
-    let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
-        ..Script::default()
-    });
-    let host = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
-        ..Script::default()
-    });
-    let mac = bridged("mac", MeshMethods::JoinOnce);
-    local.link_with(&mac.fake);
-    let mut ui = super::machine_links::open_machines(
-        "join-ssh",
-        &local,
-        &[("lab", Some(&host))],
-        WIDE,
-        StateDb::in_memory(),
-    );
-    ui.click("machines-add");
-    let id = mac.fake.daemon_id();
-    let add = SharedString::from(format!("add-linked-{id}"));
-    ui.wait_until("linked through workstation", |window, _, _| {
-        is_usable(window, add.clone())
-    });
-    ui.act(|window, cx| window.click(add.clone(), cx));
-    ui.settle();
-    ui.click("confirm-ok");
-    let update = SharedString::from(format!("join-update-{id}"));
-    super::configured::wait_gone(&mut ui, "confirm-ok");
-    ui.wait_until("update workstation", |window, _, _| {
-        is_usable(window, update.clone())
-    });
-    assert!(kept(&mut ui, "mac").is_none());
-    host.vouch_on_socket();
-    let _listener = FakeBridge::set_up(&host, TOKEN);
-    host.link_with(&mac.fake);
-    ui.cx.advance_clock(crate::app::LINKS_POLL);
-    ui.wait_until("linked through lab", |window, _, _| {
-        is_usable(window, add.clone())
-    });
-    ui.act(|window, cx| window.click(add, cx));
-    ui.settle();
-    ui.click("confirm-ok");
-    ui.wait_until("added through ssh", |_, cx, _| {
-        cx.global::<Settings>().machines.len() == 2
-    });
-    assert_eq!(mac.bridge.paired().len(), 1);
-}
-
 /// Adding a linked machine does not consent to starting a listener.
 #[test]
 fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
     let local = FakeDaemon::start(Script {
-        mesh: MeshMethods::JoinOnce,
         host: HostMethods::Served,
         ..Script::default()
     });
     local.vouch_on_socket();
     let listener = FakeBridge::set_up_by_listen(&local, TOKEN);
-    let mac = bridged("mac", MeshMethods::JoinOnce);
+    let mac = bridged("mac");
     local.link_with(&mac.fake);
     let mut ui = super::machine_links::open_machines(
         "join-listener",
@@ -374,9 +317,9 @@ fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
 /// Rho says to update that one, not itself.
 #[test]
 fn a_join_names_the_older_machine_it_goes_through() {
-    let local = FakeDaemon::start(linking());
-    let workstation = bridged("workstation", MeshMethods::JoinOnce);
-    let mac = bridged("mac", MeshMethods::JoinOnce);
+    let local = FakeDaemon::start(Script::default());
+    let workstation = bridged("workstation");
+    let mac = bridged("mac");
     workstation.fake.link_with(&mac.fake);
     let newer = LinkState::NeedsUpdate {
         version: "999.0.0".to_owned(),

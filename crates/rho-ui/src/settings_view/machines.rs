@@ -156,10 +156,10 @@ impl MachinesView {
         }
     }
 
-    /// The view shown: the list alone until a machine's Rho in `links`
-    /// links machines, then the one picked, the graph by default.
+    /// The view shown: the list alone until a machine in `links` is
+    /// connected, then the one picked, the graph by default.
     fn get(links: &LinkFields, cx: &App) -> View {
-        if !links.any_links_machines(cx) {
+        if !links.any_connected(cx) {
             return View::List;
         }
         cx.try_global::<Self>()
@@ -829,7 +829,7 @@ impl SettingsView {
         } else {
             ButtonSize::Medium
         };
-        let links = self.machines.links.any_links_machines(cx);
+        let links = self.machines.links.any_connected(cx);
         let shown = MachinesView::get(&self.machines.links, cx);
         let views = [
             ("machines-view-graph", "Graph", View::Graph),
@@ -873,22 +873,22 @@ impl SettingsView {
             })
     }
 
-    /// The toolbar's Advanced: Link machines… while a machine's Rho links
-    /// machines, from the one the inspector shows, then Add by address…,
+    /// The toolbar's Advanced: Link machines… while a machine is
+    /// connected, from the one the inspector shows, then Add by address…,
     /// which a page lacks, then Copy settings… and Sync settings….
     fn advanced_menu(
         &self,
         size: ButtonSize,
         cx: &mut Context<'_, Self>,
     ) -> impl gpui_kit::IntoElement {
-        let links = self.machines.links.any_links_machines(cx);
+        let links = self.machines.links.any_connected(cx);
         let view = cx.entity().downgrade();
         let from = self
             .machines
             .inspected
             .as_ref()
             .and_then(Inspected::machine)
-            .filter(|id| self.machines.links.links_machines(id, cx))
+            .filter(|id| self.machines.links.connected(id, cx))
             .cloned();
         Button::new("machines-advanced")
             .ghost()

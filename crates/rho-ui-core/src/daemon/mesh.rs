@@ -13,9 +13,8 @@ use std::path::PathBuf;
 
 use rho_protocol::{
     methods, ClientError, DaemonId, ErrorCode, LinkGrant, LinkGrantFolders, LinkState,
-    LinkedMachine, MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkParams,
-    MeshListParams, MeshListenParams, MeshListenResponse, MeshRenameParams, MeshUnlinkParams,
-    VouchRefusal,
+    LinkedMachine, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkParams, MeshListParams,
+    MeshListenParams, MeshListenResponse, MeshRenameParams, MeshUnlinkParams, VouchRefusal,
 };
 
 pub use rho_protocol::{LinkPath, ListenRefusal};
@@ -26,10 +25,8 @@ use crate::PermissionMode;
 /// Why a machine did not do what a `rho/mesh/*` call asked.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MeshError {
-    /// Its Rho is from before linked machines (`MethodNotFound`, or no
-    /// [`rho_protocol::DaemonFeature::Mesh`]), or the far machine's is
-    /// (`MachineNeedsUpdate`): update Rho there. Holds the daemon's
-    /// message, which names the machine.
+    /// The two machines' Rhos can't talk (`MachineNeedsUpdate`): update
+    /// the older. Holds the daemon's message, which names the machine.
     #[error("{0}")]
     NeedsUpdate(String),
     /// Linking reached no bridge of the other machine, or it refused the
@@ -82,9 +79,7 @@ impl From<ClientError> for MeshError {
             };
         }
         match refusal.error_code() {
-            Some(ErrorCode::MethodNotFound | ErrorCode::MachineNeedsUpdate) => {
-                Self::NeedsUpdate(message)
-            }
+            Some(ErrorCode::MachineNeedsUpdate) => Self::NeedsUpdate(message),
             Some(ErrorCode::LinkFailed) => Self::LinkFailed(message),
             Some(ErrorCode::MachineNotLinked) => Self::NotLinked(message),
             _ => Self::Daemon(error.into()),
@@ -134,6 +129,7 @@ impl Grant {
         }
     }
 
+    #[cfg(all(feature = "test-support", local))]
     pub(crate) fn to_wire(&self) -> LinkGrant {
         let mode = self.up_to.unwrap_or(PermissionMode::Plan).to_wire();
         let grant = LinkGrant::default().up_to(mode);
@@ -309,8 +305,7 @@ pub struct Mesh {
 }
 
 impl Daemon {
-    /// The machines this daemon is linked with. Empty from a daemon that
-    /// doesn't link machines, which isn't asked.
+    /// The machines this daemon is linked with.
     ///
     /// # Errors
     ///
@@ -319,16 +314,12 @@ impl Daemon {
         Ok(self.mesh().await?.links)
     }
 
-    /// This daemon's machines, as [`Mesh`] says. Empty from a daemon that
-    /// doesn't link machines, which isn't asked.
+    /// This daemon's machines, as [`Mesh`] says.
     ///
     /// # Errors
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn mesh(&self) -> Result<Mesh, DaemonError> {
-        if !self.info.links_machines() {
-            return Ok(Mesh::default());
-        }
         let list = self
             .client
             .request::<methods::MeshList>(&MeshListParams::default())
@@ -361,39 +352,23 @@ impl Daemon {
     }
 
     /// Makes `change` to what machine `link` may do on this one, and
-    /// answers the grant kept. Where the daemon updates grants (rho 3.17
-    /// on), it sends only the parts `change` names, naming the machine by
-    /// its daemon's id, so a rename meanwhile doesn't matter; from rho
-    /// 3.16, it sets the whole grant, `change` made to the one last read,
-    /// by the name `link` has.
+    /// answers the grant kept. It sends only the parts `change` names,
+    /// naming the machine by its daemon's id, so a rename meanwhile doesn't
+    /// matter.
     ///
     /// # Errors
     ///
-    /// [`MeshError::NotLinked`] when it is no longer linked;
-    /// [`MeshError::NeedsUpdate`], sending nothing, when the daemon sets
-    /// only whole grants and the grant's mode is one a newer Rho named,
-    /// which Rho UI can't send back; else as [`MeshError`] says.
+    /// [`MeshError::NotLinked`] when it is no longer linked, else as
+    /// [`MeshError`] says.
     pub async fn change_grant(
         &self,
         link: &MachineLink,
         change: &GrantChange,
     ) -> Result<Grant, MeshError> {
-        let kept = if self.info.updates_grants() {
-            self.client
-                .request::<methods::MeshGrantUpdate>(&change.to_wire(&link.machine))
-                .await?
-        } else {
-            let grant = change.applied_to(&link.may_here);
-            if grant.up_to.is_none() {
-                return Err(MeshError::NeedsUpdate(
-                    "its Rho can't keep a mode a newer Rho set; update Rho there".to_owned(),
-                ));
-            }
-            let grant = grant.to_wire();
-            self.client
-                .request::<methods::MeshGrantSet>(&MeshGrantSetParams::new(&link.name, grant))
-                .await?
-        };
+        let kept = self
+            .client
+            .request::<methods::MeshGrantUpdate>(&change.to_wire(&link.machine))
+            .await?;
         Ok(Grant::from_wire(kept.grant))
     }
 
@@ -501,8 +476,8 @@ async fn link(
     let on = |side| move |error| LinkError { side, error };
     // A Rho that links machines names its daemon in its hello.
     let id_of = |daemon: &Daemon, side| match daemon.info().identity() {
-        Some(identity) if daemon.info().links_machines() => Ok(identity.id.clone()),
-        _ => Err(on(side)(MeshError::NeedsUpdate(
+        Some(identity) => Ok(identity.id.clone()),
+        None => Err(on(side)(MeshError::NeedsUpdate(
             "its Rho can't link machines".to_owned(),
         ))),
     };

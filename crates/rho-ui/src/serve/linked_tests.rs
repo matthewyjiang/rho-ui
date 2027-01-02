@@ -10,7 +10,7 @@ use std::{
 use futures::{executor::block_on, StreamExt as _};
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, FakeUpdate, MeshMethods, Script},
+    fake_daemon::{FakeDaemon, FakeUpdate, Script},
     server::{LinkedError, SharedNews},
     DaemonEvents, DaemonUpdate, LinkedTarget, ServerTarget,
 };
@@ -33,10 +33,7 @@ struct Machine {
 impl Machine {
     fn start() -> Self {
         // It names itself, as rho does from 3.16 on.
-        let daemon = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let daemon = FakeDaemon::start(Script::default());
         Self {
             bridge: FakeBridge::set_up(&daemon, KEY),
             daemon,

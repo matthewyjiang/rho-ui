@@ -15,10 +15,6 @@ use super::{Daemon, DaemonError, DaemonInfo};
 /// Why the daemon registered or unregistered no device for push.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PushError {
-    /// The daemon is from before push (`MethodNotFound`): it sends none
-    /// until its rho is updated.
-    #[error("its Rho is too old to send push notifications")]
-    Unserved,
     /// The connection is no paired device's own (`NotABridgeDevice`): it
     /// didn't come through the bridge on a device's token, as over ssh or
     /// on the daemon's machine, or the device was revoked. Nothing was done.
@@ -45,7 +41,6 @@ impl From<ClientError> for PushError {
     fn from(error: ClientError) -> Self {
         match &error {
             ClientError::Rpc { error: refusal, .. } => match refusal.error_code() {
-                Some(ErrorCode::MethodNotFound) => Self::Unserved,
                 Some(ErrorCode::NotABridgeDevice) => Self::NotABridgeDevice,
                 Some(ErrorCode::BridgeNotSetUp) => Self::NoBridge(refusal.message.clone()),
                 Some(ErrorCode::InvalidParams) => Self::Invalid(refusal.message.clone()),
@@ -77,7 +72,6 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`PushError::Unserved`] from a daemon from before push,
     /// [`PushError::NotABridgeDevice`] on a connection that isn't a paired
     /// device's own, [`PushError::NoBridge`] where no bridge is set up,
     /// [`PushError::Invalid`] for a token, environment or key the daemon

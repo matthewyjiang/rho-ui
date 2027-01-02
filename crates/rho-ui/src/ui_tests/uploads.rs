@@ -348,10 +348,7 @@ fn an_uploaded_prompt_stopped_before_its_turn_began_comes_back_without_an_error(
 
 #[test]
 fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
-    let remote = FakeDaemon::start(Script {
-        mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     remote.lose_prompt_reply();
     remote.hold(Answers::Receipts);
     let mut ui = workstation(&remote);

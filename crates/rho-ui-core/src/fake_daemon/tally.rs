@@ -11,8 +11,8 @@ use rho_protocol::{
 };
 
 use super::{
-    export::Exports, git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed,
-    MeshMethods, Pose, Script, SharedSettings,
+    export::Exports, git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose,
+    Script, SharedSettings,
 };
 
 impl FakeDaemon {
@@ -36,8 +36,6 @@ impl FakeDaemon {
         }
         std::fs::write(&file, "print(len(set(input().split())))\n").expect("change its file");
         let fake = Self::start(Script {
-            // So it has an identity, which a reloaded page knows it again by.
-            mesh: MeshMethods::Served,
             // `share_settings` starts it.
             shared_settings: SharedSettings::Served,
             // "old" is long enough to scroll.

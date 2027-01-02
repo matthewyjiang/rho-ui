@@ -3,7 +3,7 @@
 //! reverting it (`settings_sync.rs`).
 
 use rho_ui_core::fake_daemon::{
-    Answers, MeshMethods, OtherWriter, StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+    Answers, OtherWriter, StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
 };
 use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, PluginInstallSource};
 use serde_json::json;
@@ -336,109 +336,97 @@ fn a_sync_copies_to_another_machine_and_reverts() {
 /// the entry's host is another computer, Revert isn't offered there and a
 /// sync there, with its Retry, doesn't join the one that stopped part way,
 /// which waits for its own computer. That is known by its daemon's ID at any
-/// host, or by its host with a rho that names none. A revert under review goes too, and
+/// host. A revert under review goes too, and
 /// a comparison from the machine is read again.
 #[test]
 fn a_sync_stays_with_its_computer_when_the_host_changes() {
-    for (mesh, back) in [
-        (MeshMethods::Served, "box.lan"),
-        (MeshMethods::Missing, "box"),
-    ] {
-        let start = || {
-            FakeDaemon::start(Script {
-                mesh,
-                ..Script::default()
-            })
-        };
-        let (first, second) = (start(), start());
-        let local = local_to_copy();
-        let mut settings = Settings::default();
-        let mut machine = RemoteMachine::new("box");
-        // Else its host names it, and its fields.
-        machine.label = "box".to_owned();
-        settings.machines = vec![machine];
-        settings.smooth_scroll = SmoothScroll::Off;
-        let at = |host: &str, daemon| (host.to_owned(), socket(daemon));
-        let mut ui = Harness::open_with(
-            "sync-host",
-            local.target(),
-            Some(local),
-            Machines {
-                settings,
-                remote_sockets: vec![
-                    at("box", &first),
-                    at("box.lan", &first),
-                    at("other", &second),
-                ],
-                ..Machines::default()
-            },
-        );
-        let move_to = |ui: &mut Harness, host| {
-            scroll_page(ui, End::Top);
-            inspect_machine(ui, "box");
-            type_host(ui, host);
-            scroll_page(ui, End::Top);
-            open_sync(ui);
-        };
-        let acme = |fake: &FakeDaemon| fake.config_table_entry(ConfigTable::Providers, "acme");
-        open_settings(&mut ui);
-        open_settings_page(&mut ui, "Machines");
-        if mesh == MeshMethods::Served {
-            // The graph shows once box connects, as its rho links machines.
-            let list = "machines-view-list";
-            ui.wait_until("the views", |window, _, _| is_visible(window, list));
-            ui.click(list);
-        }
-        open_sync(&mut ui);
-        reveal(&mut ui, "sync-submit");
-        // It changes after the read, so the sync stops part way.
-        first.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
-        click_revealed(&mut ui, "sync-submit");
-        wait_written(&mut ui);
-        assert!(acme(&first).is_some());
-        // Changed since, so the revert waits for a review.
-        let small = Some(json!("acme/small"));
-        first.edit_config_table(ConfigTable::ModelAliases, "fast", small);
-        click_revealed(&mut ui, "sync-revert");
-        reveal(&mut ui, "sync-revert-submit");
+    let first = FakeDaemon::start(Script::default());
+    let second = FakeDaemon::start(Script::default());
+    let local = local_to_copy();
+    let mut settings = Settings::default();
+    let mut machine = RemoteMachine::new("box");
+    // Else its host names it, and its fields.
+    machine.label = "box".to_owned();
+    settings.machines = vec![machine];
+    settings.smooth_scroll = SmoothScroll::Off;
+    let at = |host: &str, daemon| (host.to_owned(), socket(daemon));
+    let mut ui = Harness::open_with(
+        "sync-host",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![
+                at("box", &first),
+                at("box.lan", &first),
+                at("other", &second),
+            ],
+            ..Machines::default()
+        },
+    );
+    let move_to = |ui: &mut Harness, host| {
+        scroll_page(ui, End::Top);
+        inspect_machine(ui, "box");
+        type_host(ui, host);
+        scroll_page(ui, End::Top);
+        open_sync(ui);
+    };
+    let acme = |fake: &FakeDaemon| fake.config_table_entry(ConfigTable::Providers, "acme");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    // The graph shows once box connects.
+    let list = "machines-view-list";
+    ui.wait_until("the views", |window, _, _| is_visible(window, list));
+    ui.click(list);
+    open_sync(&mut ui);
+    reveal(&mut ui, "sync-submit");
+    // It changes after the read, so the sync stops part way.
+    first.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
+    click_revealed(&mut ui, "sync-submit");
+    wait_written(&mut ui);
+    assert!(acme(&first).is_some());
+    // Changed since, so the revert waits for a review.
+    let small = Some(json!("acme/small"));
+    first.edit_config_table(ConfigTable::ModelAliases, "fast", small);
+    click_revealed(&mut ui, "sync-revert");
+    reveal(&mut ui, "sync-revert-submit");
 
-        move_to(&mut ui, "other");
-        // Only the other computer still lacks it.
-        reveal(&mut ui, "sync-row-providers-acme");
-        reveal(&mut ui, "sync-reread");
-        ui.shot("moved");
-        ui.act(|window, _| assert!(window.try_find("sync-revert").is_none()));
-        // All of it lands but for a template, which Retry writes.
-        let lint = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
-        second.set_other_writer(OtherWriter::Editing);
-        click_revealed(&mut ui, "sync-submit");
-        reveal(&mut ui, "sync-retry-prompts-template:lint");
-        assert!(acme(&second).is_some() && !lint(&second));
-        second.set_other_writer(OtherWriter::None);
-        click_revealed(&mut ui, "sync-retry-prompts-template:lint");
-        ui.wait_until("the template written", |_, _, _| lint(&second));
-        wait_written(&mut ui);
+    move_to(&mut ui, "other");
+    // Only the other computer still lacks it.
+    reveal(&mut ui, "sync-row-providers-acme");
+    reveal(&mut ui, "sync-reread");
+    ui.shot("moved");
+    ui.act(|window, _| assert!(window.try_find("sync-revert").is_none()));
+    // All of it lands but for a template, which Retry writes.
+    let has_template = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
+    second.set_other_writer(OtherWriter::Editing);
+    click_revealed(&mut ui, "sync-submit");
+    reveal(&mut ui, "sync-retry-prompts-template:lint");
+    assert!(acme(&second).is_some() && !has_template(&second));
+    second.set_other_writer(OtherWriter::None);
+    click_revealed(&mut ui, "sync-retry-prompts-template:lint");
+    ui.wait_until("the template written", |_, _, _| has_template(&second));
+    wait_written(&mut ui);
 
-        move_to(&mut ui, back);
-        click_revealed(&mut ui, "sync-revert");
-        click_revealed(&mut ui, "sync-revert-submit");
-        ui.wait_until("the first computer put back", |_, _, _| {
-            acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
-        });
-        assert!(
-            acme(&second).is_some() && lint(&second),
-            "the other keeps its own sync"
-        );
+    move_to(&mut ui, "box.lan");
+    click_revealed(&mut ui, "sync-revert");
+    click_revealed(&mut ui, "sync-revert-submit");
+    ui.wait_until("the first computer put back", |_, _, _| {
+        acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
+    });
+    assert!(
+        acme(&second).is_some() && has_template(&second),
+        "the other keeps its own sync"
+    );
 
-        // From box now, whose host changes under the comparison.
-        let slow = Some(json!("acme/slow"));
-        second.edit_config_table(ConfigTable::ModelAliases, "slow", slow);
-        wait_written(&mut ui);
-        click_revealed(&mut ui, "sync-swap");
-        reveal(&mut ui, "sync-row-providers-acme");
-        move_to(&mut ui, "other");
-        reveal(&mut ui, "sync-row-models-alias:slow");
-    }
+    // From box now, whose host changes under the comparison.
+    let slow = Some(json!("acme/slow"));
+    second.edit_config_table(ConfigTable::ModelAliases, "slow", slow);
+    wait_written(&mut ui);
+    click_revealed(&mut ui, "sync-swap");
+    reveal(&mut ui, "sync-row-providers-acme");
+    move_to(&mut ui, "other");
+    reveal(&mut ui, "sync-row-models-alias:slow");
 }
 
 /// A login isn't copied: its row signs the target in, inline, and says so

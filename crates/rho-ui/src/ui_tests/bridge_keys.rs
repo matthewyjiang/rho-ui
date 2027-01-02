@@ -7,7 +7,6 @@ use std::{path::Path, sync::Arc};
 use futures::FutureExt as _;
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::MeshMethods,
     BridgeAddress, KeychainError,
 };
 
@@ -48,10 +47,7 @@ impl Shared {
 
     /// As [`Self::before`], with one bridge, whose Rho can revoke a token.
     pub(super) fn revoking() -> (Self, Arc<FakeBridge>) {
-        let remote = FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        });
+        let remote = FakeDaemon::start(Script::default());
         let bridge = Arc::new(FakeBridge::set_up(&remote, TOKEN));
         (
             Self::reaching(remote, std::slice::from_ref(&bridge)),
@@ -308,10 +304,7 @@ fn a_token_being_saved_is_not_ended_by_another_code() {
     save_code(&mut ui, &bridge);
     ui.wait_until("the code is redeemed", |_, _, _| bridge.paired().len() == 1);
 
-    let other = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let other = FakeDaemon::start(Script::default());
     let other = FakeBridge::set_up(&other, OTHER);
     open_add_machine(&mut ui);
     choose_reach(&mut ui, "Pairing code");

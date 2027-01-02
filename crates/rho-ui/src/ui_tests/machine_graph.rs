@@ -10,7 +10,7 @@ use rho_ui_core::fake_bridge::{FakeBridge, DEVICE};
 use rho_ui_core::{LinkPath, LinkState};
 
 use super::devices::{redeem_as, TOKEN};
-use super::machine_links::{chip, linking, node, open_machines, to_details};
+use super::machine_links::{chip, node, open_machines, to_details};
 use super::*;
 use crate::settings_view::{graph_element_id, GraphItem};
 
@@ -48,9 +48,9 @@ fn online(rtt_ms: u64) -> LinkState {
 /// selection, and the state database keeps the view picked.
 #[test]
 fn the_graph_and_the_list_share_the_inspector() {
-    let remote = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
     let state = StateDb::in_memory();
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let mut ui = open_machines(
         "machine-graph",
         &local,
@@ -153,7 +153,7 @@ fn center(window: &Window, id: ElementId) -> Point<Pixels> {
 #[test]
 fn few_machines_take_their_slots() {
     // One.
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let mut ui = open_machines("machine-graph-1", &local, &[], WIDE, StateDb::in_memory());
     ui.wait_until("this machine", |window, _, _| {
         is_visible(window, node("local"))
@@ -171,8 +171,8 @@ fn few_machines_take_their_slots() {
     drop(ui);
 
     // Two, linked.
-    let mac = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let mac = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&mac);
     local.set_link(&mac, &online(84), Some(LinkPath::Relayed));
     let mut ui = open_machines(
@@ -214,11 +214,11 @@ fn few_machines_take_their_slots() {
     ui.shot("list");
     drop(ui);
 
-    // Four: mac linked, vps's Rho too old, lab-gpu-1 unlinked.
-    let mac = FakeDaemon::start(linking());
+    // Four: mac linked, vps and lab-gpu-1 unlinked.
+    let mac = FakeDaemon::start(Script::default());
     let vps = FakeDaemon::start(Script::default());
-    let lab = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let lab = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&mac);
     local.set_link(&mac, &online(84), Some(LinkPath::Relayed));
     let mut ui = open_machines(
@@ -232,9 +232,8 @@ fn few_machines_take_their_slots() {
         WIDE,
         StateDb::in_memory(),
     );
-    ui.wait_until("the link, and vps's Rho", |window, _, _| {
+    ui.wait_until("the link", |window, _, _| {
         is_visible(window, chip("local", "mac"))
-            && node_says(window, "vps").as_deref() == Some("Update Rho to link")
     });
     ui.act(|window, _| {
         let this = center(window, node("local"));
@@ -319,8 +318,8 @@ const TEN: [&str; 10] = [
 /// outlive it.
 fn ten_machines(name: &'static str, window: Size<Pixels>) -> (Harness, Vec<FakeDaemon>) {
     let linked = ["lab-gpu-1", "lab-gpu-2", "jetson-orin", "pi-garage"];
-    let local = FakeDaemon::start(linking());
-    let mac = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
+    let mac = FakeDaemon::start(Script::default());
     local.link_with(&mac);
     let asleep = LinkState::Asleep {
         since: super::machine_links::two_hours_ago(),
@@ -329,7 +328,7 @@ fn ten_machines(name: &'static str, window: Size<Pixels>) -> (Harness, Vec<FakeD
     local.set_link(&mac, &asleep, Some(LinkPath::Relayed));
     let daemons: Vec<(&str, FakeDaemon)> = linked
         .iter()
-        .map(|host| (*host, FakeDaemon::start(linking())))
+        .map(|host| (*host, FakeDaemon::start(Script::default())))
         .collect();
     for (index, (_, daemon)) in daemons.iter().enumerate() {
         local.link_with(daemon);
@@ -341,10 +340,10 @@ fn ten_machines(name: &'static str, window: Size<Pixels>) -> (Harness, Vec<FakeD
         local.set_link(daemon, &online(if index == 1 { 84 } else { 1 }), Some(path));
     }
     // dev-vm links with lab-gpu-2 alone.
-    let dev_vm = FakeDaemon::start(linking());
+    let dev_vm = FakeDaemon::start(Script::default());
     daemons[1].1.link_with(&dev_vm);
     let vps = FakeDaemon::start(Script::default());
-    let nas = FakeDaemon::start(linking());
+    let nas = FakeDaemon::start(Script::default());
     let mut remotes: Vec<(&str, Option<&FakeDaemon>)> = vec![("mac", None)];
     remotes.extend(daemons.iter().map(|(host, daemon)| (*host, Some(daemon))));
     remotes.extend([
@@ -446,9 +445,9 @@ fn the_top_machine_and_its_inspector_stay_visible() {
 /// in the inspector.
 #[test]
 fn devices_are_satellites_of_their_machine() {
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let _local_bridge = FakeBridge::set_up(&local, TOKEN);
-    let remote = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
     let remote_bridge = FakeBridge::set_up(&remote, TOKEN);
     for name in ["iPad", "Pixel-8"] {
         redeem_as(
@@ -514,8 +513,8 @@ fn box_from_local(window: &Window) -> Point<Pixels> {
 /// slots and forgets every place, and removing a machine forgets its.
 #[test]
 fn a_moved_machine_stays_where_it_was_put() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     let state = StateDb::in_memory();
     let open = |name| {
         let mut ui = open_machines(name, &local, &[("box", Some(&remote))], WIDE, state.clone());
@@ -794,7 +793,7 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
 
 #[test]
 fn a_full_tray_clears_the_controls_with_an_inspector() {
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let _bridge = FakeBridge::set_up(&local, TOKEN);
     let ids = TEN
         .into_iter()
@@ -831,11 +830,11 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
 
 #[test]
 fn toolbar_panels_open_in_view() {
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let _bridge = FakeBridge::set_up(&local, TOKEN);
     // The panel opens before this machine's devices and the code are there.
     local.hold(Answers::DeviceLists);
-    let remote = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
     let mut ui = open_machines(
         "graph-panels",
         &local,

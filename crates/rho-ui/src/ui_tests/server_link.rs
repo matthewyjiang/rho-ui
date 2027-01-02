@@ -320,15 +320,12 @@ fn coming_back_to_the_page_tries_at_once() {
 #[test]
 fn a_page_says_that_a_key_stays_though_its_form_closed() {
     use crate::machines::PageServer;
-    use rho_ui_core::{fake_bridge::FakeBridge, fake_daemon::MeshMethods, server::wire::LinkedAsk};
+    use rho_ui_core::{fake_bridge::FakeBridge, server::wire::LinkedAsk};
 
     const TOKEN: &str =
         "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
     let server = InProcess::start();
-    let devbox = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let devbox = FakeDaemon::start(Script::default());
     // Its Rho can't say whose a key is.
     let other = FakeDaemon::start(Script::default());
     let devbox = FakeBridge::set_up(&devbox, TOKEN);

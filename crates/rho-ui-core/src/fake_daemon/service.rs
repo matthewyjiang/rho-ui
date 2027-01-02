@@ -1651,21 +1651,8 @@ impl Service for Fake {
         if state.host.releases.is_some() {
             features.insert(DaemonFeature::ReleaseChannels);
         }
-        if state.devices.methods != DeviceMethods::Missing {
-            features.insert(DaemonFeature::Devices);
-            features.insert(DaemonFeature::DevicesInBridgeStore);
-        }
         if state.devices.methods == DeviceMethods::Served {
             features.insert(DaemonFeature::Push);
-        }
-        if state.mesh.identity().is_some() {
-            features.insert(DaemonFeature::Mesh);
-        }
-        if state.mesh.updates_grants() {
-            features.insert(DaemonFeature::GrantUpdates);
-        }
-        if state.mesh.joins_once() {
-            features.insert(DaemonFeature::JoinOnce);
         }
         if state.shared.methods == super::SharedSettings::Served {
             features.insert(DaemonFeature::SharedSetup);
@@ -1677,7 +1664,7 @@ impl Service for Fake {
     }
 
     fn identity(&self) -> Option<rho_protocol::DaemonIdentity> {
-        self.lock().mesh.identity()
+        Some(self.lock().mesh.identity())
     }
 
     fn host(&self) -> &impl rho_protocol::HostService {

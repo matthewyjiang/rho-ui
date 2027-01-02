@@ -6,7 +6,7 @@
 
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate, MeshMethods},
+    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate},
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
@@ -283,10 +283,7 @@ fn a_token_of_this_devices_own_is_ended_as_it_goes() {
         |_| Vec::new(),
         Keychain::memory(),
         Opens::AddForm,
-        FakeDaemon::start(Script {
-            mesh: MeshMethods::Served,
-            ..Script::default()
-        }),
+        FakeDaemon::start(Script::default()),
     );
     // Its daemon is devbox's.
     ui.cx.update(|cx| {
@@ -363,10 +360,7 @@ fn a_token_that_will_stay_is_said_before_the_removal() {
 /// nor leave the one its code got behind there.
 #[test]
 fn a_bridge_cant_add_the_same_machine_again() {
-    let remote = FakeDaemon::start(Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     let id = remote.daemon_id();
     let Rig {
         mut ui,

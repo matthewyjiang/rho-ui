@@ -8,7 +8,7 @@
 use std::{future::Future, time::Duration};
 
 use rho_mobile_core::{
-    pair, Client, ClientError, ClientEvent, ConnectionState, FakeMachine, Machine, PairedDevices,
+    pair, Client, ClientError, ClientEvent, ConnectionState, FakeMachine, Machine, PairedDevice,
     PushEnvironment, PushOwnership, PushRegistration,
 };
 use rho_ui_core::{
@@ -339,9 +339,8 @@ fn removal_unregisters_the_old_pairing_not_its_replacement() {
     });
 }
 
-fn pushes(listed: &PairedDevices) -> Vec<(&str, Option<PushEnvironment>)> {
+fn pushes(listed: &[PairedDevice]) -> Vec<(&str, Option<PushEnvironment>)> {
     listed
-        .devices
         .iter()
         .map(|device| (device.name.as_str(), device.push))
         .collect()
@@ -632,7 +631,6 @@ fn removal_cleanup_is_bounded_and_closes_a_stalled_link() {
                     .await
                     .expect("the devices");
                 let phone = listed
-                    .devices
                     .iter()
                     .find(|device| device.name == "iPhone")
                     .expect("the phone is listed");
@@ -659,13 +657,13 @@ fn a_machine_without_push_set_up_sends_none() {
 }
 
 /// A registration rho refuses says why in rho's words, and carries neither
-/// the push token nor the key: a token that isn't one, a padded key, a
-/// daemon from before push. A machine the client doesn't have registers
+/// the push token nor the key: a token that isn't one, a padded key. A
+/// machine the client doesn't have registers
 /// nothing.
 #[test]
 fn a_refused_registration_says_why_without_the_secrets() {
-    let refused = |script: Script, token: &str, key: &str| {
-        let (_fake, _bridge, client) = connected_to(script);
+    let refused = |token: &str, key: &str| {
+        let (_fake, _bridge, client) = connected_to(Script::default());
         let registered = block_on(within(
             "a registration",
             client.register_push(
@@ -687,18 +685,10 @@ fn a_refused_registration_says_why_without_the_secrets() {
         );
         message
     };
-    let message = refused(Script::default(), "not a token!", KEY);
+    let message = refused("not a token!", KEY);
     assert!(message.contains("push token"), "names the token: {message}");
-    let message = refused(Script::default(), TOKEN, &format!("{KEY}="));
+    let message = refused(TOKEN, &format!("{KEY}="));
     assert!(message.contains("push key"), "names the key: {message}");
-    let old = Script {
-        devices: DeviceMethods::Missing,
-        ..Script::default()
-    };
-    assert_eq!(
-        refused(old, TOKEN, KEY),
-        "its Rho is too old to send push notifications"
-    );
 
     let client = Client::new();
     assert_eq!(

@@ -105,10 +105,10 @@ pub(super) fn open_sync(ui: &mut Harness) {
 #[test]
 fn the_page_fits_the_smallest_window() {
     use super::machine_graph::assert_revealed;
-    use super::machine_links::{chip, linking, node, open_machines};
+    use super::machine_links::{chip, node, open_machines};
     use gpui_kit::{point, ScrollDelta};
-    let local = FakeDaemon::start(linking());
-    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     let mut ui = open_machines(
         "machines-smallest",

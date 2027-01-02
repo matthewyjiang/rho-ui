@@ -5,7 +5,7 @@
 //! in its Rho (`settings_view/machines/link_dialog.rs`, `links.rs`,
 //! `link_inspector.rs`, `rename.rs`).
 
-use rho_ui_core::fake_daemon::{Answers, MeshMethods};
+use rho_ui_core::fake_daemon::Answers;
 use rho_ui_core::{AwayReason, Folders, Grant, LinkState, ListenRefusal};
 
 use super::*;
@@ -38,14 +38,6 @@ pub(super) const FOLDER: &str = if cfg!(windows) {
 } else {
     "/srv/src"
 };
-
-/// A fake daemon whose Rho links machines.
-pub(super) fn linking() -> Script {
-    Script {
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    }
-}
 
 /// The element ID of machine `id`'s node.
 pub(super) fn node(id: &str) -> ElementId {
@@ -174,8 +166,8 @@ fn link_with_late_reads(ui: &mut Harness, from: &FakeDaemon, to: &FakeDaemon) {
 /// both.
 #[test]
 fn dragging_from_a_machines_handle_onto_another_links_them() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     let mut ui = open_machines(
         "machine-link",
         &local,
@@ -286,8 +278,11 @@ fn dragging_from_a_machines_handle_onto_another_links_them() {
 /// than it answers, all land, though Settings closes before they do.
 #[test]
 fn quick_changes_to_two_links_on_one_machine_all_land() {
-    let (box_daemon, lab) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
-    let local = FakeDaemon::start(linking());
+    let (box_daemon, lab) = (
+        FakeDaemon::start(Script::default()),
+        FakeDaemon::start(Script::default()),
+    );
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&box_daemon);
     local.link_with(&lab);
     let mut ui = open_machines(
@@ -342,8 +337,8 @@ fn quick_changes_to_two_links_on_one_machine_all_land() {
 /// other; Show closes Settings and opens the newest, under its starter.
 #[test]
 fn a_link_shows_the_sessions_one_machine_started_on_the_other() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     keep(&local, &["s1"]);
     local.link_with(&remote);
     let lead = local.daemon_id();
@@ -388,8 +383,8 @@ fn a_link_shows_the_sessions_one_machine_started_on_the_other() {
 /// keep the link shown: another read follows it at once.
 #[test]
 fn a_read_from_before_an_unlink_doesnt_keep_the_link() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     let mut ui = open_machines(
         "machine-link-stale",
@@ -430,8 +425,8 @@ fn a_read_from_before_an_unlink_doesnt_keep_the_link() {
 /// though both entries list it, and it can't be linked with itself.
 #[test]
 fn one_machine_added_twice_links_once() {
-    let mac = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let mac = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     keep(&local, &["s1"]);
     local.link_with(&mac);
     let lead = local.daemon_id();
@@ -481,8 +476,8 @@ fn one_machine_added_twice_links_once() {
 /// rather than link again, which would reset what each allows.
 #[test]
 fn picking_two_linked_machines_shows_their_link() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
+    let local = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     let mut ui = open_machines(
         "machine-link-again",
@@ -518,7 +513,7 @@ fn picking_two_linked_machines_shows_their_link() {
 /// machine, with what to enable there, and links nothing.
 #[test]
 fn a_machine_that_cant_listen_says_why_in_the_dialog() {
-    let remote = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(Script::default());
     remote.refuse_listen(
         ListenRefusal::NoOverlayAddress {
             why: "tailscale: not running; netbird: not installed".to_owned(),
@@ -526,7 +521,7 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
         "no Tailscale or NetBird address on box: connect one, or run \
          `rho daemon bridge setup --http`",
     );
-    let local = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
     let mut ui = open_machines(
         "machine-link-refused",
         &local,
@@ -565,52 +560,35 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
     assert_eq!(local.grant_to(&remote), None, "nothing is linked");
 }
 
-/// A drop on a machine that can't take a link opens nothing: one whose
-/// Rho is too old, and one Rho UI doesn't reach, which show no handle to
-/// drag from; nor does a drop on empty canvas. A drop on a machine
+/// A drop on a machine Rho UI doesn't reach, which shows no handle to drag
+/// from, opens nothing; nor does a drop on empty canvas. A drop on a machine
 /// already linked shows that link.
 #[test]
 fn a_drop_that_cant_link_opens_nothing() {
-    let linked = FakeDaemon::start(linking());
-    let old = FakeDaemon::start(Script::default());
-    let local_daemon = FakeDaemon::start(linking());
+    let linked = FakeDaemon::start(Script::default());
+    let local_daemon = FakeDaemon::start(Script::default());
     local_daemon.link_with(&linked);
     let mut ui = open_machines(
         "machine-link-drops",
         &local_daemon,
-        &[("box", Some(&linked)), ("old", Some(&old)), ("gone", None)],
+        &[("box", Some(&linked)), ("gone", None)],
         size(px(1366.), px(1000.)),
         StateDb::in_memory(),
     );
     ui.wait_until("the nodes, and the link", |window, _, _| {
-        is_visible(window, node("old"))
-            && is_visible(window, node("gone"))
-            && is_visible(window, chip("local", "box"))
+        is_visible(window, node("gone")) && is_visible(window, chip("local", "box"))
     });
     ui.act(|window, _| {
-        assert_eq!(
-            window
-                .find(SharedString::from("machine-node-state-old"))
-                .label(),
-            Some("Update Rho to link")
+        assert!(window.try_find(handle("gone")).is_none(), "gone's handle");
+    });
+    ui.act(|window, cx| window.drag_to(handle("local"), node("gone"), cx));
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, "link-dialog"),
+            "a drop on gone opens nothing"
         );
     });
-    for refused in ["old", "gone"] {
-        ui.act(|window, _| {
-            assert!(
-                window.try_find(handle(refused)).is_none(),
-                "{refused}'s handle"
-            );
-        });
-        ui.act(|window, cx| window.drag_to(handle("local"), node(refused), cx));
-        ui.settle();
-        ui.act(|window, _| {
-            assert!(
-                !is_visible(window, "link-dialog"),
-                "a drop on {refused} opens nothing"
-            );
-        });
-    }
     ui.act(|window, cx| {
         let from = window.find(handle("local")).bounds().center();
         let empty =
@@ -635,8 +613,8 @@ fn a_drop_that_cant_link_opens_nothing() {
 /// mac by the daemon it last answered as. The daemons go with the harness:
 /// each stops when it drops.
 fn open_with_the_mac_away(name: &'static str, reason: AwayReason) -> (Harness, [FakeDaemon; 2]) {
-    let mac = FakeDaemon::start(linking());
-    let local_daemon = FakeDaemon::start(linking());
+    let mac = FakeDaemon::start(Script::default());
+    let local_daemon = FakeDaemon::start(Script::default());
     local_daemon.link_with(&mac);
     let away = LinkState::Asleep {
         since: two_hours_ago(),
@@ -786,8 +764,8 @@ fn a_link_names_the_machine_to_update() {
 /// its Name field shows the new name.
 #[test]
 fn renaming_a_machine_renames_it_in_its_rho() {
-    let local = FakeDaemon::start(linking());
-    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
     let mut ui = open_machines(
         "machine-rename",
         &local,
