@@ -20,6 +20,7 @@ use crate::session::History;
 use details::Detail;
 
 mod conversation;
+pub(crate) mod sending;
 
 const FOLLOW: Points = px(40.0);
 
@@ -259,6 +260,10 @@ fn messages(
     };
     if !details {
         effect(update_arrow);
+        effect(move || {
+            let total = content.get().map_or(px(0.), |(_, total)| total);
+            open.leaving.list.set((viewport.get(), total));
+        });
     }
     let loading = computed(move || {
         !details
@@ -476,7 +481,33 @@ fn messages(
                 .pl(|| safe_area().left + px(16.))
                 .pr(|| safe_area().right + px(16.))
                 .items_center();
-            if let Some(sent) = entrance
+            // A message that waits for its turn comes from the box too.
+            let leaving = item.with_untracked(|item| match item {
+                _ if details => None,
+                Some(Item::Waiting(text)) => Some((text.clone(), true)),
+                Some(
+                    Item::Row(TimelineRow::User { text, .. }, _)
+                    | Item::Chat(BotChatRow::Person { text, .. }),
+                ) if entrance == Some(true) => Some((text.clone(), false)),
+                _ => None,
+            });
+            let target = leaving.and_then(|(text, waits)| {
+                let look = sending::Look {
+                    waits,
+                    bot: in_chat.get_untracked(),
+                };
+                open.leaving.arrive(&text, look)
+            });
+            if let Some(target) = target {
+                provide_context(target);
+                cell = cell.opacity(move || {
+                    if open.leaving.sees(target.trip) {
+                        1.0_f32
+                    } else {
+                        0.0_f32
+                    }
+                });
+            } else if let Some(sent) = entrance
                 && !reduce_motion()
             {
                 let spec = MotionSpec::new(KeyframeTiming::new(design::SWAP_MS));
@@ -489,7 +520,7 @@ fn messages(
                 };
                 cell = cell.bind_motion(&motion().entering(spec));
             }
-            cell.child(dynamic(move || {
+            let content = dynamic(move || {
                 let item = shape.get()?;
                 let entry = match &item {
                     Item::Row(
@@ -569,10 +600,7 @@ fn messages(
                         }
                     }
                     Item::Waiting(message) => {
-                        let content = text(message.clone())
-                            .text_size(BODY)
-                            .line_height(px(22.))
-                            .text_color(quiet);
+                        let content = waiting_text(message.clone());
                         if in_chat.get() {
                             crate::bot_chat::waiting(open, message, content)
                         } else {
@@ -592,11 +620,36 @@ fn messages(
                         .pt(move || space.get())
                         .child(body),
                 )
-            }))
+            });
+            cell.child(match target {
+                // At its full height, in a row that may not have any yet.
+                Some(target) => view()
+                    .w_full()
+                    .style_when(
+                        move || open.leaving.row(target.trip).is_some(),
+                        move |s| {
+                            s.h(move || open.leaving.row(target.trip).unwrap_or_default())
+                                .overflow_hidden()
+                        },
+                    )
+                    .child(
+                        view()
+                            .element_ref(&target.row)
+                            .flex_shrink_0()
+                            .w_full()
+                            .items_center()
+                            .child(content),
+                    )
+                    .into_element(),
+                None => content.into_element(),
+            })
         })
     })
     .element_ref(&handle)
-    .on_scroll_drag_start(move |_: &Point<Points>| search.cancel())
+    .on_scroll_drag_start(move |_: &Point<Points>| {
+        search.cancel();
+        open.leaving.stay();
+    })
     .translate_y(move || open.menu.shift())
     .when(!reduce_motion(), |v| {
         v.transition_transform()
@@ -634,18 +687,20 @@ fn messages(
     // Below the last message, not below the list: a turn that starts or ends
     // then leaves the list its height, and what is on screen in its place.
     .footer(view().children((!details).then(|| {
-        open.menu
-            .fade(view())
-            .pl(|| safe_area().left + px(16.))
-            .pr(|| safe_area().right + px(16.))
-            .items_center()
-            .child(
-                view()
-                    .w_full()
-                    .max_w(CONTENT_WIDTH)
-                    .child(events::activity(open))
-                    .child(crate::bot_chat::activity(open)),
-            )
+        open.leaving.below(
+            open.menu
+                .fade(view())
+                .pl(|| safe_area().left + px(16.))
+                .pr(|| safe_area().right + px(16.))
+                .items_center()
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(CONTENT_WIDTH)
+                        .child(events::activity(open))
+                        .child(crate::bot_chat::activity(open)),
+                ),
+        )
     })))
     .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.height))
     .on_content_size_change(move |size: &Size<Points>| content.set(Some((count(), size.height))))
@@ -911,14 +966,26 @@ fn bubble(markdown: String) -> impl IntoElement {
 
 fn bubble_shell(content: impl IntoElement) -> impl IntoElement {
     view().flex_row().justify_end().child(
-        view()
+        sending::aimed(bubble_frame())
             .max_w(relative(0.86))
-            .px(px(14.))
-            .py(SIBLING)
-            .rounded(px(18.))
-            .bg(design::chat_fill)
             .child(content),
     )
+}
+
+fn bubble_frame() -> View {
+    view()
+        .px(px(14.))
+        .py(SIBLING)
+        .rounded(px(18.))
+        .bg(design::chat_fill)
+}
+
+/// The words of a message that waits for its turn.
+fn waiting_text(message: String) -> Text {
+    text(message)
+        .text_size(BODY)
+        .line_height(px(22.))
+        .text_color(quiet)
 }
 
 pub(crate) fn allowed_link(href: &str) -> Option<String> {
