@@ -93,7 +93,7 @@ impl Host {
 
     /// Does `act` to its pull request through the forge that serves its host.
     /// A merge or a pinned custom action carries what the person saw: the head
-    /// commit, and the summary's `seen` ([`ForgeActParams::seen`]). It is
+    /// commit, and the summary's `seen`. It is
     /// refused once either moved.
     ///
     /// # Errors

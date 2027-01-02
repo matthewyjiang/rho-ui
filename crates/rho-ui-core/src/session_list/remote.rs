@@ -27,8 +27,8 @@ use crate::{Child, DaemonId, MachineId, SessionAddress, SessionKey};
 
 /// A session of another machine that a session or an outside agent of the
 /// starting machine started, as that machine's daemon last heard of it
-/// ([`crate::RemoteSessionSummary`], [`crate::HolderRemoteSession`]),
-/// whether or not rho-ui reaches the session's own machine.
+/// ([`crate::RemoteSessionSummary`]), whether or not rho-ui reaches the
+/// session's own machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSession {
     /// The session, on its machine.
@@ -192,7 +192,7 @@ impl SessionList {
     }
 
     /// Records that `machine`'s daemon is `daemon`, as its hello named it,
-    /// or none, as before rho 3.16: a session another machine's sessions
+    /// or none once it is gone: a session another machine's sessions
     /// name by its address is then this machine's. What another daemon
     /// listed as `machine` no longer counts as its list. Returns whether
     /// that changed; the list needs a rebuild after one.

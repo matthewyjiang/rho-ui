@@ -32,21 +32,22 @@
 //!   and rewinds, side chats, a prompt with an image, steers, reports,
 //!   hook and MCP reloads, and the session changes rho asks a capability
 //!   for, a model of another runtime's provider being a switch of runtime.
-//!   `rho/session/list_detailed` and search hits name each session's
+//!   `rho/session/list` and search hits name each session's
 //!   engine.
 //! - `rho/session/fork` returns "fork-1", "fork-2", ...: a saved session
 //!   in supervised mode that replays its parent's conversation. The list
 //!   leaves forks out, and deleting a session deletes its forks. Forking a fork, a subagent's session or one that
 //!   saved nothing is refused as rho refuses it.
-//! - `rho/session/list_detailed` returns pages of two: new sessions that
+//! - `rho/session/list` returns pages of two: new sessions that
 //!   have had a prompt, newest first, then "s1" (titled "first") and "old"
 //!   (untitled), each with its agent and the session that started it, which [`FakeDaemon::start_session`]
 //!   records, as does that session's job in `rho/job/list`.
 //!   `rho/session/delete` drops one, and `rho/session/rename` titles one.
-//!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
-//!   [`Script::failed_session_lists`] refuses the first lists, and
-//!   [`Script::failed_job_reads`] the first background lists, which a
-//!   job read makes, with the connection up, for a client's stale list.
+//!   Each row has its agent and the session that started it, which
+//!   [`FakeDaemon::start_session`] records, as does that session's job in
+//!   `rho/job/list`. [`FakeDaemon::session_list_reads`] counts the
+//!   requests, and [`Script::failed_session_lists`] refuses the first,
+//!   with the connection up, for a client's stale list.
 //! - `rho/job/list` lists a job for each session, then the runs no session
 //!   writes. A `follow` gets `rho/job/changed` as the list changes, but
 //!   none for a turn's time alone, which rho sends every half second.
@@ -54,7 +55,7 @@
 //! - `rho/session/search` finds the saved sessions with a user or agent
 //!   message that holds every word of the query (see `search.rs`).
 //! - `rho/session/mark` saves a session's mark, stamped with the time,
-//!   which `rho/session/list_detailed` lists and its followers hear of.
+//!   which `rho/session/list` lists and its followers hear of.
 //!   No session starts with a mark. [`FakeDaemon::set_mark`] marks one as
 //!   another client, or the daemon itself, would. With
 //!   [`Script::refuses_marks`] it can't save one.
@@ -204,10 +205,10 @@
 //!   steers "background" and "service" start the background process the
 //!   prompt of that name does, before the answer ends the turn. A steer's
 //!   attachments join its text in the user message (`steers`).
-//! - `rho/session/background/list` lists each session's background work as
-//!   its `background` event last said, each item awaited unless it is a
-//!   service. `rho/session/background/ended` lists what of it ended, kept
-//!   as rho keeps it (see `ended.rs`).
+//! - A session's job lists its background work as its `background` event
+//!   last said, each item awaited unless it is a service.
+//!   `rho/session/background/ended` lists what of it ended, kept as rho
+//!   keeps it (see `ended.rs`).
 //! - Settings are shaped like rho's: four permission modes, three models,
 //!   three reasoning levels, and fast mode. A test may list models with five
 //!   or seven levels (`FIVE_LEVELS`, `SEVEN_LEVELS`); a switch to a model
@@ -382,15 +383,15 @@ use rho_protocol::{
         SessionSurfaceActionParams, SessionWorktree, StartedSessionDefaults, SteerId, StreamId,
         ToolCallId, ToolCallUpdate, ToolOutputDeferral, TurnId,
     },
-    serve_connection, subscription, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
-    ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
-    CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
-    DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
-    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
-    PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
-    RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
-    SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent,
-    ToolKind, ToolStatus, TurnOutcome, VersionMismatch, PROTOCOL_VERSION,
+    serve_connection, subscription, AgentRuntime, AnswerStop, BuildId, CardTone, ChildRole, Choice,
+    ClientEnvironment, CommandAudience, CommandKind, CompactionCounts, CompactionId,
+    CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEnding,
+    DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId, ErrorCode,
+    InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList, PermissionMode,
+    PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question, RefusedConnection,
+    Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState, SessionActivity,
+    SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind,
+    ToolStatus, TurnOutcome, VersionMismatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -815,19 +816,10 @@ pub struct Script {
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
-    /// How many saved-session lists (`rho/session/list` and
-    /// `list_detailed`, each page one) the daemon refuses before it
-    /// answers one, as when it can't read its sessions; the connection
+    /// How many saved-session lists (`rho/session/list`, each page one) the
+    /// daemon refuses before it answers one, as when it can't read its sessions; the connection
     /// stays up.
     pub failed_session_lists: usize,
-    /// How many reads of the sessions' background work
-    /// (`rho/session/background/list`) the daemon refuses before it
-    /// answers one; the connection stays up. Each fails a client's job
-    /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
-    /// but a follow's first answer: rho-protocol's `rho/job/list` can't
-    /// answer an error. None fail while its jobs say that every session at
-    /// rest is settled.
-    pub failed_job_reads: usize,
     /// Whether push is set up for the daemon's paired devices.
     pub devices: DeviceMethods,
     /// Which global instructions, prompt templates and per-model prompts the
@@ -1376,21 +1368,15 @@ impl FakeDaemon {
         self.service.lock().hellos
     }
 
-    /// How many `rho/session/list_detailed` requests the daemon got, each
+    /// How many `rho/session/list` requests the daemon got, each
     /// page and each refusal one.
-    pub fn detailed_lists(&self) -> usize {
-        self.service.lock().detailed_lists
+    pub fn session_list_reads(&self) -> usize {
+        self.service.lock().session_list_reads
     }
 
     /// The folders each `rho/git/repos` asked for.
     pub fn repo_reads(&self) -> Vec<Vec<String>> {
         self.service.lock().repo_reads.clone()
-    }
-
-    /// How many `rho/session/background/list` requests the daemon got, each
-    /// refusal one.
-    pub fn background_lists(&self) -> usize {
-        self.service.lock().background_lists
     }
 
     /// Tells the clients that follow the jobs that the saved sessions
@@ -2299,9 +2285,7 @@ impl FakeDaemon {
             kind,
             state,
             workspace: cwd.clone(),
-            parent: Some(JobId::new(parent)),
-            parent_address: None,
-            started_by_machine: None,
+            started_by: Some(JobId::new(parent).into()),
             bot_channel: None,
             grant: None,
             grant_limit: None,
@@ -2320,7 +2304,7 @@ impl FakeDaemon {
             worktree: None,
             worktree_stale: false,
             // Its agent nodes; a drive is no session's child.
-            child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
+            role: (kind == JobKind::Subagent).then_some(ChildRole::WorkflowNode),
             seen: rho_protocol::SessionSeen::default(),
             prompted_by: None,
             waiting: None,
@@ -3129,12 +3113,10 @@ struct FakeSession {
     /// The session that started it through session control
     /// ([`FakeDaemon::start_session`]).
     parent: Option<String>,
-    /// The session of another machine that started it
-    /// ([`FakeDaemon::start_from`]).
-    parent_address: Option<rho_protocol::SessionAddress>,
-    /// The machine that started it for an outside agent there
+    /// What started it from another machine: a session there
+    /// ([`FakeDaemon::start_from`]) or an outside agent
     /// ([`FakeDaemon::start_for`]).
-    started_by_machine: Option<rho_protocol::MachineStarter>,
+    started_elsewhere: Option<rho_protocol::Starter>,
     /// The owner of a multi-bot conversation, even after a channel rotates.
     bot_id: Option<rho_protocol::BotId>,
     /// The channel it answers in as the bot, by its id.
@@ -3249,8 +3231,7 @@ impl FakeSession {
             jobs: children::SessionJobs::default(),
             fork_of: None,
             parent: None,
-            parent_address: None,
-            started_by_machine: None,
+            started_elsewhere: None,
             bot_id: None,
             bot_channel: None,
             surface_actions: Vec::new(),
@@ -3916,6 +3897,16 @@ impl FakeSession {
         !matches!(item, BackgroundItem::Process { id } if self.services.contains(id))
     }
 
+    /// The session's background work as its job has it: each piece says
+    /// whether the session waits on it.
+    fn awaited_background(&self) -> Vec<BackgroundWork> {
+        let mut background = self.background.clone();
+        for work in &mut background {
+            work.awaited = Some(self.awaits(&work.item));
+        }
+        background
+    }
+
     /// Whether the session is settled: no turn runs, and no work it waits
     /// on does.
     fn activity(&self) -> SessionActivity {
@@ -4568,11 +4559,10 @@ struct State {
     sessions_page: usize,
     /// What the first of a list's pages names of the others.
     top: BTreeSet<String>,
-    /// How many `rho/session/list_detailed` requests it got, each page and
+    /// How many `rho/session/list` requests it got, each page and
     /// each refusal one.
-    detailed_lists: usize,
+    session_list_reads: usize,
     repo_reads: Vec<Vec<String>>,
-    background_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
     /// How many job lists it answered, followed or not.
@@ -4638,8 +4628,6 @@ struct State {
     failed_provider_lists: usize,
     /// How many saved-session lists have yet to fail.
     failed_session_lists: usize,
-    /// How many `rho/session/background/list` requests have yet to fail.
-    failed_job_reads: usize,
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
@@ -4846,9 +4834,8 @@ impl State {
             refuses_marks: script.refuses_marks,
             sessions_page: 1000,
             top: BTreeSet::new(),
-            detailed_lists: 0,
+            session_list_reads: 0,
             repo_reads: Vec::new(),
-            background_lists: 0,
             process_reads: 0,
             job_lists: 0,
             runtimes: script.runtimes,
@@ -4893,7 +4880,6 @@ impl State {
             config: FakeConfig::new(&script),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
-            failed_job_reads: script.failed_job_reads,
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             global_files: global_files::FakeGlobalFiles::new(&script),

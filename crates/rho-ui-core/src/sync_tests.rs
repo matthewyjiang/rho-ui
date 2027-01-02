@@ -4,10 +4,10 @@ use std::{
 };
 
 use rho_protocol::{
-    Applies, ConfigCategory, ConfigGetResponse, ConfigRevision, ConfigSchema, ConfigSchemaAnswer,
-    Plugin, PluginInstallSource, PluginScope, PluginSource, PluginStatus, SettingChange,
-    SettingChoice, SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, SyncItem,
-    TableEntry, ValueSource,
+    Applies, ConfigCategory, ConfigGetResponse, ConfigRevision, ConfigSchema, Plugin,
+    PluginInstallSource, PluginScope, PluginSource, PluginStatus, SettingChange, SettingChoice,
+    SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, SyncItem, TableEntry,
+    ValueSource,
 };
 use serde_json::{json, Value};
 
@@ -60,6 +60,7 @@ fn spec(key: &str, kind: SettingKind, default: SettingValue) -> SettingSpec {
         overridable_per_project: true,
         per_machine: false,
         read_only: false,
+        automatic: false,
     }
 }
 
@@ -75,6 +76,7 @@ fn timeout(max: u64) -> SettingSpec {
         min: 1,
         max: Some(max),
         unit: None,
+        unlimited: false,
     };
     spec("c.timeout", kind, SettingValue::Integer(120))
 }
@@ -160,7 +162,6 @@ fn machine(
         values,
         errors: Vec::new(),
     };
-    let schema = ConfigSchemaAnswer::new(schema, Vec::new());
     let settings = AgentSettings::new(schema, read, ListedModels::Failed("offline".to_owned()));
     let empty = Part::Read(TableRead {
         revision: ConfigRevision::new("r0"),

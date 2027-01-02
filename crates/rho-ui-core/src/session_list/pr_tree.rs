@@ -900,7 +900,9 @@ mod tests {
             link.id.number = 21;
             link
         };
-        unread.trouble = Some(PullRequestTrouble::NotInstalled);
+        unread.trouble = Some(PullRequestTrouble::NotInstalled {
+            host: "github.com".to_owned(),
+        });
         let merges = |number, state, mergeable| {
             let mut pr = summary("widgets", number, state, Passing, "");
             pr.mergeable = Some(mergeable);

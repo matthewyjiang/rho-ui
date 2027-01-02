@@ -37,8 +37,6 @@ const SCREEN_MODEL: &str = "internal_agents.permission-classifier-screen";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Specs {
     pub(super) settings: Vec<SettingSpec>,
-    /// Those Rho chooses the value of while they are unset.
-    pub(super) automatic: Vec<SettingKey>,
 }
 
 impl Specs {
@@ -140,8 +138,9 @@ impl Specs {
         let mut parts: Vec<String> = leading.map(one).into_iter().collect();
         // One word says it of the settings that go with it too.
         let is_automatic = leading.is_some() && self.unset_text(item, value) == AUTOMATIC;
-        let is_said =
-            |key: &SettingKey| key == item || is_automatic && self.automatic.contains(key);
+        let is_said = |key: &SettingKey| {
+            key == item || is_automatic && self.spec(key).is_some_and(|spec| spec.automatic)
+        };
         for change in part
             .iter()
             .filter(|change| !is_said(change.key()) && differs(change))
@@ -155,7 +154,7 @@ impl Specs {
     /// How setting `key` reads where `whole`, its group's value, leaves it
     /// unset.
     fn unset_text(&self, key: &SettingKey, whole: &SharedValue) -> &'static str {
-        unset_text(key, &self.automatic, |other| {
+        unset_text(key, &self.settings, |other| {
             let mut members = whole.iter();
             members.any(|member| member.key() == other && self.effect(member).is_some())
         })
@@ -246,14 +245,15 @@ pub const NOT_SET: &str = "Not set";
 const AUTOMATIC: &str = "Automatic";
 
 /// How setting `key` reads while it has no value to show. Rho chooses the
-/// values of the settings `automatic`, but not freely while a person set one
-/// that goes with it, of which `is_set` tells.
+/// values of the automatic ones of `settings`, but not freely while a person
+/// set one that goes with it, of which `is_set` tells.
 pub(crate) fn unset_text(
     key: &SettingKey,
-    automatic: &[SettingKey],
+    settings: &[SettingSpec],
     is_set: impl Fn(&SettingKey) -> bool,
 ) -> &'static str {
-    if automatic.contains(key) && !automatic.iter().any(is_set) {
+    let automatic = || (settings.iter().filter(|spec| spec.automatic)).map(|spec| &spec.key);
+    if automatic().any(|other| other == key) && !automatic().any(is_set) {
         AUTOMATIC
     } else {
         NOT_SET

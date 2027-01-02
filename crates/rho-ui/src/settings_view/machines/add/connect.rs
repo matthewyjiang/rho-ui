@@ -169,7 +169,7 @@ async fn ssh(
     targets: Targets,
     action: Action,
     releases: ReleaseChannel,
-) -> Result<Option<DaemonId>, Problem> {
+) -> Result<DaemonId, Problem> {
     let trust = match &action {
         Action::Trust(key) => Some(key.clone()),
         _ => None,
@@ -218,16 +218,13 @@ async fn ssh(
     })
 }
 
-async fn hello(target: DaemonTarget) -> Result<Option<DaemonId>, DaemonError> {
+async fn hello(target: DaemonTarget) -> Result<DaemonId, DaemonError> {
     let (daemon, _events) = Daemon::connect(target).await?;
-    Ok(daemon.info().identity().map(|identity| identity.id.clone()))
+    Ok(daemon.info().identity().id.clone())
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn bridge_hello(
-    machine: &RemoteMachine,
-    token: BridgeToken,
-) -> Result<Option<DaemonId>, Problem> {
+async fn bridge_hello(machine: &RemoteMachine, token: BridgeToken) -> Result<DaemonId, Problem> {
     let crate::machines::Reach::Bridge { address, trusted } = &machine.reach else {
         return Err(Note::says("Not a bridge.").into());
     };
@@ -242,6 +239,6 @@ async fn bridge_hello(
 fn bridge_hello(
     _: &RemoteMachine,
     _: BridgeToken,
-) -> std::future::Ready<Result<Option<DaemonId>, Problem>> {
+) -> std::future::Ready<Result<DaemonId, Problem>> {
     std::future::ready(Err(Note::says("This page has no server.").into()))
 }

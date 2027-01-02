@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rho_protocol::{
     HookConfigEntry, HookContract, HookStatus, HookTools, HookWarning, HooksFile, HooksFileScope,
-    HooksFileStatus, HooksListResponse, HooksProjectTrust, MissingHook,
+    HooksFileStatus, HooksListResponse, MissingHook,
 };
 use serde_json::Value;
 
@@ -25,8 +25,6 @@ struct Read {
     status: HooksFileStatus,
     hooks: Vec<HookConfigEntry>,
     missing: Vec<MissingHook>,
-    /// A project's: whether the client trusts it, file or not.
-    trust: Option<HooksProjectTrust>,
 }
 
 impl FakeHooksFiles {
@@ -42,12 +40,7 @@ impl FakeHooksFiles {
             .into_iter()
             .map(|file| {
                 let hooks = contracts(&file, workspace);
-                let listed = HooksFile::new(file.path, file.scope, file.status, hooks)
-                    .with_missing(file.missing);
-                match file.trust {
-                    Some(trust) => listed.with_trust(trust),
-                    None => listed,
-                }
+                HooksFile::new(file.path, file.scope, file.status, hooks).with_missing(file.missing)
             })
             .collect();
         HooksListResponse::new(files)
@@ -62,6 +55,7 @@ impl FakeHooksFiles {
     ) -> Vec<MissingHook> {
         self.read_all(Some(workspace), client)
             .into_iter()
+            .filter(|file| file.scope.loads())
             .flat_map(|file| match file.status {
                 HooksFileStatus::Invalid { error } => {
                     vec![MissingHook::new(
@@ -87,34 +81,19 @@ impl FakeHooksFiles {
         let path = Self::path(whose);
         // rho says whether it trusts a project's file, file or not; the
         // user's always loads.
-        let (scope, trust) = match whose {
-            Whose::User => (HooksFileScope::User, None),
-            Whose::Project(workspace) => (
-                HooksFileScope::Project,
-                Some(Self::trust(workspace, client)),
-            ),
+        let scope = match whose {
+            Whose::User => HooksFileScope::User,
+            Whose::Project(workspace) => HooksFileScope::Project {
+                trust: Self::trust(workspace, client),
+            },
         };
-        let trusted = trust != Some(HooksProjectTrust::Untrusted);
         let parsed = text.as_deref().map_or(Ok(Loads::default()), |text| {
             check::loads(text, whose, programs)
         });
         let (status, Loads { hooks, wrong }) = match (text, parsed) {
             (None, _) => (HooksFileStatus::Absent, Loads::default()),
-            (Some(_), Ok(loads)) if trusted => (HooksFileStatus::Loaded, loads),
-            (Some(_), Ok(mut loads)) => {
-                let error = std::mem::take(&mut loads.wrong)
-                    .into_iter()
-                    .next()
-                    .map(|it| it.error);
-                (HooksFileStatus::Untrusted { error }, loads)
-            }
-            (Some(_), Err(error)) if trusted => {
-                (HooksFileStatus::Invalid { error }, Loads::default())
-            }
-            (Some(_), Err(error)) => (
-                HooksFileStatus::Untrusted { error: Some(error) },
-                Loads::default(),
-            ),
+            (Some(_), Ok(loads)) => (HooksFileStatus::Valid, loads),
+            (Some(_), Err(error)) => (HooksFileStatus::Invalid { error }, Loads::default()),
         };
         let missing = wrong
             .into_iter()
@@ -126,7 +105,6 @@ impl FakeHooksFiles {
             status,
             hooks,
             missing,
-            trust,
         }
     }
 }
@@ -134,11 +112,11 @@ impl FakeHooksFiles {
 /// `file`'s hooks, those its file turns off last.
 fn contracts(file: &Read, workspace: Option<&Path>) -> Vec<HookContract> {
     let (prefix, root) = match file.scope {
-        HooksFileScope::Project => ("project", workspace.map(Path::to_path_buf)),
+        HooksFileScope::Project { .. } => ("project", workspace.map(Path::to_path_buf)),
         _ => ("user", None),
     };
-    let status = |hook: &HookConfigEntry| match &file.status {
-        HooksFileStatus::Untrusted { .. } => HookStatus::Untrusted,
+    let status = |hook: &HookConfigEntry| match &file.scope {
+        scope if !scope.loads() => HookStatus::Untrusted,
         _ if hook.value.get("enabled") == Some(&Value::Bool(false)) => HookStatus::Off,
         _ => HookStatus::Active,
     };

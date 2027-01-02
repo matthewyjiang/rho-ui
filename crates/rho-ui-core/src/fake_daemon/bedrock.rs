@@ -9,8 +9,9 @@
 
 use rho_protocol::{
     login_relay, AgentRuntime, AuthKind, AuthLoginResponse, AuthStatus, AuthSummary, ConfigTable,
-    ErrorCode, JobState, LoginFlow, LoginId, LoginStream, ModelListKind, ModelListRefresh,
-    ModelRef, ModelRefreshOutcome, RpcError, SessionId, TurnError, TurnErrorKind, TurnOutcome,
+    ErrorCode, JobState, LoginFlow, LoginId, LoginOutcome, LoginStream, ModelListKind,
+    ModelListRefresh, ModelRef, ModelRefreshOutcome, RpcError, SessionId, TurnError, TurnErrorKind,
+    TurnOutcome,
 };
 use serde_json::Value;
 
@@ -155,11 +156,14 @@ impl State {
             ModelRefreshOutcome::Refreshed { models: 2 }
         };
         let (relay, stream) = login_relay();
-        relay.succeed(vec![ModelListRefresh {
+        let refreshed = ModelListRefresh {
             provider: BEDROCK.to_owned(),
             list: ModelListKind::Chat,
             outcome,
-        }]);
+        };
+        relay.finish(LoginOutcome::Succeeded {
+            refreshed: vec![refreshed],
+        });
         let login = LoginId::new("aws-session-valid");
         Ok((AuthLoginResponse { login }, stream))
     }

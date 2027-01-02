@@ -1,11 +1,8 @@
 //! Keeping the sidebar's jobs current for one connected daemon, by what it
 //! pushes.
 
-use std::pin::pin;
-
-use futures::future::{self, Either};
 use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
-use rho_ui_core::{Daemon, DaemonError, FeedWait, JobFeed};
+use rho_ui_core::{Daemon, DaemonError, JobFeed};
 
 use super::{RhoApp, UPGRADE_POLL};
 use crate::machines::MachineId;
@@ -26,46 +23,14 @@ impl RhoApp {
                 return;
             };
             loop {
-                let read = feed.refresh().await;
-                let shown = match read {
-                    Ok(()) => {
-                        let jobs = feed.jobs();
-                        this.update(cx, |this, cx| {
-                            this.set_jobs(&machine, jobs, cx);
-                            this.prime_attention(&machine, cx);
-                        })
-                    }
-                    // The event pump reports the connection's end.
-                    Err(DaemonError::Closed) => return,
-                    // One refused listing is no reason to stop asking, but
-                    // the sidebar says why its activity is stale.
-                    Err(ref error) => {
-                        this.update(cx, |this, cx| this.jobs_failed(&machine, error, cx))
-                    }
-                };
-                if shown.is_err() {
+                let jobs = feed.jobs();
+                let shown = this.update(cx, |this, cx| {
+                    this.set_jobs(&machine, jobs, cx);
+                    this.prime_attention(&machine, cx);
+                });
+                // The event pump reports the connection's end.
+                if shown.is_err() || feed.changed().await.is_err() {
                     return;
-                }
-                let now = cx.background_executor().now();
-                let timer = |wait| cx.background_executor().timer(wait);
-                let changed = match feed.next_wait(&read, now) {
-                    FeedWait::Timer(wait) => {
-                        timer(wait).await;
-                        None
-                    }
-                    FeedWait::Changed(None) => Some(feed.changed().await),
-                    FeedWait::Changed(Some(wait)) => {
-                        match future::select(pin!(feed.changed()), timer(wait)).await {
-                            Either::Left((changed, _)) => Some(changed),
-                            Either::Right(_) => None,
-                        }
-                    }
-                };
-                match changed {
-                    // The event pump reports the connection's end.
-                    Some(Err(_)) => return,
-                    Some(Ok(())) => {}
-                    None => feed.elapsed(),
                 }
             }
         })
@@ -90,7 +55,8 @@ fn follow_status(machine: &MachineId, daemon: &Daemon, cx: &mut Context<'_, RhoA
 }
 
 /// Starts following `daemon`'s jobs, asking again every [`JobFeed::POLL`]
-/// while it refuses; `None` once the connection or the app is gone.
+/// while it refuses, which the sidebar says; `None` once the connection or
+/// the app is gone.
 async fn follow(
     this: &WeakEntity<RhoApp>,
     daemon: &Daemon,

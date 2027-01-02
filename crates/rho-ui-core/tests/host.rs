@@ -604,12 +604,10 @@ fn a_pinned_action_sends_what_the_person_saw() {
         detail.summary.seen = Some("heads-2".to_owned());
     });
     let custom = |id: &str, head: Option<&str>, seen: Option<&str>| {
-        let action = ForgePullRequestAction::Custom {
-            id: id.to_owned(),
-            head_oid: head.map(str::to_owned),
-        };
+        let (head, seen) = (head.map(str::to_owned), seen.map(str::to_owned));
+        let action = ForgePullRequestAction::custom(id, head, seen);
         let pr = PullRequestId::new("github.com", "acme", "widgets", 12);
-        ForgeActParams::new(pr, action).with_seen(seen.map(str::to_owned))
+        ForgeActParams::new(pr, action)
     };
     let head = Some(WIDGETS_HEAD);
     block_on(async {
@@ -624,7 +622,8 @@ fn a_pinned_action_sends_what_the_person_saw() {
             assert_eq!(result.is_ok(), done, "{act:?}: {result:?}");
         }
         let done = fake.pull_request_actions();
-        let seen: Vec<_> = done.iter().map(|acted| acted.seen.as_deref()).collect();
-        assert_eq!(seen, [Some("heads-2"), None]);
+        let done: Vec<_> = done.into_iter().map(|acted| acted.action).collect();
+        let queue = custom("queue", head, Some("heads-2")).action;
+        assert_eq!(done, [queue, custom("rebase", None, None).action]);
     });
 }

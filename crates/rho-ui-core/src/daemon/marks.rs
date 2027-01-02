@@ -86,8 +86,8 @@ impl SessionSummary {
         self.place.as_ref()
     }
 
-    /// When the session was made, in Unix seconds, if its daemon knows.
-    pub fn created(&self) -> Option<u64> {
+    /// When the session was made, in Unix seconds.
+    pub fn created(&self) -> u64 {
         self.created
     }
 }
@@ -102,15 +102,18 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon doesn't know the session or the connection is
+    /// Fails if the daemon doesn't know the session, or the connection is
     /// gone.
     pub async fn mark_session(
         &self,
         id: &SessionId,
         mark: NewSessionMark,
     ) -> Result<(), DaemonError> {
-        self.send_mark(SessionMarkParams::new(id.to_wire(), Some(mark)))
-            .await
+        let params = SessionMarkParams::new(id.to_wire(), Some(mark));
+        (self.client)
+            .request::<methods::SessionMarkMethod>(&params)
+            .await?;
+        Ok(())
     }
 
     /// Pins session `id` at `place` among the pinned ones, or moves it there
@@ -121,8 +124,9 @@ impl Daemon {
     /// Fails if the daemon refuses the place, as one that is too long, or
     /// doesn't know the session, or the connection is gone.
     pub async fn pin_session_at(&self, id: &SessionId, place: Place) -> Result<(), DaemonError> {
-        self.send_mark(SessionMarkParams::pinned_at(id.to_wire(), place))
-            .await
+        // First its place, so no list shows it pinned anywhere else.
+        self.place_session(id, place).await?;
+        self.mark_session(id, NewSessionMark::Pinned).await
     }
 
     /// Puts session `id` at `place` among the others, whatever its mark.
@@ -134,13 +138,6 @@ impl Daemon {
         let params = SessionPlaceParams::new(id.to_wire(), place);
         (self.client)
             .request::<methods::SessionPlace>(&params)
-            .await?;
-        Ok(())
-    }
-
-    async fn send_mark(&self, params: SessionMarkParams) -> Result<(), DaemonError> {
-        self.client
-            .request::<methods::SessionMarkMethod>(&params)
             .await?;
         Ok(())
     }

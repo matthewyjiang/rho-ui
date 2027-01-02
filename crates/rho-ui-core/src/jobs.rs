@@ -1,5 +1,4 @@
-//! What the daemon's job list (`rho/job/list`) says, with every session's
-//! background work (`rho/session/background/list`): which sessions have
+//! What the daemon's job list (`rho/job/list`) says: which sessions have
 //! work under way, for the sidebar, and the subagent and workflow runs each
 //! session started. A session's own background list names its runs; the
 //! job list adds what that lacks: where a queued run waits, why a failed
@@ -13,9 +12,9 @@ use std::{
 };
 
 use rho_protocol::{
-    Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary, MachineStarter,
-    PromptedBy, SessionActivity, SessionAddress, SessionBackground, SessionId as WireSessionId,
-    SessionSeen,
+    Ask, BackgroundItem, BackgroundWork, Budget, InputAsker, JobId, JobKind, JobState, JobSummary,
+    MachineStarter, PromptedBy, SessionActivity, SessionAddress, SessionId as WireSessionId,
+    SessionSeen, Starter,
 };
 
 use crate::{
@@ -25,6 +24,8 @@ use crate::{
     input::InputRequest,
     leads::Kind,
     runtime::Runtime,
+    session_list::StartedBy,
+    MachineId, SessionKey,
 };
 
 /// The daemon's jobs at one moment: read once with [`crate::Daemon::jobs`],
@@ -49,17 +50,15 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    /// `jobs` is the whole job listing, and `background` each loaded
-    /// session's background work, empty from a daemon that can't list it or
-    /// whose jobs say that no session waits.
+    /// `jobs` is the whole job listing.
     /// Only work the session waits on counts: a service it keeps running
     /// doesn't, nor work from a daemon that doesn't say. Work that ended
     /// doesn't either, though the daemon may not have started the turn
     /// that gives the model its result yet: a listing between the two can
     /// show the session at rest until the next one shows that turn.
-    pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[SessionBackground]) -> Self {
+    pub(crate) fn from_list(jobs: Vec<JobSummary>) -> Self {
         let mut children = HashMap::new();
-        let active = Job::from_list(&jobs, &awaiting(&jobs, background), &mut children);
+        let active = Job::from_list(&jobs, &mut children);
         Self {
             active,
             children,
@@ -111,8 +110,7 @@ impl LastTurn {
             // doesn't say which turns it will continue.
             JobState::Interrupted => {
                 job.grant_limit.is_some()
-                    || job.parent_address.is_some()
-                    || job.started_by_machine.is_some()
+                    || job.started_by.as_ref().is_some_and(|by| by.job().is_none())
                     || matches!(Listed::of(job), Some(Listed::Child(_)))
             }
             _ => false,
@@ -170,36 +168,52 @@ fn last_turns(jobs: &[JobSummary]) -> HashMap<SessionId, LastTurn> {
 
 /// Whether `job`'s session is settled, when its daemon says. One that isn't
 /// may wait on another session's turn alone, or be about to settle.
-pub(crate) fn activity(job: &JobSummary) -> Option<SessionActivity> {
+fn activity(job: &JobSummary) -> Option<SessionActivity> {
     job.live.as_ref()?.activity
 }
 
-/// The sessions in `background`, every loaded session's background work,
-/// that wait on some of it still running, unless their job in `jobs` says
-/// by now that they are settled.
-pub(crate) fn awaiting<'a>(
-    jobs: &[JobSummary],
-    background: &'a [SessionBackground],
-) -> HashSet<&'a WireSessionId> {
-    let settled: HashSet<&WireSessionId> = jobs
-        .iter()
-        .filter(|job| activity(job).is_some_and(SessionActivity::is_settled))
-        .filter_map(|job| job.session.as_ref())
-        .collect();
-    background
-        .iter()
-        .filter(|session| !settled.contains(&session.session))
-        .filter(|session| {
-            session
-                .work
-                .iter()
-                .any(|work| work.status.is_running() && work.awaited == Some(true))
-        })
-        .map(|session| &session.session)
-        .collect()
+/// Whether the session `job` has loaded waits on some of its background work
+/// still running, unless the job says that it is settled.
+fn awaits_work(job: &JobSummary) -> bool {
+    let awaited = |work: &BackgroundWork| work.status.is_running() && work.awaited == Some(true);
+    !activity(job).is_some_and(SessionActivity::is_settled)
+        && (job.live.as_ref()).is_some_and(|live| live.background.iter().any(awaited))
 }
 
-/// What a session's job is doing, from `rho/job/list` and its background list.
+impl StartedBy {
+    /// What `starter` names on `machine`, which listed it with a session it
+    /// heard of elsewhere; `None` for what this client doesn't know.
+    pub fn on(machine: &MachineId, starter: &Starter) -> Option<Self> {
+        match starter {
+            Starter::Session {
+                machine: None,
+                session,
+            } => Some(Self::Session(SessionKey::new(
+                machine.clone(),
+                session.clone().into(),
+            ))),
+            Starter::OutsideAgent {
+                machine: None,
+                via: Some(holder),
+            } => Some(Self::Holder(holder.as_str().into())),
+            _ => None,
+        }
+    }
+}
+
+/// The linked machine `starter` names, for one that started something for an
+/// outside agent there.
+pub(crate) fn machine_starter(starter: &Starter) -> Option<MachineStarter> {
+    match starter {
+        Starter::OutsideAgent {
+            machine: Some(machine),
+            via,
+        } => Some(MachineStarter::new(machine.clone(), via.clone())),
+        _ => None,
+    }
+}
+
+/// What a session's job is doing, from `rho/job/list`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobActivity {
     /// A turn runs.
@@ -280,8 +294,7 @@ pub struct Job {
     activity: JobActivity,
     turn_elapsed: Option<Duration>,
     parent: Option<SessionId>,
-    parent_address: Option<SessionAddress>,
-    started_by_machine: Option<MachineStarter>,
+    started_by: Option<Starter>,
     kind: Option<Kind>,
     runtime: Option<Runtime>,
     updated: i64,
@@ -329,16 +342,16 @@ impl Job {
     }
 
     /// The session of another machine that started this one through
-    /// session control (rho 3.16 on); [`Self::parent`] is then `None`.
-    pub fn parent_address(&self) -> Option<&SessionAddress> {
-        self.parent_address.as_ref()
+    /// session control; [`Self::parent`] is then `None`.
+    pub fn parent_address(&self) -> Option<SessionAddress> {
+        self.started_by.as_ref()?.linked_session()
     }
 
     /// The linked machine that started this one for an outside agent there,
-    /// with no session of its own (rho 3.18 on); [`Self::parent`] and
+    /// with no session of its own; [`Self::parent`] and
     /// [`Self::parent_address`] are then `None`.
-    pub fn started_by_machine(&self) -> Option<&MachineStarter> {
-        self.started_by_machine.as_ref()
+    pub fn started_by_machine(&self) -> Option<MachineStarter> {
+        machine_starter(self.started_by.as_ref()?)
     }
 
     /// The kind of the session, by the agent the daemon says it runs as (rho
@@ -382,8 +395,7 @@ impl Job {
             && self.title == other.title
             && self.activity == other.activity
             && self.parent == other.parent
-            && self.parent_address == other.parent_address
-            && self.started_by_machine == other.started_by_machine
+            && self.started_by == other.started_by
             && self.kind == other.kind
             && self.runtime == other.runtime
             && self.updated == other.updated
@@ -392,23 +404,16 @@ impl Job {
     }
 
     /// The sessions with work under way among `jobs`, a whole listing.
-    /// `awaiting` holds the sessions whose background list says work they
-    /// wait on runs.
-    fn from_list(
-        jobs: &[JobSummary],
-        awaiting: &HashSet<&WireSessionId>,
-        children: &mut HashMap<SessionId, Child>,
-    ) -> Vec<Self> {
+    fn from_list(jobs: &[JobSummary], children: &mut HashMap<SessionId, Child>) -> Vec<Self> {
         // The jobs with background work: a subagent or workflow run names
-        // the job that started it, and the background list names a session
-        // that waits on work still running.
+        // the job that started it, and a job says what its session waits on.
         let started: HashSet<&JobId> = jobs
             .iter()
             .filter(|job| job.kind != JobKind::Session && job.state.in_progress())
-            .filter_map(|job| job.parent.as_ref())
+            .filter_map(JobSummary::parent)
             .chain(
                 jobs.iter()
-                    .filter(|job| job.session.as_ref().is_some_and(|id| awaiting.contains(id)))
+                    .filter(|job| awaits_work(job))
                     .map(|job| &job.id),
             )
             .collect();
@@ -416,9 +421,9 @@ impl Job {
         let mut above = HashSet::new();
         for job in jobs {
             let works = job.state.in_progress() || started.contains(&job.id);
-            let mut next = job.parent.as_ref().filter(|_| works);
+            let mut next = job.parent().filter(|_| works);
             while let Some(id) = next.filter(|id| above.insert(*id)) {
-                next = by_id.get(id).and_then(|job| job.parent.as_ref());
+                next = by_id.get(id).and_then(|job| job.parent());
             }
         }
         let telling = telling_jobs(jobs);
@@ -493,7 +498,9 @@ impl Job {
         // session that started this one, which held it first: how long ago
         // that was, nothing says. An approval is never held, nor anything a
         // subagent's own turn asks.
-        let started = (job.parent.is_some() || job.parent_address.is_some()) && !own_turn;
+        let started = (job.started_by.as_ref())
+            .is_some_and(|by| by.job().is_some() || by.linked_session().is_some())
+            && !own_turn;
         let dated = job.state == JobState::WaitingForInput
             && inputs.iter().all(|request| {
                 request.for_person()
@@ -509,14 +516,9 @@ impl Job {
             title: title_of(job),
             activity,
             parent,
-            parent_address: job.parent_address.clone(),
-            started_by_machine: job.started_by_machine.clone(),
+            started_by: job.started_by.clone(),
             kind: job.agent.as_deref().filter(|_| !delegated).map(Kind::of),
-            runtime: job
-                .child
-                .as_ref()
-                .and_then(|child| child.engine)
-                .and_then(Runtime::from_wire),
+            runtime: job.engine.and_then(Runtime::from_wire),
             updated,
             waits_since: dated.then_some(updated),
             person_requests: inputs
@@ -542,7 +544,7 @@ fn starter(
     by_id: &HashMap<&JobId, &JobSummary>,
 ) -> Option<SessionId> {
     let mut seen = HashSet::new();
-    let mut next = job.parent.as_ref();
+    let mut next = job.parent();
     while let Some(id) = next {
         if !seen.insert(id) {
             return None;
@@ -554,7 +556,7 @@ fn starter(
         if listed.is_delegated() {
             return None;
         }
-        next = parent.parent.as_ref();
+        next = parent.parent();
     }
     None
 }
@@ -575,7 +577,8 @@ impl Runs {
     fn from_list(jobs: Vec<JobSummary>) -> Self {
         let mut started: HashMap<JobId, Vec<usize>> = HashMap::new();
         for (ix, job) in jobs.iter().enumerate() {
-            if let (Some(parent), JobKind::Subagent | JobKind::Workflow) = (&job.parent, job.kind) {
+            if let (Some(parent), JobKind::Subagent | JobKind::Workflow) = (job.parent(), job.kind)
+            {
                 started.entry(parent.clone()).or_default().push(ix);
             }
         }
@@ -741,16 +744,15 @@ impl RunStatus {
     }
 }
 
-/// `job`'s title: its live one while it runs, else its child's task or its
-/// own, which rho keeps once it ends, as its live state is not.
+/// `job`'s title: its live one while it runs, else its own, kept once it ends.
 fn title_of(job: &JobSummary) -> Option<String> {
     let live = job.live.as_ref().and_then(|live| live.title.clone());
-    live.or_else(|| job.child.as_ref()?.title.clone())
-        .or_else(|| job.title.clone())
+    live.or_else(|| job.title.clone())
 }
 
 #[cfg(test)]
 mod tests {
+    use rho_protocol::ChildRole as WireRole;
     use serde_json::json;
 
     use super::*;
@@ -762,14 +764,20 @@ mod tests {
         parent: Option<&str>,
         live: &serde_json::Value,
     ) -> JobSummary {
-        let summary = json!({"id": id, "kind": kind, "state": state, "parent": parent,
+        let started_by = parent.map(started_by);
+        let summary = json!({"id": id, "kind": kind, "state": state, "started_by": started_by,
             "workspace": "/w", "session": format!("s-{id}"), "created_at": 0, "updated_at": 0,
             "live": live});
         serde_json::from_value(summary).expect("a valid job summary")
     }
 
+    /// What a job that job `parent` started says of it.
+    fn started_by(parent: &str) -> serde_json::Value {
+        json!({"kind": "job", "job": parent})
+    }
+
     fn job(kind: &str, state: &str, live: &serde_json::Value) -> Option<Job> {
-        Jobs::from_list(vec![summary("j1", kind, state, None, live)], &[])
+        Jobs::from_list(vec![summary("j1", kind, state, None, live)])
             .active
             .pop()
     }
@@ -846,7 +854,7 @@ mod tests {
                 summary("top", "session", "running", None, &json!(null)),
                 summary("j1", "session", "waiting_for_input", parent, &live),
             ];
-            let jobs = Jobs::from_list(jobs, &[]).active;
+            let jobs = Jobs::from_list(jobs).active;
             let job = jobs.iter().find(|job| job.session().as_str() == "s-j1");
             let job = job.expect("listed");
             assert_eq!(job.activity(), JobActivity::Waiting, "{case}");
@@ -894,7 +902,7 @@ mod tests {
                 summary("j1", "session", "completed", None, &live(5, &json!([]))),
                 summary("j2", kind, state, Some("j1"), &serde_json::Value::Null),
             ];
-            let activities: Vec<_> = Jobs::from_list(jobs, &[])
+            let activities: Vec<_> = Jobs::from_list(jobs)
                 .active
                 .iter()
                 .map(Job::activity)
@@ -911,7 +919,6 @@ mod tests {
     /// stands by itself.
     #[test]
     fn a_subagents_job_under_way_tells_what_its_session_does() {
-        let delegated = json!({"role": "delegated", "agent": "explorer"});
         let question = json!([{"id": 1, "ask": {"kind": "question", "title": "Which?",
             "questions": []}}]);
         let (idle, waits, none) = (live(5, &json!([])), live(5, &question), json!(null));
@@ -942,17 +949,17 @@ mod tests {
         ];
         for ((ran, changed), (state, parent, live), activity, own_turn) in cases {
             let mut run = summary("sub", "subagent", ran, under, &none);
-            run.child = serde_json::from_value(delegated.clone()).expect("a valid child");
+            run.role = Some(WireRole::Delegated);
             let mut own = summary("own", "session", state, parent, live);
             (run.updated_at, own.updated_at) = (changed, 1);
             own.session.clone_from(&run.session);
-            own.child.clone_from(&run.child);
+            own.role = run.role;
             let top = summary("j1", "session", "completed", None, &none);
             for listing in [[&top, &run, &own], [&top, &own, &run]] {
                 let last = &listing[2].id;
                 let case =
                     format!("run {ran} at {changed}, own {state} under {parent:?}, {last} last");
-                let jobs = Jobs::from_list(listing.map(Clone::clone).to_vec(), &[]);
+                let jobs = Jobs::from_list(listing.map(Clone::clone).to_vec());
                 let session = SessionId::from("s-sub");
                 let told = jobs.active.iter().rfind(|job| job.session == session);
                 let told = told.expect(&case);
@@ -966,8 +973,8 @@ mod tests {
                     assert_eq!(told.waits_since(), Some(1), "{case}: nobody held it");
                 }
             }
-            own.child = None;
-            let jobs = Jobs::from_list(vec![top, run, own], &[]);
+            own.role = None;
+            let jobs = Jobs::from_list(vec![top, run, own]);
             assert!(!jobs.children[&SessionId::from("s-sub")].runs_own_turn());
         }
     }
@@ -980,44 +987,43 @@ mod tests {
     /// says what it is. A subagent whose run ended keeps its task's title.
     #[test]
     fn a_child_is_listed_by_its_role() {
-        let child = |role: &str| json!({"role": role, "agent": "explorer", "engine": "rho"});
         let parent = SessionId::from("s-j1");
         let cases = [
             (
                 "subagent",
                 "running",
-                child("delegated"),
+                Some(WireRole::Delegated),
                 Some(JobActivity::Working),
             ),
             (
                 "subagent",
                 "completed",
-                child("delegated"),
+                Some(WireRole::Delegated),
                 Some(JobActivity::Ended(RunEnd::Done)),
             ),
             (
                 "subagent",
                 "failed",
-                child("delegated"),
+                Some(WireRole::Delegated),
                 Some(JobActivity::Ended(RunEnd::Failed)),
             ),
-            ("subagent", "queued", child("workflow_node"), None),
-            ("subagent", "running", json!(null), None),
+            ("subagent", "queued", Some(WireRole::WorkflowNode), None),
+            ("subagent", "running", None, None),
             (
                 "session",
                 "running",
-                child("started"),
+                Some(WireRole::Started),
                 Some(JobActivity::Working),
             ),
         ];
-        for (kind, state, child, want) in cases {
+        for (kind, state, role, want) in cases {
             let mut job = summary("j2", kind, state, Some("j1"), &serde_json::Value::Null);
-            job.child = serde_json::from_value(child).expect("a valid child");
+            job.role = role;
             let jobs = vec![
                 summary("j1", "session", "completed", None, &json!(null)),
                 job,
             ];
-            let listed = Jobs::from_list(jobs, &[]).active;
+            let listed = Jobs::from_list(jobs).active;
             let found = listed.iter().find(|job| job.session().as_str() == "s-j2");
             assert_eq!(found.map(Job::activity), want, "a {state} {kind}");
             if let Some(found) = found {
@@ -1028,47 +1034,42 @@ mod tests {
         // A started session at rest has no work under way, but says what it
         // is to its parent.
         let mut resting = summary("j2", "session", "completed", Some("j1"), &json!(null));
-        resting.child = serde_json::from_value(json!({"role": "started", "agent": "lead"}))
-            .expect("a valid child");
-        let resting = Jobs::from_list(
-            vec![
-                summary("j1", "session", "completed", None, &json!(null)),
-                resting,
-            ],
-            &[],
-        );
+        resting.role = Some(WireRole::Started);
+        resting.agent = Some("lead".to_owned());
+        let resting = Jobs::from_list(vec![
+            summary("j1", "session", "completed", None, &json!(null)),
+            resting,
+        ]);
         assert!(resting.active.is_empty());
         let told = &resting.children[&SessionId::from("s-j2")];
         assert_eq!(told.label(None), Some("lead"));
         assert_eq!(told.starter.as_ref(), Some(&parent));
 
         let mut ended = summary("j2", "subagent", "completed", Some("j1"), &json!(null));
-        ended.child = serde_json::from_value(
-            json!({"role": "delegated", "agent": "explorer", "title": "Map the lexer"}),
-        )
-        .expect("a valid child");
+        ended.role = Some(WireRole::Delegated);
+        ended.title = Some("Map the lexer".to_owned());
         let jobs = vec![
             summary("j1", "session", "completed", None, &json!(null)),
             ended,
         ];
-        let listed = Jobs::from_list(jobs, &[]).active;
+        let listed = Jobs::from_list(jobs).active;
         let ended = listed.iter().find(|job| job.session().as_str() == "s-j2");
         assert_eq!(ended.and_then(Job::title), Some("Map the lexer"));
 
         let mut orphan = summary("j2", "subagent", "completed", Some("gone"), &json!(null));
-        orphan.child = serde_json::from_value(child("delegated")).expect("a valid child");
-        assert!(Jobs::from_list(vec![orphan], &[]).active.is_empty());
+        orphan.role = Some(WireRole::Delegated);
+        assert!(Jobs::from_list(vec![orphan]).active.is_empty());
 
         let mut subagent = summary("j2", "subagent", "running", Some("j1"), &json!(null));
-        subagent.child = serde_json::from_value(child("delegated")).expect("a valid child");
+        subagent.role = Some(WireRole::Delegated);
         let mut started = summary("j3", "session", "running", Some("j2"), &json!(null));
-        started.child = serde_json::from_value(child("started")).expect("a valid child");
+        started.role = Some(WireRole::Started);
         let jobs = vec![
             summary("j1", "session", "running", None, &json!(null)),
             subagent,
             started,
         ];
-        let listed = Jobs::from_list(jobs, &[]).active;
+        let listed = Jobs::from_list(jobs).active;
         let started = listed.iter().find(|job| job.session().as_str() == "s-j3");
         assert_eq!(
             started.and_then(Job::parent).map(SessionId::as_str),
@@ -1077,7 +1078,7 @@ mod tests {
     }
 
     /// A session whose turn ended while a task process it started runs
-    /// waits on it, as its background list says. A service it keeps
+    /// waits on it, as its job says. A service it keeps
     /// running, work that ended whose result the model has yet to read,
     /// and work from a daemon that doesn't say what is awaited keep it
     /// waiting no longer, nor does any once its job says it is settled.
@@ -1102,16 +1103,12 @@ mod tests {
             ("running", json!(null), "active", None),
         ];
         for (status, awaited, activity, want) in cases {
-            let background: SessionBackground = serde_json::from_value(json!({
-                "session": "s-j1",
-                "work": [{"item": {"kind": "process", "id": "p1"}, "title": "sleep 30",
-                    "status": status, "awaited": awaited}],
-            }))
-            .expect("a valid background list");
             let mut live = live(5, &json!([]));
             live["activity"] = json!(activity);
+            live["background"] = json!([{"item": {"kind": "process", "id": "p1"},
+                "title": "sleep 30", "status": status, "awaited": awaited}]);
             let jobs = vec![summary("j1", "session", "completed", None, &live)];
-            let activities: Vec<_> = Jobs::from_list(jobs, &[background])
+            let activities: Vec<_> = Jobs::from_list(jobs)
                 .active
                 .iter()
                 .map(Job::activity)
@@ -1141,7 +1138,7 @@ mod tests {
             summary("orphan", "session", "running", Some("gone"), &running()),
             summary("looped", "session", "running", Some("x"), &running()),
         ];
-        let parents: Vec<_> = Jobs::from_list(jobs, &[])
+        let parents: Vec<_> = Jobs::from_list(jobs)
             .active
             .iter()
             .map(|job| (job.session().as_str().to_owned(), job.parent().cloned()))
@@ -1167,8 +1164,8 @@ mod tests {
     #[test]
     fn runs_nest_under_the_session_that_started_them() {
         let run = |id: &str, kind: &str, state: &str, parent: &str, more: serde_json::Value| {
-            let mut job = json!({"id": id, "kind": kind, "state": state, "parent": parent,
-                "workspace": "/w", "created_at": 0, "updated_at": 0});
+            let mut job = json!({"id": id, "kind": kind, "state": state,
+                "started_by": started_by(parent), "workspace": "/w", "created_at": 0, "updated_at": 0});
             job.as_object_mut()
                 .expect("an object")
                 .extend(more.as_object().expect("an object").clone());
@@ -1211,7 +1208,7 @@ mod tests {
             run("c", "subagent", "running", "j1", json!({"run": "rc"})),
             run("x", "subagent", "running", "gone", json!({"run": "rx"})),
         ];
-        let runs = Jobs::from_list(jobs, &[]).runs;
+        let runs = Jobs::from_list(jobs).runs;
         let of_j1 = runs.of(&SessionId::from("s-j1"));
         let ids: Vec<_> = of_j1
             .iter()
@@ -1275,7 +1272,7 @@ mod tests {
                 named("mid", "completed", Some("lead"), agent),
                 named("low", state, Some("mid"), None),
             ];
-            let active = Jobs::from_list(jobs, &[]).active;
+            let active = Jobs::from_list(jobs).active;
             let case = format!("{state} under {agent:?}");
             let sessions = active.iter().map(|job| job.session().as_str());
             assert_eq!(Vec::from_iter(sessions), listed, "{case}");
@@ -1290,20 +1287,23 @@ mod tests {
     /// doesn't say.
     #[test]
     fn a_session_job_tells_its_kind_by_its_agent() {
-        let kind = |role: &str, agent: Option<&str>| {
+        let kind = |role, agent: Option<&str>| {
             let parent = summary("p", "session", "completed", None, &json!(null));
             let mut job = summary("j", "session", "running", Some("p"), &live(5, &json!([])));
-            job.child = serde_json::from_value(json!({ "role": role })).expect("a valid child");
+            job.role = Some(role);
             job.agent = agent.map(str::to_owned);
-            let jobs = Jobs::from_list(vec![parent, job], &[]);
+            let jobs = Jobs::from_list(vec![parent, job]);
             let mut active = jobs.active.iter();
             let job = active.find(|job| job.session().as_str() == "s-j");
             job.expect("it works").kind()
         };
-        assert_eq!(kind("started", Some("lead")), Some(Kind::Lead));
-        assert_eq!(kind("started", Some("default")), Some(Kind::Session));
-        assert_eq!(kind("started", None), None);
-        assert_eq!(kind("delegated", Some("lead")), None);
+        assert_eq!(kind(WireRole::Started, Some("lead")), Some(Kind::Lead));
+        assert_eq!(
+            kind(WireRole::Started, Some("default")),
+            Some(Kind::Session)
+        );
+        assert_eq!(kind(WireRole::Started, None), None);
+        assert_eq!(kind(WireRole::Delegated, Some("lead")), None);
     }
 
     /// The daemon reports a running turn's elapsed time anew at each
@@ -1348,9 +1348,9 @@ mod tests {
     /// session started through session control, which rho doesn't continue.
     #[test]
     fn a_turn_failed_unless_someone_stopped_it_or_rho_continues_it() {
-        let failed = |state: &str, child: serde_json::Value| {
+        let failed = |state: &str, role| {
             let mut job = summary("j1", "session", state, None, &json!(null));
-            job.child = serde_json::from_value(child).expect("a valid child");
+            job.role = role;
             LastTurn::of(&job).failed
         };
         let cases = [
@@ -1362,9 +1362,9 @@ mod tests {
             ("running", false, false),
         ];
         for (state, main, started) in cases {
-            assert_eq!(failed(state, json!(null)), main, "a main session's {state}");
-            let child = json!({"role": "started"});
-            assert_eq!(failed(state, child), started, "a started session's {state}");
+            assert_eq!(failed(state, None), main, "a main session's {state}");
+            let role = Some(WireRole::Started);
+            assert_eq!(failed(state, role), started, "a started session's {state}");
         }
 
         // An outside agent's, through this machine's `rho mcp serve`, has no

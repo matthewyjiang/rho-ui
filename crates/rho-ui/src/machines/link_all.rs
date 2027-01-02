@@ -255,8 +255,8 @@ fn start_of(link: &MachineLink, via: &str) -> Step {
 }
 
 /// The daemon `daemon` is.
-fn id_of(daemon: &Daemon) -> Option<DaemonId> {
-    daemon.info().identity().map(|known| known.id.clone())
+fn id_of(daemon: &Daemon) -> DaemonId {
+    daemon.info().identity().id.clone()
 }
 
 /// What linking came to: `None` when a connection closed meanwhile.
@@ -299,9 +299,9 @@ async fn link(
     match error.error {
         MeshError::Daemon(DaemonError::Closed) => return None,
         MeshError::AlreadyLinked => {
-            let lists = async |daemon: &Daemon, id: Option<DaemonId>| {
+            let lists = async |daemon: &Daemon, id: DaemonId| {
                 let links = daemon.links().await.unwrap_or_default();
-                id.is_some_and(|id| live(&links, &id).is_some())
+                live(&links, &id).is_some()
             };
             if lists(&other, id_of(&newcomer)).await && lists(&newcomer, id_of(&other)).await {
                 return Some(Step::Linked);
@@ -335,10 +335,10 @@ impl Setups {
     pub(crate) fn offered_links(&self, newcomer: &MachineId, cx: &App) -> Option<Links> {
         let setup = self.get(newcomer)?;
         let daemon = self.reached(newcomer, setup.daemon.as_ref(), cx)?;
-        let id = daemon.info().identity()?.id.clone();
+        let id = id_of(&daemon);
         let (machine, via_id) =
             (self.others(newcomer, cx).into_iter()).find_map(|(machine, other)| {
-                let other_id = other.info().identity()?.id.clone();
+                let other_id = id_of(&other);
                 (other_id != id).then_some((machine, other_id))
             })?;
         let machines = self.machines.read(cx);
@@ -569,8 +569,7 @@ impl Setups {
         links.running = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             // Read now: one may listen since a link just made.
             for (daemon, id) in ends.iter().zip(&ids) {
-                let silent = daemon.mesh().await.is_ok_and(|mesh| mesh.url.is_none());
-                if let (true, Some(id)) = (silent, id) {
+                if daemon.mesh().await.is_ok_and(|mesh| mesh.url.is_none()) {
                     let _ = this.update(cx, |this, cx| {
                         let setup = this.get_mut(&machine);
                         if let Some(links) = setup.and_then(|setup| setup.links.as_mut()) {
@@ -583,7 +582,7 @@ impl Setups {
             let listens = |side, on| {
                 let at = usize::from(side != LinkSide::From);
                 let _ = this.update(cx, |this, cx| {
-                    this.listens(&machine, ids[at].as_ref(), &names[at], on, cx);
+                    this.listens(&machine, &ids[at], &names[at], on, cx);
                 });
             };
             let came = link(ends.clone(), names.clone(), via, listens).await;
@@ -599,13 +598,13 @@ impl Setups {
     fn listens(
         &mut self,
         newcomer: &MachineId,
-        id: Option<&DaemonId>,
+        id: &DaemonId,
         name: &str,
         mut on: MeshListenResponse,
         cx: &mut Context<'_, Self>,
     ) {
         let links = (self.get_mut(newcomer)).and_then(|setup| setup.links.as_mut());
-        if let (Some(links), Some(id)) = (links, id) {
+        if let Some(links) = links {
             on.started |= links.unheard.remove(id);
         }
         let notes = untold(&mut self.listening_told, name, &on);

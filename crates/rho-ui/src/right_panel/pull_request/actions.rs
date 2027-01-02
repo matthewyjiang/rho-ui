@@ -38,19 +38,12 @@ pub(super) enum Acting {
     Failed(SharedString),
 }
 
-/// `action` on the PR as `summary`, on screen, has it: what is pinned to
-/// the heads the user saw is refused once one moved, in any repository.
-pub(super) fn as_seen(
-    summary: &PullRequestSummary,
-    action: ForgePullRequestAction,
-) -> ForgeActParams {
-    ForgeActParams::new(summary.id.clone(), action).with_seen(summary.seen.clone())
-}
-
-/// A merge `method`'s way of the PR as `summary` has it.
+/// A merge `method`'s way of the PR as `summary`, on screen, has it: it is
+/// refused once a head the user saw moved, in any repository.
 fn merge_as_seen(summary: &PullRequestSummary, method: PullRequestMergeMethod) -> ForgeActParams {
-    let head_oid = summary.head_oid.clone();
-    as_seen(summary, ForgePullRequestAction::Merge { method, head_oid })
+    let (head_oid, seen) = (summary.head_oid.clone(), summary.seen.clone());
+    let merge = ForgePullRequestAction::merge(method, head_oid, seen);
+    ForgeActParams::new(summary.id.clone(), merge)
 }
 
 impl PullRequestSurface {
@@ -131,7 +124,10 @@ impl PullRequestSurface {
                         .loading(running == Some(&ForgePullRequestAction::Ready))
                         .disabled(running.is_some())
                         .on_click(cx.listener({
-                            let ready = as_seen(&detail.summary, ForgePullRequestAction::Ready);
+                            let ready = ForgeActParams::new(
+                                detail.summary.id.clone(),
+                                ForgePullRequestAction::Ready,
+                            );
                             move |this, _, window, cx| this.act(ready.clone(), window, cx)
                         })),
                 ),
@@ -198,7 +194,7 @@ pub(super) fn other_steps(detail: &PullRequestDetail) -> Vec<OtherStep> {
         .filter_map(|&method| Some(OtherStep::Merge(method, merge_words(method)?.label)))
         .collect();
     if can(PullRequestActionKind::Draft) {
-        let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
+        let draft = ForgeActParams::new(detail.summary.id.clone(), ForgePullRequestAction::Draft);
         steps.push(OtherStep::Draft(draft));
     }
     steps

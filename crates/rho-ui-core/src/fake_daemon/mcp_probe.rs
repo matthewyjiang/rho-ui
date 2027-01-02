@@ -8,7 +8,7 @@
 
 use rho_protocol::{
     ErrorCode, McpProbeDraft, McpProbeOutcome, McpProbeParams, McpProbeResponse, McpProbeServer,
-    McpSecretKind, McpSecretSlot, RpcError,
+    McpSecretKind, McpSecretSlot, McpToolInfo, RpcError,
 };
 use serde_json::Value;
 
@@ -131,7 +131,9 @@ impl State {
             McpProbeOutcome::Connected {
                 server_name: Some("Fake MCP".to_owned()),
                 server_version: Some("1.0".to_owned()),
-                tools: PROBE_TOOLS.map(str::to_owned).to_vec(),
+                tools: PROBE_TOOLS
+                    .map(|name| McpToolInfo::new(name, None, None))
+                    .to_vec(),
                 elapsed_ms: 1200,
             }
         };

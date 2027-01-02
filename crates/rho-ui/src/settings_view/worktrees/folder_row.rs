@@ -1,7 +1,7 @@
 //! One folder's row: a checkbox, its age and size, its status, and Delete….
 //! One that can't be deleted has neither control, and its status says why.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -93,6 +93,11 @@ impl Status {
             WorktreeVerdict::Dirty => (Mark::Warn, "Uncommitted changes".to_owned()),
             WorktreeVerdict::Unmerged { base } => (Mark::On, format!("Not merged into {base}")),
             WorktreeVerdict::Merged { base } => (Mark::Off, format!("Merged into {base}")),
+            WorktreeVerdict::MergedFolder { worktrees } => {
+                let bases: BTreeSet<&str> = worktrees.iter().map(|it| it.base.as_str()).collect();
+                let bases = bases.into_iter().collect::<Vec<_>>().join(", ");
+                (Mark::Off, format!("Merged into {bases}"))
+            }
             WorktreeVerdict::InUse => return Self::off("In use"),
             WorktreeVerdict::Occupied => return Self::off("In use by a process"),
             WorktreeVerdict::Recent => return Self::off("Used in the last day"),

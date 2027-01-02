@@ -323,7 +323,10 @@ fn a_signed_out_session_opens_and_a_login_is_relayed() {
         fake.approve_login();
         match next_login(&mut events).await {
             DaemonEvent::LoginFinished { login, outcome, .. } => {
-                assert_eq!((login, outcome), (approved, LoginOutcome::Succeeded));
+                let succeeded = LoginOutcome::Succeeded {
+                    refreshed: Vec::new(),
+                };
+                assert_eq!((login, outcome), (approved, succeeded));
             }
             other => panic!("expected the login to end, got {other:?}"),
         }
@@ -1286,25 +1289,28 @@ fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
     fake.set_links(vec![(there, asleep.clone())]);
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
-        assert_eq!(
-            daemon.info().identity().map(|identity| &identity.id),
-            Some(&mac)
-        );
+        assert_eq!(daemon.info().identity().id, mac);
         let listing = daemon.list_sessions().await.unwrap();
         assert_eq!(listing.sessions.len(), 3, "two pages");
         let worker = &listing.sessions[0];
         assert_eq!(worker.id().as_str(), "worker");
         assert_eq!(
             (worker.parent(), worker.parent_address()),
-            (None, Some(&lead))
+            (None, Some(lead.clone()))
         );
         let [heard] = listing.remote.as_slice() else {
             panic!("one session heard of: {:?}", listing.remote)
         };
         assert_eq!(heard.address.machine, workstation);
         assert_eq!(
-            (heard.address.session.as_str(), heard.parent.as_str()),
-            ("far", "s1")
+            (
+                heard.address.session.as_str(),
+                heard
+                    .started_by
+                    .session()
+                    .map(rho_protocol::SessionId::as_str)
+            ),
+            ("far", Some("s1"))
         );
         assert_eq!(heard.title.as_deref(), Some("Run the tests"));
 
@@ -1312,7 +1318,7 @@ fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
         let [job] = jobs.as_slice() else {
             panic!("one job runs: {jobs:?}")
         };
-        assert_eq!(job.parent_address(), Some(&lead));
+        assert_eq!(job.parent_address(), Some(lead));
 
         let links = daemon.links().await.unwrap();
         let [link] = links.as_slice() else {
@@ -1360,9 +1366,7 @@ fn a_mark_is_listed_and_reaches_the_sessions_followers() {
 }
 
 /// A session at rest isn't settled while a turn it started in another
-/// session runs, yet waits on no work of its own. The daemon says so on the
-/// job, and is asked for the background work once, as that begins, and not
-/// at each change of the others.
+/// session runs, yet waits on no work of its own.
 #[test]
 fn a_session_does_not_wait_on_the_turns_it_started_in_others() {
     let fake = FakeDaemon::start(Script::default());
@@ -1371,24 +1375,18 @@ fn a_session_does_not_wait_on_the_turns_it_started_in_others() {
         // The feed's changes arrive as the connection's events are read.
         let mut read = pin!(async { while events.recv().await.is_some() {} });
         let mut feed = daemon.follow_jobs().await.unwrap();
-        feed.refresh().await.unwrap();
-        assert_eq!(fake.background_lists(), 0, "all settled");
-        for worker in ["w1", "w2"] {
-            fake.start_session("s1", worker, "Worker", Started::Working);
-            let works = |feed: &JobFeed, id: &str| {
-                let jobs = feed.jobs().active;
-                let job = jobs.iter().find(|job| job.session().as_str() == id);
-                job.map(Job::activity)
-            };
-            while works(&feed, worker).is_none() {
-                let changed = pin!(feed.changed());
-                let either = futures::future::select(changed, &mut read);
-                within(WAIT, "the worker's job", either).await;
-            }
-            feed.refresh().await.unwrap();
-            assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
-            assert_eq!(fake.background_lists(), 1, "{worker} started");
+        fake.start_session("s1", "w1", "Worker", Started::Working);
+        let works = |feed: &JobFeed, id: &str| {
+            let jobs = feed.jobs().active;
+            let job = jobs.iter().find(|job| job.session().as_str() == id);
+            job.map(Job::activity)
+        };
+        while works(&feed, "w1").is_none() {
+            let changed = pin!(feed.changed());
+            let either = futures::future::select(changed, &mut read);
+            within(WAIT, "the worker's job", either).await;
         }
+        assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
     });
 }
 

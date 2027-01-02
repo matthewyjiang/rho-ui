@@ -29,7 +29,7 @@ pub(crate) enum AddError {
 pub(crate) struct Verified {
     pub machine: RemoteMachine,
     pub key: Option<NewKey>,
-    pub daemon: Option<DaemonId>,
+    pub daemon: DaemonId,
 }
 
 impl Verified {
@@ -37,10 +37,7 @@ impl Verified {
         let settings = cx.global::<Settings>();
         !settings.machines.iter().any(|other| {
             other.id == self.machine.id || other.reach.address() == self.machine.reach.address()
-        }) && !self
-            .daemon
-            .as_ref()
-            .is_some_and(|id| KnownDaemons::all(cx).iter().any(|(_, known)| known == id))
+        }) && !(KnownDaemons::all(cx).iter()).any(|(_, known)| *known == self.daemon)
     }
 
     /// Once the keychain write starts, finish or clean it up even if the
@@ -119,7 +116,7 @@ impl Verified {
                     release(token, cx);
                 }
                 update(cx, |settings| settings.machines.push(self.machine));
-                KnownDaemons::set(&id, self.daemon.as_ref(), cx);
+                KnownDaemons::set(&id, Some(&self.daemon), cx);
                 return Some(id);
             }
             if let Some((_, address)) = &kept {

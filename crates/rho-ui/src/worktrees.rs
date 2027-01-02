@@ -559,10 +559,7 @@ fn merged(folders: &[WorktreeFolder]) -> HashMap<PathBuf, String> {
         .filter(|folder| {
             matches!(
                 &folder.contents,
-                WorktreeContents::Worktree {
-                    verdict: WorktreeVerdict::Merged { .. },
-                    ..
-                }
+                WorktreeContents::Worktree { verdict, .. } if verdict.removes()
             )
         })
         .map(|folder| (folder.path.clone(), folder.name.clone()))
@@ -578,7 +575,7 @@ async fn prune(daemon: Daemon, mut tried: HashMap<PathBuf, String>) -> Answer {
             .prune_worktrees()
             .await?
             .into_iter()
-            .partition(|report| matches!(report.verdict, WorktreeVerdict::Merged { .. }));
+            .partition(|report| report.verdict.removes());
         let folders = folders(&daemon).await;
         let after = folders.as_deref().unwrap_or_default();
         tried.extend(merged(after));
@@ -611,7 +608,7 @@ fn not_removed(
                 Some(WorktreeContents::Worktree { verdict, .. }) => Some(verdict),
                 _ => None,
             };
-            let still_merged = matches!(listed, Some(WorktreeVerdict::Merged { .. }));
+            let still_merged = listed.is_some_and(WorktreeVerdict::removes);
             let why = match report.verdict {
                 WorktreeVerdict::Failed { error }
                     if !matches!(listed, Some(WorktreeVerdict::Failed { .. })) =>

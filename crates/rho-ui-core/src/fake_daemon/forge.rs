@@ -17,9 +17,8 @@ use rho_protocol::{
     Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeArtifactsParams,
     ForgeArtifactsResponse, ForgeDiff, ForgeDiffParams, ForgeFetchParams, ForgeFetchResponse,
     ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction, ForgeService,
-    ForgeShowParams, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy, GhState, GhStatus,
-    HostPath, HostStreamWriter, LeftOutFile, LeftOutWhy, ListedForge, PullRequestArtifact,
-    PullRequestDetail, PullRequestId, RpcError,
+    ForgeShowParams, ForgeSource, ForgeState, GhFoundBy, HostPath, HostStreamWriter, LeftOutFile,
+    LeftOutWhy, ListedForge, PullRequestArtifact, PullRequestDetail, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -120,8 +119,6 @@ pub struct Acted {
     pub pull_request: PullRequestId,
     /// What was done.
     pub action: ForgePullRequestAction,
-    /// What the person had seen of its heads in every repository.
-    pub seen: Option<String>,
 }
 
 /// Where the tests serve their pictures: the one place the fake fetches
@@ -162,14 +159,12 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
 /// Whether `action` may be done to the pull request as it is now, or why
 /// not, as rho decides it: a merge or a pinned custom action only while its
 /// heads are the ones the person saw.
-fn may_act(
-    detail: &PullRequestDetail,
-    action: &ForgePullRequestAction,
-    seen: Option<&str>,
-) -> Result<(), String> {
-    let (head, then) = match action {
-        ForgePullRequestAction::Merge { head_oid, .. } => (head_oid, "merge"),
-        ForgePullRequestAction::Custom { id, head_oid } => {
+fn may_act(detail: &PullRequestDetail, action: &ForgePullRequestAction) -> Result<(), String> {
+    let (head, seen, then) = match action {
+        ForgePullRequestAction::Merge { head_oid, seen, .. } => (head_oid, seen, "merge"),
+        ForgePullRequestAction::Custom {
+            id, head_oid, seen, ..
+        } => {
             let offered = detail.custom_actions.iter().find(|it| it.id == *id);
             let offered = offered.ok_or("The forge doesn't offer that action.")?;
             if !offered.pinned {
@@ -178,13 +173,14 @@ fn may_act(
             let head = head_oid.as_ref();
             (
                 head.ok_or("That action needs the head commit you saw, as head_oid.")?,
+                seen,
                 "try again",
             )
         }
         _ => return Ok(()),
     };
     let summary = &detail.summary;
-    if summary.head_oid == *head && summary.seen.as_deref() == seen {
+    if summary.head_oid == *head && summary.seen == *seen {
         return Ok(());
     }
     Err(format!(
@@ -246,38 +242,6 @@ impl ForgeService for Fake {
         Ok(ForgeListResponse::new(forges))
     }
 
-    /// The first `gh` among its forges.
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "the trait's method returns a future; a scripted answer has nothing to await"
-    )]
-    async fn status(&self, _: Caller, _: ForgeStatusParams) -> Result<GhStatus, RpcError> {
-        let state = self.lock();
-        let found = state.host.forge.forges.iter().find_map(|forge| {
-            let ForgeKind::Gh {
-                program: Some(path),
-                found_by: Some(found_by),
-            } = &forge.kind
-            else {
-                return None;
-            };
-            let state = match &forge.state {
-                ForgeState::Ready { version } => GhState::Ready {
-                    version: version.clone().unwrap_or_default(),
-                    accounts: forge.accounts.clone(),
-                },
-                ForgeState::Broken { why } => GhState::Broken { why: why.clone() },
-                _ => return None,
-            };
-            Some(GhStatus::Found {
-                found_by: *found_by,
-                path: path.clone(),
-                state,
-            })
-        });
-        Ok(found.unwrap_or(GhStatus::Missing))
-    }
-
     #[expect(
         clippy::unused_async_trait_impl,
         reason = "the trait's method returns a future; a scripted answer has nothing to await"
@@ -286,7 +250,6 @@ impl ForgeService for Fake {
         let ForgeActParams {
             pull_request,
             action,
-            seen,
             ..
         } = params;
         // As rho does, merge only a whole head commit.
@@ -305,12 +268,11 @@ impl ForgeService for Fake {
             return Err(failed(format!("Nothing on this machine serves {host}.")));
         }
         if let Some(detail) = state.pull_request_detail(&pull_request) {
-            may_act(detail, &action, seen.as_deref()).map_err(failed)?;
+            may_act(detail, &action).map_err(failed)?;
         }
         state.host.forge.acted.push(Acted {
             pull_request,
             action,
-            seen,
         });
         Ok(ForgeActResponse::default())
     }

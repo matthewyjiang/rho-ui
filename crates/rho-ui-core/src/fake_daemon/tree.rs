@@ -99,9 +99,11 @@ pub fn tree_handoff(
         TreeNodeId::new(id),
         Some(TreeNodeId::new(parent)),
         None,
-        TreeRowContent::Handoff {
+        TreeRowContent::Compaction {
             counts: super::COMPACTED,
-            handoff: ContextHandoff::new(side(from), side(to)).with_summary(super::HANDOFF_SUMMARY),
+            handoff: Some(
+                ContextHandoff::new(side(from), side(to)).with_summary(super::HANDOFF_SUMMARY),
+            ),
         },
         Vec::new(),
     )

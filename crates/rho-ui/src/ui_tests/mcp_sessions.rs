@@ -29,15 +29,6 @@ fn ago(seconds: i64) -> u64 {
     u64::try_from(time::now_unix() - seconds).unwrap_or_default()
 }
 
-/// Which rho a fake daemon answers as.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rho {
-    /// One that names a session's starting machine and lists its clients' sessions.
-    Current,
-    /// One from before rho 3.18, which does neither.
-    Before3_18,
-}
-
 /// A link that has been up an hour.
 fn online() -> LinkState {
     LinkState::Online {
@@ -115,17 +106,13 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
 /// node0's daemon, linked with the mac and the attic, which lists the
 /// sessions its agent started there: "w1" on the mac, which lists it too,
 /// and "w2" on the attic, then `held` on the mac, by ID and title. rho-ui
-/// reaches node0 and the mac; node0's daemon answers as `rho` says.
+/// reaches node0 and the mac.
 fn open_node0_and_the_mac(
     name: &'static str,
     mac_daemon: &FakeDaemon,
-    rho: Rho,
     held: &[(&str, &str)],
 ) -> Harness {
     let local = FakeDaemon::start(Script::default());
-    if rho == Rho::Before3_18 {
-        local.predate_machine_starters();
-    }
     keep(&local, &["s1", "old"]);
     local.retitle("s1", "Plan the mesh release");
     local.retitle("old", "Triage the flaky tests");
@@ -173,7 +160,7 @@ fn an_mcp_clients_sessions_each_name_the_client_and_machine() {
         DaemonIdentity::new(node0(), "workstation"),
         online(),
     )]);
-    let mut ui = open_node0_and_the_mac("mcp-sessions", &mac_daemon, Rho::Current, &[]);
+    let mut ui = open_node0_and_the_mac("mcp-sessions", &mac_daemon, &[]);
     ui.wait_until(
         "w1 working on the mac, and node0's report of w2",
         |window, _, _| says(window, "session-mac-w1", "Working") && is_visible(window, ATTIC_W2),
@@ -204,19 +191,6 @@ fn an_mcp_clients_sessions_each_name_the_client_and_machine() {
     });
 }
 
-/// Neither daemon reports the client before rho 3.18.
-#[test]
-fn older_daemons_still_list_the_session_without_a_client() {
-    let mac_daemon = the_mac();
-    mac_daemon.predate_machine_starters();
-    let mut ui = open_node0_and_the_mac("mcp-sessions-before", &mac_daemon, Rho::Before3_18, &[]);
-    ui.wait_until("both machines' sessions", |window, _, _| {
-        is_visible(window, "session-mac-w1") && is_visible(window, "session-local-s1")
-    });
-    let w1 = SessionKey::new(MachineId::remote("mac"), "w1".into());
-    assert_eq!(rows_of(&mut ui, "w1"), [(w1, None)]);
-}
-
 /// Settling the open session on the mac moves it to Settled without
 /// closing it or moving the client's other sessions.
 #[test]
@@ -227,7 +201,6 @@ fn settling_an_open_mcp_session_leaves_its_siblings_active() {
     let mut ui = open_node0_and_the_mac(
         "mcp-settle-open",
         &mac_daemon,
-        Rho::Current,
         // As node0 last heard it titled, which tells its row from the mac's.
         &[("w3", "Print the hostname")],
     );

@@ -332,7 +332,7 @@ impl LinkFields {
     /// The name `machine`'s daemon gave itself as it connected.
     pub(super) fn daemon_name(&self, machine: &MachineId, cx: &App) -> Option<String> {
         let daemon = self.daemon(machine, cx)?;
-        Some(daemon.info().identity()?.name.clone())
+        Some(daemon.info().identity().name.clone())
     }
 
     /// Why the last change to what `keeper` lets `peer` do failed.
@@ -345,7 +345,7 @@ impl LinkFields {
     /// none, as its hello last named.
     fn daemon_id(&self, machine: &MachineId, cx: &App) -> Option<DaemonId> {
         match self.daemon(machine, cx) {
-            Some(daemon) => daemon.info().identity().map(|identity| identity.id.clone()),
+            Some(daemon) => Some(daemon.info().identity().id.clone()),
             None => KnownDaemons::of(machine, cx),
         }
     }

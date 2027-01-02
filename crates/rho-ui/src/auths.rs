@@ -40,8 +40,8 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, McpReturn, ModelListRefresh, ProviderEntry,
-    Runtime, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, McpReturn, ProviderEntry, Runtime,
+    UncheckedKey,
 };
 
 use crate::{machines::MachineId, mcp_return};
@@ -888,18 +888,16 @@ impl Auths {
         cx.notify();
     }
 
-    /// `machine`'s login `login` ended, and its daemon then fetched the
-    /// model lists `refreshed`.
+    /// `machine`'s login `login` ended.
     pub(crate) fn login_finished(
         &mut self,
         machine: &MachineId,
         login: &LoginId,
         outcome: LoginOutcome,
-        refreshed: &[ModelListRefresh],
         cx: &mut Context<'_, Self>,
     ) {
         let (result, note) = match outcome {
-            LoginOutcome::Succeeded => (Ok(()), bedrock::unlisted(refreshed)),
+            LoginOutcome::Succeeded { refreshed } => (Ok(()), bedrock::unlisted(&refreshed)),
             LoginOutcome::Failed { message } => {
                 let why = SharedString::from(message);
                 (Err(Ended::Failed(why.clone())), Some(Note::Failed(why)))

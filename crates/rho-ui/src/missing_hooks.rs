@@ -39,6 +39,7 @@ pub(crate) struct OpenHooksFile {
 pub(crate) fn listed(list: HooksListResponse) -> Vec<MissingHook> {
     list.files
         .into_iter()
+        .filter(|file| file.scope.loads())
         .flat_map(|file| match file.status {
             HooksFileStatus::Invalid { error } => {
                 vec![MissingHook::new(

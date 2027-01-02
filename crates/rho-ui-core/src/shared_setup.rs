@@ -30,7 +30,7 @@ use rho_protocol::{
         SharedSettings, SharedSetup, SharedStatus, SharedStopParams, SharedUnavailable,
         SharedWriter,
     },
-    ConfigSchemaAnswer, SettingChange, SettingKey, SettingSpec, SettingValue,
+    ConfigSchema, SettingChange, SettingKey, SettingSpec, SettingValue,
 };
 
 pub use crate::daemon::{Refusal, Stopped};
@@ -56,22 +56,21 @@ pub use settle::{use_on, Daemons, Left, Settled, Wanted};
 pub struct Reading {
     setup: SharedSetup,
     specs: Specs,
-    daemon: Option<DaemonId>,
+    daemon: DaemonId,
     links: Vec<MachineLink>,
 }
 
 impl Reading {
     pub(crate) fn new(
         setup: SharedSetup,
-        schema: ConfigSchemaAnswer,
-        daemon: Option<DaemonId>,
+        schema: ConfigSchema,
+        daemon: DaemonId,
         links: Vec<MachineLink>,
     ) -> Self {
         Self {
             setup,
             specs: Specs {
-                settings: schema.schema.settings,
-                automatic: schema.automatic,
+                settings: schema.settings,
             },
             daemon,
             links,
@@ -202,11 +201,10 @@ impl Reading {
     fn obstacle(&self, other: &Self) -> Option<Obstacle> {
         let full = Grant::default();
         let ours = |from: &Self, to: &Self| {
-            let to = to.daemon.clone()?;
             let mut links = from.links.iter();
             links
                 .find(|link| {
-                    link.machine == to && !matches!(link.state, LinkState::Unlinked { .. })
+                    link.machine == to.daemon && !matches!(link.state, LinkState::Unlinked { .. })
                 })
                 .cloned()
         };
@@ -282,7 +280,7 @@ impl Machine {
 
     /// Its Rho, as [`Side::from`] names it, once that is known.
     pub fn daemon(&self) -> Option<&DaemonId> {
-        let read = self.reach.reading().and_then(|read| read.daemon.as_ref());
+        let read = self.reach.reading().map(|read| &read.daemon);
         read.or(self.daemon.as_ref())
     }
 }
@@ -380,10 +378,10 @@ impl Overview {
             let awake = matches!(machine.reach, Reach::Read(_));
             if awake {
                 // Its own word counts, over what others last heard.
-                spoken_for.extend(reading.daemon.clone());
+                spoken_for.insert(reading.daemon.clone());
             }
             // It stopped through another machine since it was read.
-            let stopped = !awake && reading.daemon.as_ref().is_some_and(|id| self.stopped(id));
+            let stopped = !awake && self.stopped(&reading.daemon);
             if let Some(writer) = reading.setup.writer.as_ref().filter(|_| !stopped) {
                 spoken_for.insert(writer.machine.clone());
                 syncing.push(Syncing {

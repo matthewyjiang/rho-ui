@@ -7,9 +7,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
     Applies, ConfigCategory, ConfigError, ConfigGetResponse, ConfigNamespace, ConfigRevision,
-    ConfigSchema, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigWatch,
-    ConfigWriter, ErrorCode, IntegerUnit, ModelRuntime, ModelSelection, RpcError, SettingChange,
-    SettingChoice, SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, ValueSource,
+    ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigWatch, ConfigWriter, ErrorCode,
+    IntegerUnit, ModelRuntime, ModelSelection, RpcError, SettingChange, SettingChoice,
+    SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, ValueSource,
 };
 use tokio::sync::watch;
 
@@ -71,6 +71,7 @@ fn spec(
         overridable_per_project: true,
         per_machine: key == "tools.shell",
         read_only: false,
+        automatic: false,
     }
 }
 
@@ -87,6 +88,7 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
             min: 1,
             max: Some(max),
             unit: None,
+            unlimited: cap == AgentCap::Unlimited,
         },
         Some(SettingValue::Integer(10)),
         ("agent", None),
@@ -119,17 +121,22 @@ impl Compaction {
                 min: 1,
                 max: Some(100),
                 unit: Some(IntegerUnit::Percent),
+                unlimited: false,
             };
             let default = (self == Self::Fixed).then_some(SettingValue::Integer(default));
             let words = (label, help);
-            spec(
+            let spec = spec(
                 key,
                 kind,
                 default,
                 ("agent", None),
                 words,
                 Applies::NextTurn,
-            )
+            );
+            SettingSpec {
+                automatic: self == Self::Automatic,
+                ..spec
+            }
         };
         let (threshold, target) = match self {
             Self::Fixed => (
@@ -204,6 +211,7 @@ fn shared_specs() -> [SettingSpec; 2] {
                 min: 0,
                 max: None,
                 unit: Some(IntegerUnit::Seconds),
+                unlimited: false,
             },
             Some(SettingValue::Integer(300)),
             agent,
@@ -319,6 +327,7 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                     min: 1,
                     max: Some(3600),
                     unit: Some(IntegerUnit::Seconds),
+                    unlimited: false,
                 },
                 Some(SettingValue::Integer(120)),
                 tools,
@@ -343,7 +352,7 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
 /// The fake's agent settings and who wrote them.
 #[derive(Debug)]
 pub(super) struct FakeConfig {
-    schema: ConfigSchemaAnswer,
+    schema: ConfigSchema,
     /// The current state, which every client that read the settings
     /// follows.
     state: watch::Sender<Arc<ConfigGetResponse>>,
@@ -364,10 +373,6 @@ impl FakeConfig {
     /// Every setting at its default, at revision `r0`, and `model` set
     /// as `script` says.
     pub(super) fn new(script: &Script) -> Self {
-        let unlimited = match script.agent_cap {
-            AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
-            AgentCap::Numbers => Vec::new(),
-        };
         let mut schema = agent_schema(script.agent_cap);
         if script.permission_classifier != PermissionClassifier::Unlisted {
             schema.settings.push(permission_classifier());
@@ -380,14 +385,7 @@ impl FakeConfig {
         }
         schema.settings.extend(script.compaction.specs());
         schema.settings.extend(shared_specs());
-        let mut schema = ConfigSchemaAnswer::new(schema, unlimited);
-        if script.compaction == Compaction::Automatic {
-            schema.automatic = [COMPACT_THRESHOLD, COMPACT_TARGET]
-                .map(SettingKey::new)
-                .into();
-        }
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
-            .schema
             .settings
             .iter()
             .map(|spec| {
@@ -425,7 +423,7 @@ impl FakeConfig {
         }
     }
 
-    pub(super) fn schema(&self) -> ConfigSchemaAnswer {
+    pub(super) fn schema(&self) -> ConfigSchema {
         self.schema.clone()
     }
 
@@ -467,7 +465,6 @@ impl FakeConfig {
         for change in params.changes {
             let Some(spec) = self
                 .schema
-                .schema
                 .settings
                 .iter()
                 .find(|spec| spec.key == *change.key())
@@ -497,7 +494,6 @@ impl FakeConfig {
     pub(super) fn changes(&self) -> Vec<(SettingSpec, SettingChange)> {
         let state = self.state.borrow();
         self.schema
-            .schema
             .settings
             .iter()
             .filter_map(|spec| {
@@ -520,7 +516,7 @@ impl FakeConfig {
         match change {
             SettingChange::Set { value, .. } => Some(value.clone()),
             SettingChange::Reset { key } => {
-                let mut specs = self.schema.schema.settings.iter();
+                let mut specs = self.schema.settings.iter();
                 specs.find(|spec| spec.key == *key)?.default.clone()
             }
         }
@@ -568,7 +564,7 @@ impl FakeConfig {
     pub(super) fn clear(&mut self, key: &str) {
         let key = SettingKey::new(key);
         let mut values = self.state.borrow().values.clone();
-        let spec = (self.schema.schema.settings.iter())
+        let spec = (self.schema.settings.iter())
             .find(|spec| spec.key == key)
             .expect("the fake lists the setting");
         let entry = SettingEntry {

@@ -1,7 +1,6 @@
 //! Following one machine's daemon for the session list, as rho-ui's
 //! desktop follows it for its sidebar (`app/jobs.rs`): its jobs as
-//! rho-ui-core's `JobFeed` says, refreshed when it pushes a change or its
-//! timer runs out ([`JobFeed::next_wait`]), and its saved sessions again
+//! rho-ui-core's [`JobFeed`] keeps them, and its saved sessions again
 //! whenever the sessions at work change, as a turn that started or ended
 //! may have saved one, or as [`Relist`] says.
 
@@ -12,8 +11,8 @@ use std::{
 };
 
 use rho_ui_core::{
-    pull_requests_every, rest_after, Daemon, DaemonError, FeedWait, JobFeed, Jobs, SessionId,
-    SessionListing, SessionPullRequests, PULL_REQUESTS_EVERY,
+    pull_requests_every, rest_after, Daemon, DaemonError, JobFeed, Jobs, SessionId, SessionListing,
+    SessionPullRequests, PULL_REQUESTS_EVERY,
 };
 use tokio::sync::{watch, Notify};
 
@@ -95,59 +94,32 @@ async fn follow_lists(
     loop {
         let began = tokio::time::Instant::now();
         let heard = *relist.changed.borrow();
-        let read = read(
-            daemon,
-            &mut feed,
-            &mut working,
-            &mut saved_sessions,
-            &sessions,
-        )
-        .await;
-        if let Ok((Read { saved: Some(_), .. }, _)) = &read {
+        let read = read(daemon, &feed, &mut working, &mut saved_sessions, &sessions).await;
+        if let Ok(Read { saved: Some(_), .. }) = &read {
             rests.listed(heard, began.elapsed());
         }
-        let waiting: Result<(), &DaemonError> = match &read {
-            Ok((_, None)) => Ok(()),
-            Ok((_, Some(error))) | Err(error) => Err(error),
-        };
-        let wait = feed.next_wait(&waiting, tokio::time::Instant::now().into_std());
-        match read {
-            Ok((mut read, failed)) => {
-                read.failed = failed.map(|error| error.to_string());
-                report(Ok(read));
-            }
-            Err(DaemonError::Closed) => return,
-            Err(error) => report(Err(error.to_string())),
-        }
-        let woke = match wait {
-            FeedWait::Timer(wait) => tokio::select! {
-                () = tokio::time::sleep(wait) => Woke::Timer,
-                () = relist.now.notified() => Woke::Relist,
-                () = rests.over(&relist.changed) => Woke::Rested,
+        // The connection's loop says it ended.
+        let Ok(read) = read else { return };
+        let failed = read.failed.is_some();
+        report(Ok(read));
+        // A change shouldn't hurry a list that the daemon just refused.
+        let woke = tokio::select! {
+            () = tokio::time::sleep(JobFeed::POLL), if failed => Woke::Timer,
+            changed = feed.changed(), if !failed => match changed {
+                Ok(()) => Woke::Changed,
+                Err(_) => Woke::Closed,
             },
-            FeedWait::Changed(timer) => tokio::select! {
-                changed = feed.changed() => if changed.is_ok() { Woke::Changed } else { Woke::Closed },
-                () = sleep(timer) => Woke::Timer,
-                () = relist.now.notified() => Woke::Relist,
-                () = rests.over(&relist.changed) => Woke::Rested,
-            },
+            () = relist.now.notified() => Woke::Relist,
+            () = rests.over(&relist.changed) => Woke::Rested,
         };
         match woke {
             Woke::Closed => return,
-            Woke::Changed => {}
-            Woke::Timer => {
-                feed.elapsed();
-            }
+            Woke::Changed | Woke::Timer => {}
             Woke::Rested => {
                 rests.heard = *relist.changed.borrow();
                 working = None;
             }
-            // A relist restarts the wait, so what its timer would have
-            // made due is due now too.
-            Woke::Relist => {
-                feed.elapsed();
-                working = None;
-            }
+            Woke::Relist => working = None,
         }
     }
 }
@@ -195,7 +167,7 @@ enum Woke {
     Changed,
     /// The feed closed with the connection.
     Closed,
-    /// The feed's timer ran out.
+    /// A list the daemon refused is due again.
     Timer,
     /// The saved sessions are to be listed again.
     Relist,
@@ -203,28 +175,22 @@ enum Woke {
     Rested,
 }
 
-/// Reads what is due of `feed`, and the saved sessions when the sessions
+/// Reads the jobs of `feed`, and the saved sessions when the sessions
 /// at work changed since `working`, as a turn that started or ended may
 /// have saved one. What failed stays due, but what did read is still
-/// reported: a background list or a saved list that the daemon refuses
-/// leaves the jobs it answered on screen, stale, rather than emptying or
+/// reported: a saved list that the daemon refuses leaves the jobs it
+/// answered on screen, stale, rather than emptying or
 /// freezing the list. A mark changed on a session the phone doesn't
 /// follow waits for the next of these, as on the desktop. Only a closed
 /// connection is `Err`.
 async fn read(
     daemon: &Daemon,
-    feed: &mut JobFeed,
+    feed: &JobFeed,
     working: &mut Option<BTreeSet<SessionId>>,
     saved_sessions: &mut BTreeSet<SessionId>,
     sessions: &watch::Sender<Vec<SessionId>>,
-) -> Result<(Read, Option<DaemonError>), DaemonError> {
+) -> Result<Read, DaemonError> {
     let mut failed = None;
-    if let Err(error) = feed.refresh().await {
-        if matches!(error, DaemonError::Closed) {
-            return Err(error);
-        }
-        failed = Some(error);
-    }
     let jobs = feed.jobs();
     let active: BTreeSet<SessionId> = (jobs.active.iter())
         .map(|job| job.session().clone())
@@ -251,23 +217,18 @@ async fn read(
                 saved = Some(listed);
             }
             Err(error) if matches!(error, DaemonError::Closed) => return Err(error),
-            Err(error) => {
-                failed.get_or_insert(error);
-            }
+            Err(error) => failed = Some(error.to_string()),
         }
     }
     let ids: Vec<_> = saved_sessions.union(&now).cloned().collect();
     if *sessions.borrow() != ids {
         sessions.send_replace(ids);
     }
-    Ok((
-        Read {
-            jobs,
-            saved,
-            failed: None,
-        },
+    Ok(Read {
+        jobs,
+        saved,
         failed,
-    ))
+    })
 }
 
 /// When the listed sessions' pull requests were last read on this

@@ -13,8 +13,8 @@ use rho_protocol::{
         HistoryFilter, JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId,
         Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
-        SessionListParams, SessionObserveParams, SessionRenameParams, SessionRenameResponse,
-        SessionReportParams, SessionReportResponse, SessionRewindParams,
+        SessionListParams, SessionListResponse, SessionObserveParams, SessionRenameParams,
+        SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
         SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
         SessionSummary, SessionToolOutputParams, SessionToolOutputResponse, SessionTreeParams,
         SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SharedFollowParams,
@@ -24,29 +24,28 @@ use rho_protocol::{
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
-    AuthLogoutResponse, BackgroundStatus, BuildId, BuiltJobs, CardTone, ChildInfo, ChildRole,
-    ClientInfo, ConfigGetParams, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse,
-    ConfigTableGetParams, ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse,
-    ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DetachReason,
-    DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
-    HooksConfigSetParams, HooksConfigSetResponse, HooksFileGetParams, HooksFileGetResponse,
-    HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
-    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, LoginStream,
-    McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
-    McpListParams, McpListResponse, McpLoginCompleteParams, McpLoginCompleteResponse,
-    McpLoginParams, McpLoginResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams,
-    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch,
-    Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    AuthLogoutResponse, BackgroundStatus, BuildId, BuiltJobs, CardTone, ChildRole, ClientInfo,
+    ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
+    ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
+    ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DetachReason, ErrorCode,
+    HooksConfigGetParams, HooksConfigGetResponse, HooksConfigSetParams, HooksConfigSetResponse,
+    HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
+    HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
+    InputTimeout, JobWatch, LoginStream, McpConfigGetParams, McpConfigGetResponse,
+    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
+    McpLoginCompleteParams, McpLoginCompleteResponse, McpLoginParams, McpLoginResponse,
+    McpProbeParams, McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
+    McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
+    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
     PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
     PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
     ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
     RuntimeListParams, RuntimeListResponse, SecretAsks, Service, SessionAnswerParams,
-    SessionAnswerResponse, SessionAttachParams, SessionAttachResponse, SessionBackground,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundListResponse,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
-    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
-    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
+    SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
+    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
+    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
+    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse, SessionMarkParams,
     SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
     SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
     SessionMcpReloadResponse, SessionMcpResourceParams, SessionMcpResourceResponse,
@@ -58,11 +57,12 @@ use rho_protocol::{
     SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSecretAsk,
     SessionSeenParams, SessionSeenResponse, SessionSteerQuery, SessionSteerResponse,
     SessionSurfaceActionParams, SessionSurfaceActionResponse, SessionWorktree, SettingsService,
-    SignIn, StreamEvent, Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams,
-    SyncDiscardResponse, SyncExportParams, SyncExportResponse, SyncImportKeysParams,
-    SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse, SyncRevertParams,
-    SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus,
-    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse,
+    SignIn, Starter, StreamEvent, Subscription, SyncCompareParams, SyncCompareResponse,
+    SyncDiscardParams, SyncDiscardResponse, SyncExportParams, SyncExportResponse,
+    SyncImportKeysParams, SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse,
+    SyncRevertParams, SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind,
+    ToolOutputGone, ToolStatus, TurnOutcome, UnsteerOutcome, WorktreePruneParams,
+    WorktreePruneResponse,
 };
 
 use rho_protocol::{
@@ -320,7 +320,7 @@ impl State {
     }
 
     /// The page of saved sessions after `cursor` that `rho/session/list`
-    /// and `list_detailed` answer.
+    /// answers.
     fn saved_page(&self, cursor: Option<&str>) -> Result<SavedPage<'_>, RpcError> {
         let saved = self.saved();
         let start = match cursor.map(str::parse::<usize>) {
@@ -358,34 +358,29 @@ fn refuse(left: &mut usize, message: &str) -> Result<(), RpcError> {
     Err(RpcError::new(ErrorCode::InternalError, message))
 }
 
-/// Session `id` as a row of `rho/session/list_detailed`.
-pub(super) fn detailed(id: &str, session: &FakeSession) -> DetailedSessionSummary {
-    DetailedSessionSummary::new(
-        summary(id, session),
-        Some(session.agent.clone()),
-        session.parent.as_deref().map(SessionId::new),
-        session.mark.clone(),
-    )
-    .with_parent_address(session.parent_address.clone())
-    .with_started_by_machine(session.started_by_machine.clone())
-    .with_place(session.place.clone())
-    .with_created_at(session.created_at)
-    .with_bot_channel(session.bot_channel.clone())
-    .with_seen(session.seen)
-    .on_engine(session.engine())
-}
-
-/// What a row of `rho/session/list_detailed` says of session `id` itself.
-fn summary(id: &str, session: &FakeSession) -> SessionSummary {
-    SessionSummary {
-        session: SessionId::new(id),
-        cwd: session.cwd.clone(),
-        added_dirs: session.settings.added_dirs.clone(),
-        title: session.title.clone(),
-        first_user_message: session.first_user_message(),
-        last_user_message: None,
-        updated_at: session.updated_at,
-    }
+/// Session `id` as a row of `rho/session/list`.
+pub(super) fn summary(id: &str, session: &FakeSession) -> SessionSummary {
+    let parent = session.parent.as_deref().map(|parent| Starter::Session {
+        machine: None,
+        session: SessionId::new(parent),
+    });
+    let mut row = SessionSummary::new(
+        SessionId::new(id),
+        session.cwd.clone(),
+        session.created_at,
+        session.updated_at,
+    );
+    row.added_dirs.clone_from(&session.settings.added_dirs);
+    row.title.clone_from(&session.title);
+    row.first_user_message = session.first_user_message();
+    row.agent = Some(session.agent.clone());
+    row.engine = session.engine();
+    row.started_by = parent.or_else(|| session.started_elsewhere.clone());
+    row.mark.clone_from(&session.mark);
+    row.place.clone_from(&session.place);
+    row.seen = session.seen;
+    row.bot_channel.clone_from(&session.bot_channel);
+    row
 }
 
 fn checked_text(params: &SessionPromptParams) -> Result<String, RpcError> {
@@ -1176,7 +1171,7 @@ impl FakeSession {
                 return Err(RpcError::new(
                     ErrorCode::MethodNotFound,
                     "the fake daemon does not serve that session change",
-                ))
+                ));
             }
         }
         let options = self.settings.options();
@@ -1561,8 +1556,8 @@ impl Service for Fake {
         features
     }
 
-    fn identity(&self) -> Option<rho_protocol::DaemonIdentity> {
-        Some(self.lock().mesh.identity())
+    fn identity(&self) -> rho_protocol::DaemonIdentity {
+        self.lock().mesh.identity()
     }
 
     fn host(&self) -> &impl rho_protocol::HostService {
@@ -2118,32 +2113,6 @@ impl Service for Fake {
         Ok(self.lock().ended_background(&params))
     }
 
-    async fn list_session_background(&self) -> Result<SessionBackgroundListResponse, RpcError> {
-        let mut state = self.lock();
-        state.background_lists += 1;
-        refuse(
-            &mut state.failed_job_reads,
-            "could not list background work: database is locked",
-        )?;
-        let sessions = state
-            .sessions
-            .iter()
-            .filter(|(_, session)| !session.background.is_empty())
-            .map(|(id, session)| {
-                let work = session.background.iter().map(|work| {
-                    let mut work = work.clone();
-                    work.awaited = Some(session.awaits(&work.item));
-                    work
-                });
-                SessionBackground {
-                    session: SessionId::new(id.as_str()),
-                    work: work.collect(),
-                }
-            })
-            .collect();
-        Ok(SessionBackgroundListResponse { sessions })
-    }
-
     async fn refresh_session_commands(
         &self,
         params: rho_protocol::SessionCommandsRefreshParams,
@@ -2163,54 +2132,42 @@ impl Service for Fake {
         Ok(session.processes.read(&session.background, &params))
     }
 
-    async fn list_sessions_detailed(
+    async fn list_sessions(
         &self,
         params: SessionListParams,
-    ) -> Result<SessionListDetailedResponse, RpcError> {
+    ) -> Result<SessionListResponse, RpcError> {
         let (answer, wait) = {
             let mut state = self.lock();
-            state.detailed_lists += 1;
+            state.session_list_reads += 1;
             refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
             // The sessions started on linked machines come on the first
             // page alone.
-            let before = state.mesh.before_machine_starters;
-            let (remote, by_holder) = match params.cursor {
-                None if !before => (state.mesh.remote.clone(), state.mesh.by_holder.clone()),
-                None => (state.mesh.remote.clone(), Vec::new()),
-                Some(_) => (Vec::new(), Vec::new()),
-            };
             let is_first = params.cursor.is_none();
+            let remote = if is_first {
+                state.mesh.remote.clone()
+            } else {
+                Vec::new()
+            };
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let saved = state.saved();
                 let top = saved
                     .iter()
                     .filter(|(id, _)| is_first && state.top.contains(*id));
-                let top = top.map(|(id, session)| detailed(id, session));
-                let sessions = page
-                    .sessions
-                    .iter()
-                    .map(|(id, session)| {
-                        let mut row = detailed(id, session);
-                        let pinned =
-                            matches!(row.mark, Some(rho_protocol::SessionMark::Pinned { .. }));
-                        if state.left_channel(id, session) && !pinned {
-                            row.mark = Some(rho_protocol::SessionMark::Done {
-                                at: session.updated_at,
-                            });
-                        }
-                        row
-                    })
-                    .map(|row| {
-                        if before {
-                            row.with_started_by_machine(None)
-                        } else {
-                            row
-                        }
-                    });
-                SessionListDetailedResponse::new(sessions.collect(), page.next_cursor)
-                    .with_remote(remote)
-                    .with_remote_by_holder(by_holder)
-                    .with_top(top.collect())
+                let top = top.map(|(id, session)| summary(id, session));
+                let sessions = page.sessions.iter().map(|(id, session)| {
+                    let mut row = summary(id, session);
+                    let pinned = matches!(row.mark, Some(rho_protocol::SessionMark::Pinned { .. }));
+                    if state.left_channel(id, session) && !pinned {
+                        row.mark = Some(rho_protocol::SessionMark::Done {
+                            at: session.updated_at,
+                        });
+                    }
+                    row
+                });
+                let mut answer = SessionListResponse::new(sessions.collect(), page.next_cursor);
+                answer.remote = remote;
+                answer.top = top.collect();
+                answer
             });
             (
                 answer,
@@ -2229,8 +2186,7 @@ impl Service for Fake {
     }
 
     /// Stamps the mark with the time, as rho does, and refuses a kind it
-    /// does not know and a session that has saved nothing. A daemon from
-    /// before `list_detailed` has no marks.
+    /// does not know and a session that has saved nothing.
     async fn mark_session(
         &self,
         params: SessionMarkParams,
@@ -2249,7 +2205,6 @@ impl Service for Fake {
             ));
         }
         let at = state.mark_time();
-        let place = params.place;
         let mark = match &params.mark {
             None => None,
             Some(new) => Some(crate::SessionMark::stamp(new, at).ok_or_else(|| {
@@ -2266,11 +2221,7 @@ impl Service for Fake {
                 format!("session {} has saved nothing yet", params.session),
             ));
         }
-        // A session moved stays pinned since when it was.
-        let pinned = |mark: &_| matches!(mark, Some(rho_protocol::SessionMark::Pinned { .. }));
-        let moved = place.is_some() && pinned(&session.mark);
-        let mark = if moved { session.mark.clone() } else { mark };
-        session.remark(mark.clone(), place);
+        session.remark(mark.clone(), None);
         Ok(SessionMarkResponse::new(mark))
     }
 
@@ -2460,17 +2411,10 @@ impl Service for Fake {
         params: BrowserControlParams,
     ) -> Result<BrowserControlResponse, RpcError> {
         // As rho: a take-over may name the person's viewport, which the
-        // tabs take; a hand-back names none, and puts them back at the
-        // agent's.
-        let (driver, viewport) = match (params.driver, params.viewport) {
-            (BrowserControlDriver::User, viewport) => (BrowserDriver::User, viewport),
-            (BrowserControlDriver::Agent, None) => (BrowserDriver::Agent, None),
-            (BrowserControlDriver::Agent, Some(_)) => {
-                return Err(RpcError::new(
-                    ErrorCode::InvalidParams,
-                    "a hand-back names no viewport",
-                ));
-            }
+        // tabs take; a hand-back puts them back at the agent's.
+        let (driver, viewport) = match params.driver {
+            BrowserControlDriver::User { viewport } => (BrowserDriver::User, viewport),
+            BrowserControlDriver::Agent => (BrowserDriver::Agent, None),
             _ => {
                 return Err(RpcError::new(
                     ErrorCode::InvalidParams,
@@ -2478,7 +2422,7 @@ impl Service for Fake {
                 ));
             }
         };
-        let call = BrowserCall::Control(params.driver, params.viewport);
+        let call = BrowserCall::Control(params.driver);
         // As rho, a person's take-over of a browser that isn't running
         // starts it first, the driver unchanged, and answers once it runs.
         if driver == BrowserDriver::User && !self.lock().browser_runs(&params.session)? {
@@ -2775,27 +2719,17 @@ fn created_at(place: usize) -> u64 {
 /// session writes. A child's job says what it is to its parent, with the
 /// agent it runs as, and a session's its agent.
 pub(super) fn job_list(state: &State) -> JobListResponse {
-    let child = |session: &FakeSession| {
-        session.parent.as_ref()?;
-        let role = if session.subagent {
-            ChildRole::Delegated
-        } else {
-            ChildRole::Started
-        };
-        let child = ChildInfo::new(role).running_as(session.agent.clone(), session.engine());
-        Some(match &session.title {
-            Some(title) => child.titled(title.clone()),
-            None => child,
-        })
-    };
+    let names_child = |session: &FakeSession| session.parent.is_some();
     let listed = (state.sessions.iter()).filter(|(id, _)| !state.unlisted.contains(*id));
     let is_cut_short = |session: &FakeSession| session.at_restart == super::TurnAtRestart::CutShort;
     // rho follows a subagent's run only while it is under way.
     let is_followed = |session: &FakeSession| {
         !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
     };
-    let agent =
-        |session: &FakeSession, kind| (kind == JobKind::Session).then(|| session.agent.clone());
+    let agent = |session: &FakeSession, kind| {
+        let names = names_child(session) || kind == JobKind::Session;
+        names.then(|| session.agent.clone())
+    };
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
         kind: session.jobs.kind(),
@@ -2806,11 +2740,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         },
         workspace: session.cwd.clone(),
         // A session another started runs under that session's job.
-        parent: session.parent.as_ref().map(|p| job_id(p, 0)),
-        parent_address: session.parent_address.clone(),
-        started_by_machine: (!state.mesh.before_machine_starters)
-            .then(|| session.started_by_machine.clone())
-            .flatten(),
+        started_by: (session.parent.as_ref())
+            .map(|parent| job_id(parent, 0).into())
+            .or_else(|| session.started_elsewhere.clone()),
         bot_channel: session.bot_channel.clone(),
         grant: None,
         grant_limit: None,
@@ -2822,12 +2754,16 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
-        title: None,
+        title: session.title.clone().filter(|_| names_child(session)),
         agent: agent(session, session.jobs.kind()),
-        engine: None,
+        engine: names_child(session).then(|| session.engine()),
         worktree: session.worktree.clone(),
         worktree_stale: false,
-        child: child(session),
+        role: names_child(session).then_some(if session.subagent {
+            ChildRole::Delegated
+        } else {
+            ChildRole::Started
+        }),
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
         waiting: None,
@@ -2848,6 +2784,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
                 }
             }),
             inputs: session.inputs(),
+            background: session.awaited_background(),
         }),
     };
     let mut jobs = Vec::new();
@@ -3056,7 +2993,7 @@ impl SettingsService for Fake {
         self.lock().shared_only_here(params)
     }
 
-    async fn answer_config_schema(&self) -> Result<ConfigSchemaAnswer, RpcError> {
+    async fn config_schema(&self) -> Result<ConfigSchema, RpcError> {
         Ok(self.lock().config.schema())
     }
 
@@ -3104,9 +3041,7 @@ impl SettingsService for Fake {
         let files = &mut self.lock().hooks_files;
         let reopen = files.open_sessions.needs_reopen();
         let revision = files.set_user_file(params)?;
-        let mut answer = HooksFileSetResponse::new(revision, Vec::new());
-        answer.needs_reopen = reopen;
-        Ok(answer)
+        Ok(HooksFileSetResponse::new(revision, reopen))
     }
 
     async fn read_hooks_config(
@@ -3124,9 +3059,7 @@ impl SettingsService for Fake {
         let files = &mut self.lock().hooks_files;
         let reopen = files.open_sessions.needs_reopen();
         let revision = files.set_config(&params)?;
-        let mut answer = HooksConfigSetResponse::new(revision, Vec::new());
-        answer.needs_reopen = reopen;
-        Ok(answer)
+        Ok(HooksConfigSetResponse::new(revision, reopen))
     }
 
     async fn set_hooks_trust(

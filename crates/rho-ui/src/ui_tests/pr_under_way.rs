@@ -184,7 +184,10 @@ fn a_merge_is_of_the_heads_seen_in_every_repository() {
     ui.click("pull-request-merge-confirm");
     ui.wait_for_daemon("the merge", |fake| last_action(fake).is_some());
     let merged = last_action(ui.fake()).expect("the merge");
-    assert_eq!(merged.seen.as_deref(), Some("heads-3"));
+    assert!(matches!(
+        &merged.action,
+        ForgePullRequestAction::Merge { seen: Some(heads), .. } if heads == "heads-3"
+    ));
 }
 
 /// A link whose summary couldn't be read offers Retry, which has the
@@ -201,7 +204,12 @@ fn an_unread_link_offers_retry_where_it_can_help() {
         };
         fake.edit_pull_requests(session, |set| {
             set.linked = vec![
-                unread(20, PullRequestTrouble::NotInstalled),
+                unread(
+                    20,
+                    PullRequestTrouble::NotInstalled {
+                        host: "github.com".to_owned(),
+                    },
+                ),
                 unread(
                     21,
                     PullRequestTrouble::Paused {

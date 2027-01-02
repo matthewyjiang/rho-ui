@@ -281,7 +281,9 @@ impl FakeAuth {
         let login = self.login.take().expect("a login under way");
         self.credentials
             .insert(login.auth.to_owned(), Credential::Login);
-        login.relay.finish(LoginOutcome::Succeeded);
+        login.relay.finish(LoginOutcome::Succeeded {
+            refreshed: Vec::new(),
+        });
         login.auth
     }
 

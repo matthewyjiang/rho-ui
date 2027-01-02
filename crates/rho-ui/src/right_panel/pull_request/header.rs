@@ -346,17 +346,14 @@ impl PullRequestSurface {
 
     /// "32 files +2905 −717", which opens the changes: here, or on GitHub if
     /// they can't be read or the click asks for the browser. Without the
-    /// counts where the forge left any out: those read 0.
+    /// counts where the forge left any out.
     fn size(&self, detail: &PullRequestDetail, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if detail.counts_incomplete {
-            return None;
-        }
+        let (added, deleted) = (detail.additions?, detail.deletions?);
         let theme = cx.theme();
-        let files = match detail.changed_files {
+        let files = match detail.changed_files? {
             1 => "1 file".to_owned(),
             count => format!("{} files", grouped(count.into())),
         };
-        let (added, deleted) = (detail.additions, detail.deletions);
         let label = format!("{files}, {added} lines added, {deleted} deleted");
         let count = |sign: char, count: u32, color: Hsla| {
             div()

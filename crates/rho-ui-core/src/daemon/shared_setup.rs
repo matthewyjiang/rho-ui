@@ -136,16 +136,14 @@ impl Daemon {
             futures::try_join!(
                 self.shared_get(),
                 async {
-                    let schema = self
-                        .client
-                        .request::<methods::ConfigSchemaAnswered>(&schema);
+                    let schema = self.client.request::<methods::ConfigSchemaMethod>(&schema);
                     Ok(schema.await?)
                 },
                 self.mesh(),
             )
         };
         let (setup, schema, mesh) = self.in_time(read).await?;
-        let identity = self.info.identity().map(|identity| identity.id.clone());
+        let identity = self.info.identity().id.clone();
         Ok(Reading::new(setup, schema, identity, mesh.links))
     }
 

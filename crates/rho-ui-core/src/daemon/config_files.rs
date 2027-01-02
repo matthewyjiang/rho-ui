@@ -105,6 +105,6 @@ impl Daemon {
             .client
             .request::<methods::HooksFileSet>(&params)
             .await?;
-        Ok(OpenSessions::answered(saved.needs_reopen.as_deref()))
+        Ok(OpenSessions::answered(&saved.needs_reopen))
     }
 }

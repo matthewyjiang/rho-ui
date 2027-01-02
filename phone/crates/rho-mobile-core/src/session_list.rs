@@ -6,11 +6,11 @@
 //! desktop lists them in its Agents tab, come of the same list
 //! ([`AgentsListing`]).
 //!
-//! Each connection follows its daemon's jobs ([`follow`]) as rho-ui-core's
-//! `JobFeed` asks: refresh, list the saved sessions again when the
-//! sessions at work changed, or when a mark changed, hand both over, then
-//! wait as [`JobFeed::next_wait`] says. A read that fails keeps the list as last
-//! read, says it is stale ([`ListState::Stale`]), and is tried again.
+//! Each connection follows its daemon's jobs ([`follow`]) with rho-ui-core's
+//! `JobFeed`: list the saved sessions again when the sessions at work
+//! changed, or when a mark changed, hand both over, then wait for the next
+//! change. A list that fails keeps the sessions as last read, says it is
+//! stale ([`ListState::Stale`]), and is tried again.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -120,8 +120,8 @@ impl Sessions {
                 turn_elapsed: job.turn_elapsed(),
                 waits_since: job.waits_since(),
                 parent: job.parent().map(key),
-                parent_address: job.parent_address().cloned(),
-                started_by: job.started_by_machine().cloned(),
+                parent_address: job.parent_address(),
+                started_by: job.started_by_machine(),
                 runtime: job.runtime(),
                 updated: job.updated(),
                 asks: job.person_requests().to_vec(),
@@ -140,51 +140,31 @@ impl Sessions {
     /// started elsewhere lay over their own daemons' rows as rho-ui-core's
     /// `set_remote` merges them.
     fn set_saved(&mut self, machine: &MachineId, listing: rho_ui_core::SessionListing) {
-        let rho_ui_core::SessionListing {
-            sessions,
-            remote,
-            by_holder,
-        } = listing;
+        let rho_ui_core::SessionListing { sessions, remote } = listing;
         let key = |id: &SessionId| SessionKey::new(machine.clone(), id.clone());
-        let mut remote: Vec<_> = remote
+        let unix = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
+        let remote: Vec<_> = remote
             .into_iter()
-            .map(|session| {
+            .filter_map(|session| {
                 let there = self.list.machine_of(&session.address.machine);
-                RemoteSession {
+                Some(RemoteSession {
+                    by: StartedBy::on(machine, &session.started_by)?,
                     workspace: self.workspaces.index(&there, &session.cwd),
-                    by: StartedBy::Session(key(&SessionId::from(session.parent.clone()))),
-                    machine: Arc::from(session.machine.as_str()),
-                    title: session.title.as_deref().map(Arc::from),
-                    updated: i64::try_from(session.updated_at).unwrap_or(i64::MAX),
-                    detached_since: session
-                        .detached_since
-                        .map(|since| i64::try_from(since).unwrap_or(i64::MAX)),
+                    machine: session.machine.into(),
+                    title: session.title.map(Into::into),
+                    updated: unix(session.updated_at),
+                    detached_since: session.detached_since.map(unix),
                     address: session.address,
                     cwd: session.cwd,
-                }
+                })
             })
             .collect();
-        remote.extend(by_holder.into_iter().map(|session| {
-            let there = self.list.machine_of(&session.address.machine);
-            RemoteSession {
-                workspace: self.workspaces.index(&there, &session.cwd),
-                by: StartedBy::Holder(session.holder.into()),
-                machine: session.machine.into(),
-                title: session.title.map(Into::into),
-                updated: i64::try_from(session.updated_at).unwrap_or(i64::MAX),
-                detached_since: session
-                    .detached_since
-                    .map(|x| i64::try_from(x).unwrap_or(i64::MAX)),
-                address: session.address,
-                cwd: session.cwd,
-            }
-        }));
         self.list.set_remote(machine, remote);
         let saved = sessions
             .into_iter()
             .map(|session| SavedSession {
                 place: session.place().cloned(),
-                created: session.created(),
+                created: Some(session.created()),
                 id: key(session.id()),
                 workspace: self.workspaces.index(machine, session.cwd()),
                 added: (session.added_dirs().iter())
@@ -195,8 +175,8 @@ impl Sessions {
                 updated: i64::try_from(session.updated_at()).unwrap_or(i64::MAX),
                 mark: session.mark(),
                 parent: session.parent().map(key),
-                parent_address: session.parent_address().cloned(),
-                started_by: session.started_by_machine().cloned(),
+                parent_address: session.parent_address(),
+                started_by: session.started_by_machine(),
                 kind: session.agent().map_or(Kind::Session, Kind::of),
                 runtime: session.runtime(),
                 agent: session.agent().map(str::to_owned),
@@ -402,13 +382,10 @@ impl Sessions {
     /// starter by the daemon that one names, a session it started for an
     /// outside agent names it as it named itself ([`ListRow::origin`]),
     /// and every folder of `machine` is asked about again.
-    pub(crate) fn connected(&mut self, machine: &str, daemon: Option<&DaemonIdentity>) {
+    pub(crate) fn connected(&mut self, machine: &str, daemon: &DaemonIdentity) {
         let machine = MachineId::from(machine);
-        if let Some(daemon) = daemon {
-            self.list.name_daemon(&daemon.id, &daemon.name);
-        }
-        self.list
-            .set_daemon(&machine, daemon.map(|daemon| &daemon.id));
+        self.list.name_daemon(&daemon.id, &daemon.name);
+        self.list.set_daemon(&machine, Some(&daemon.id));
         self.workspaces.ask_anew(&machine);
         // What an earlier connection read went with it, as on the desktop:
         // this one's first list answers afresh.

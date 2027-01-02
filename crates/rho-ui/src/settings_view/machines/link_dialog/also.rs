@@ -82,7 +82,7 @@ impl Join {
         };
         let links = &view.machines.links;
         links.daemon(via, cx)?;
-        let newcomer_id = links.daemon(newcomer, cx)?.info().identity()?.id.clone();
+        let newcomer_id = links.daemon(newcomer, cx)?.info().identity().id.clone();
         let others: Vec<Other> = others
             .into_iter()
             .filter(|link| link.machine != newcomer_id)

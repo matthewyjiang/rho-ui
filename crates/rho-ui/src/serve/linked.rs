@@ -94,8 +94,8 @@ struct Unkept {
 /// What a code got: a key that opened a connection.
 struct Paired {
     key: BridgeToken,
-    /// The daemon it opened, from rho 3.16 on.
-    daemon: Option<DaemonId>,
+    /// The daemon it opened.
+    daemon: DaemonId,
     trusted: Vec<LocalNetwork>,
 }
 
@@ -329,17 +329,15 @@ impl Linked {
         let taken = |id: &str| machines.iter().any(|machine| machine.id.as_str() == id);
         let known = self.shared.known_daemons();
         let known = known.iter().any(|(machine, known)| {
-            Some(known) == daemon.as_ref() && (machine.is_local() || taken(machine.as_str()))
+            known == daemon && (machine.is_local() || taken(machine.as_str()))
         });
         if known {
             return Ok(Listed::Already);
         }
-        let id = match &daemon {
-            Some(daemon) if !taken(daemon.as_str()) => MachineId::remote(daemon.as_str()),
-            Some(_) => return Ok(Listed::Already),
-            None if code.name.is_empty() => MachineId::new_remote(&code.address.host(), taken),
-            None => MachineId::new_remote(&code.name, taken),
-        };
+        if taken(daemon.as_str()) {
+            return Ok(Listed::Already);
+        }
+        let id = MachineId::remote(daemon.as_str());
         // One of a machine that had this ID before may be left.
         self.forget(id.token_account(&code.address)).await?;
         self.keep(&id, &code.address, key.clone()).await?;
@@ -485,7 +483,7 @@ impl Linked {
         let known = known
             .map(|(_, daemon)| daemon)
             .or_else(|| DaemonId::new(id.as_str()).ok());
-        if known.is_some() && known != paired.daemon {
+        if known.as_ref().is_some_and(|known| *known != paired.daemon) {
             *unkept = None;
             let there = self.end_new(&code, paired).await;
             return Err(LinkedProblem::OtherMachine(there));
@@ -682,7 +680,7 @@ impl Linked {
         let connecting = Daemon::connect(DaemonTarget::Bridge(target));
         let (_, connected) = tokio::join!(OptionFuture::from(ending), connecting);
         let (daemon, _events) = connected.map_err(problem)?;
-        let identity = daemon.info().identity().map(|identity| identity.id.clone());
+        let identity = daemon.info().identity().id.clone();
         daemon.close();
         Ok(Paired {
             key,

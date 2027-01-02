@@ -167,7 +167,7 @@ pub(super) fn missing_item(
 ) -> SettingItem {
     let scope = match file.scope {
         HooksFileScope::User => "user",
-        HooksFileScope::Project => "project",
+        HooksFileScope::Project { .. } => "project",
         _ => "other",
     };
     let id = |part: &str| SharedString::from(format!("hook-wrong-{part}{scope}-{ix}"));
@@ -276,7 +276,7 @@ fn bare(id: &str) -> &str {
 /// Whose the hooks of `file` are.
 fn owner(file: &HooksFile) -> &'static str {
     match file.scope {
-        HooksFileScope::Project => "This project",
+        HooksFileScope::Project { .. } => "This project",
         _ => "Just you",
     }
 }

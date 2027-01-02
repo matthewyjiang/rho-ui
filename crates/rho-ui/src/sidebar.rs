@@ -793,14 +793,14 @@ impl SidebarView {
                         parent: session
                             .parent()
                             .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
-                        parent_address: session.parent_address().cloned(),
-                        started_by: session.started_by_machine().cloned(),
+                        parent_address: session.parent_address(),
+                        started_by: session.started_by_machine(),
                         kind: session.agent().map_or(Kind::Session, Kind::of),
                         runtime: session.runtime(),
                         agent: session.agent().map(str::to_owned),
                         mark: session.mark(),
                         place: session.place().cloned(),
-                        created: session.created(),
+                        created: Some(session.created()),
                     }
                 })
                 .collect();
@@ -813,39 +813,23 @@ impl SidebarView {
                 cx,
             );
             let unix = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
-            let mut remote: Vec<RemoteSession> = listing
+            let remote: Vec<RemoteSession> = listing
                 .remote
                 .into_iter()
-                .map(|session| {
+                .filter_map(|session| {
                     let there = list.machine_of(&session.address.machine);
-                    RemoteSession {
+                    Some(RemoteSession {
+                        by: StartedBy::on(machine, &session.started_by)?,
                         workspace: workspaces.index(&Place::new(there, &session.cwd), cx),
-                        by: StartedBy::Session(SessionKey::new(
-                            machine.clone(),
-                            session.parent.into(),
-                        )),
                         machine: session.machine.into(),
                         title: session.title.map(Into::into),
                         updated: unix(session.updated_at),
                         detached_since: session.detached_since.map(unix),
                         address: session.address,
                         cwd: session.cwd,
-                    }
+                    })
                 })
                 .collect();
-            remote.extend(listing.by_holder.into_iter().map(|session| {
-                let there = list.machine_of(&session.address.machine);
-                RemoteSession {
-                    workspace: workspaces.index(&Place::new(there, &session.cwd), cx),
-                    by: StartedBy::Holder(session.holder.into()),
-                    machine: session.machine.into(),
-                    title: session.title.map(Into::into),
-                    updated: unix(session.updated_at),
-                    detached_since: session.detached_since.map(unix),
-                    address: session.address,
-                    cwd: session.cwd,
-                }
-            }));
             (saved, remote)
         });
         self.list.keep_changed(changed, deleted, &mut saved);
@@ -983,8 +967,8 @@ impl SidebarView {
                     parent: job
                         .parent()
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
-                    parent_address: job.parent_address().cloned(),
-                    started_by: job.started_by_machine().cloned(),
+                    parent_address: job.parent_address(),
+                    started_by: job.started_by_machine(),
                     kind: job.kind(),
                     runtime: job.runtime(),
                     updated: job.updated(),

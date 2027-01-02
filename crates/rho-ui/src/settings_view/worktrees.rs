@@ -26,7 +26,7 @@ use gpui_kit::{
     App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, Subscription,
     WeakEntity, Window,
 };
-use rho_ui_core::{WorktreeContents, WorktreeFolder, WorktreeVerdict};
+use rho_ui_core::{WorktreeContents, WorktreeFolder};
 
 use super::{
     described, narrow::Front, navigation::refresh_button, nothing, unreachable_section,
@@ -334,14 +334,9 @@ impl SettingsView {
 
 /// How many of `folders` a prune removes.
 fn count_merged(folders: &[WorktreeFolder]) -> usize {
-    let is_merged = |folder: &&WorktreeFolder| {
-        matches!(
-            &folder.contents,
-            WorktreeContents::Worktree {
-                verdict: WorktreeVerdict::Merged { .. },
-                ..
-            }
-        )
+    let is_merged = |folder: &&WorktreeFolder| match &folder.contents {
+        WorktreeContents::Worktree { verdict, .. } => verdict.removes(),
+        _ => false,
     };
     folders.iter().filter(is_merged).count()
 }

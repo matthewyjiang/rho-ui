@@ -116,7 +116,7 @@ impl ChannelRow {
         let bots = self.bots.read(cx);
         let identity = |machine: &MachineId| {
             let daemon = bots.daemon(machine)?;
-            Some(daemon.info().identity()?.id.clone())
+            Some(daemon.info().identity().id.clone())
         };
         let own = identity(&self.key.machine);
         let machines = self.machines.read(cx);

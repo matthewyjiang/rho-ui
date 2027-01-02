@@ -47,9 +47,9 @@ use rho_protocol::{
     },
     AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
     RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
-    RuntimeModels, RuntimeOption, RuntimeOptionValue, SeenRuntimeOptions, SessionCapability,
-    SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError, TurnErrorKind,
-    TurnOutcome,
+    RuntimeModels, RuntimeOption, RuntimeOptionValue, RuntimeUnavailable, SeenRuntimeOptions,
+    SessionCapability, SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError,
+    TurnErrorKind, TurnOutcome,
 };
 
 use super::{DevinOptions, FakeDaemon, FakeSession, Settings, State, Turn};
@@ -396,17 +396,17 @@ fn runtime_list(
     // rho lists them whether or not the machine runs Claude Code.
     let claude = RuntimeInfo::new(
         AgentRuntime::ClaudeCli,
-        claude_missing.map(str::to_owned),
+        claude_missing
+            .map(|why| RuntimeUnavailable::new(why, claude_install.map(RuntimeInstall::new))),
         RuntimeModels::Static {
             models: claude_models(),
             default: claude_default(),
         },
-    )
-    .with_install(claude_install.map(RuntimeInstall::new));
+    );
     let antigravity = match antigravity {
         Antigravity::Missing => RuntimeInfo::new(
             AgentRuntime::Antigravity,
-            Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
+            Some(RuntimeUnavailable::new(ANTIGRAVITY_UNAVAILABLE, None)),
             RuntimeModels::Unlisted,
         ),
         Antigravity::Unlisted | Antigravity::ProbeFails => {
@@ -446,7 +446,8 @@ fn runtime_list(
             seen_at: 1_767_225_600,
         },
     };
-    let devin_missing = (devin == DevinOptions::Missing).then(|| DEVIN_UNAVAILABLE.to_owned());
+    let devin_missing =
+        (devin == DevinOptions::Missing).then(|| RuntimeUnavailable::new(DEVIN_UNAVAILABLE, None));
     let mut devin_info =
         RuntimeInfo::new(AgentRuntime::Devin, devin_missing, devin_models).with_preview(true);
     if let Some(options) = devin.listed() {
@@ -830,7 +831,7 @@ impl State {
                 FakeInstall::Works => ClaudeAdapter::Found,
                 FakeInstall::WithoutNode => ClaudeAdapter::WithoutNode,
                 FakeInstall::Fails(why) => {
-                    return Err(RpcError::new(ErrorCode::HostCallFailed, why.clone()))
+                    return Err(RpcError::new(ErrorCode::HostCallFailed, why.clone()));
                 }
             };
         }

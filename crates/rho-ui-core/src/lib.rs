@@ -114,19 +114,19 @@ pub use daemon::{
     BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Connection,
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
     DaemonTarget, Detached, DeviceError, DiscordPicture, During, Enablement, Excerpt, ExcerptRole,
-    FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
-    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
-    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
-    McpServeWebhook, Mesh, MeshError, OpenSessions, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError,
-    PullRequestError, PushError, Report, ReportError, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep,
-    ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, SetupSubmit, Start,
-    SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch,
-    VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
+    FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange, GrantWorkspaces,
+    HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, KeyThere, LeftSecret,
+    LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal,
+    Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpReturn,
+    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
+    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
+    Mesh, MeshError, OpenSessions, OpenWith, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
+    PushError, Report, ReportError, ResourceAttachment, RestartCost, RevokedEverywhere,
+    RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep, ServiceState, SessionId,
+    SessionListing, SessionMark, SessionSummary, SetupSubmit, Start, SurfaceActionError, TableRead,
+    TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -247,15 +247,15 @@ pub use rho_protocol::{
     SetupMethod, SetupPurpose, StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 /// Which daemon a machine runs ([`DaemonInfo::identity`]), how a session
-/// anywhere in the machines a person linked is named, a session another
-/// machine's sessions started there ([`SessionListing::remote`]), one an
-/// outside agent of another machine's started there
-/// ([`SessionListing::by_holder`], [`SessionSummary::started_by_machine`]),
+/// anywhere in the machines a person linked is named, a session this
+/// machine's sessions or outside agents started on another
+/// ([`SessionListing::remote`]), the machine an outside agent started one
+/// from ([`SessionSummary::started_by_machine`]),
 /// and how a link between two machines is doing ([`MachineLink::state`]),
 /// as rho-protocol has them.
 pub use rho_protocol::{
-    AwayReason, DaemonId, DaemonIdentity, HolderRemoteSession, LinkState, MachineStarter,
-    RemoteSessionSummary, SessionAddress,
+    AwayReason, DaemonId, DaemonIdentity, LinkState, MachineStarter, RemoteSessionSummary,
+    SessionAddress,
 };
 /// The machine's bot, as [`Daemon::bot`] reads it and its sibling methods
 /// change it, as rho-protocol has it.
@@ -337,7 +337,7 @@ pub use rho_protocol::{
 /// reads them for Settings' Edit, as rho-protocol has them.
 pub use rho_protocol::{
     HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
-    McpProbeOutcome, McpServerEntry,
+    McpProbeOutcome, McpServerEntry, McpToolInfo,
 };
 /// The global instructions, prompt templates and per-model prompts, as
 /// [`Daemon::instructions_file`], [`Daemon::prompt_templates`] and

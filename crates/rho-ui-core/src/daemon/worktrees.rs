@@ -62,8 +62,8 @@ impl Daemon {
 
     /// Removes each session worktree that is clean, merged and unused, keeping
     /// its branch. Reports every one that was on disk: those reported
-    /// [`WorktreeVerdict::Merged`](rho_protocol::WorktreeVerdict::Merged) are
-    /// gone.
+    /// merged ([`WorktreeVerdict::removes`](rho_protocol::WorktreeVerdict::removes))
+    /// are gone.
     ///
     /// # Errors
     ///

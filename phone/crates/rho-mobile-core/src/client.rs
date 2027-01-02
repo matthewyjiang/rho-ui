@@ -3296,13 +3296,11 @@ impl MachineLink {
                 return;
             }
             if let Some(entry) = machines.entries.get_mut(&machine.id) {
-                entry.daemon_id = identity.map(|id| id.id.clone());
+                entry.daemon_id = Some(identity.id.clone());
             }
-            if let Some(identity) = identity {
-                machines
-                    .known_daemons
-                    .insert(machine.id.clone(), identity.id.clone());
-            }
+            machines
+                .known_daemons
+                .insert(machine.id.clone(), identity.id.clone());
             machines.sessions.connected(&machine.id, identity);
             if machines
                 .bots

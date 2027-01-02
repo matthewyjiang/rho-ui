@@ -439,8 +439,8 @@ fn restart_stopped(ui: &mut Harness, key: &SessionKey) {
         if driver == BrowserDriver::Agent {
             ui.wait_for_daemon("the agent has control again", |fake| {
                 actions(fake).ends_with(&[
-                    BrowserCall::Control(BrowserControlDriver::User, None),
-                    BrowserCall::Control(BrowserControlDriver::Agent, None),
+                    BrowserCall::Control(BrowserControlDriver::User { viewport: None }),
+                    BrowserCall::Control(BrowserControlDriver::Agent),
                 ])
             });
         }
@@ -745,6 +745,13 @@ fn actions(fake: &FakeDaemon) -> Vec<BrowserCall> {
         .collect()
 }
 
+/// The call that takes the browser over, its tabs at `page`'s size.
+fn taken_over(page: BrowserViewport) -> BrowserCall {
+    BrowserCall::Control(BrowserControlDriver::User {
+        viewport: Some(page),
+    })
+}
+
 /// The sizes the person's view asked the tabs for with
 /// `rho/browser/viewport`, in order.
 fn sizes(fake: &FakeDaemon) -> Vec<BrowserViewport> {
@@ -1014,10 +1021,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     );
 
     let page = take_over(&mut ui);
-    assert_eq!(
-        actions(ui.fake()),
-        vec![BrowserCall::Control(BrowserControlDriver::User, Some(page))]
-    );
+    assert_eq!(actions(ui.fake()), vec![taken_over(page)]);
     let frame = ui.bounds_of("browser-frame");
     let scale = f64::from(frame.size.width.as_f32()) / f64::from(page.width);
     let (x, y) = middle(page);
@@ -1163,10 +1167,7 @@ fn tab_reaches_the_persons_page_and_leaves_the_agents() {
 fn a_persons_tabs_take_the_panels_size() {
     let (mut ui, _) = browse("browser-sized");
     let page = take_over(&mut ui);
-    assert_eq!(
-        ui.fake().browser_calls(),
-        [BrowserCall::Control(BrowserControlDriver::User, Some(page))]
-    );
+    assert_eq!(ui.fake().browser_calls(), [taken_over(page)]);
     assert!(page.height > page.width, "a tall, narrow panel: {page:?}");
     check_fills(&mut ui);
     park_pointer(&mut ui);
@@ -1207,7 +1208,7 @@ fn a_persons_tabs_take_the_panels_size() {
     wait_for_page_at(&mut ui, BrowserViewport::new(1280, 800));
     assert_eq!(
         ui.fake().browser_calls().last(),
-        Some(&BrowserCall::Control(BrowserControlDriver::Agent, None))
+        Some(&BrowserCall::Control(BrowserControlDriver::Agent))
     );
     let (bounds, _) = frame_box(&mut ui);
     let frame = ui.bounds_of("browser-frame");
@@ -1328,7 +1329,7 @@ fn a_person_drives_the_address_and_the_tabs() {
     assert_eq!(
         actions(ui.fake()),
         vec![
-            BrowserCall::Control(BrowserControlDriver::User, Some(page)),
+            taken_over(page),
             BrowserCall::Navigate(
                 tab("tab-1"),
                 BrowserDestination::Url {
@@ -1578,7 +1579,7 @@ fn opens_a_page(name: &'static str, state: Option<BrowserState>) {
     ui.wait_for_daemon("the page in a new tab", |fake| {
         actions(fake)
             == [
-                BrowserCall::Control(BrowserControlDriver::User, Some(asked)),
+                taken_over(asked),
                 BrowserCall::Tab(BrowserTabAction::New),
                 BrowserCall::Navigate("tab-1".into(), url.clone()),
             ]

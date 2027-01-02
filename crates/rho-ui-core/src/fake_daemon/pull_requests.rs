@@ -269,7 +269,7 @@ impl State {
                 return Err(RpcError::new(
                     ErrorCode::InvalidParams,
                     "the fake daemon shows no such target",
-                ))
+                ));
             }
         };
         self.pull_requests
@@ -551,9 +551,9 @@ fn widgets(pictures: &str) -> PullRequestDetail {
     "feature".clone_into(&mut detail.head);
     "main".clone_into(&mut detail.base);
     PULL_REQUEST_BODY.clone_into(&mut detail.body);
-    detail.additions = 10;
-    detail.deletions = 2;
-    detail.changed_files = 3;
+    detail.additions = Some(10);
+    detail.deletions = Some(2);
+    detail.changed_files = Some(3);
     detail.review = PullRequestReview::Approved;
     detail.mergeable = PullRequestMergeable::Clean;
     detail.merge_methods = vec![
