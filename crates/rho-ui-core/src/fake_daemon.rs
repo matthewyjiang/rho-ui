@@ -554,11 +554,10 @@ pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};
 use runtimes::ClaudeAdapter;
 pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
-pub use secrets::StoredSecretCopies;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 use shared::FakeShared;
-pub use shared::{FileTrouble, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
+pub use shared::{FileTrouble, COMPACT_TARGET, COMPACT_THRESHOLD};
 use started::StartedChoice;
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use triggers::TriggerMethods;
@@ -830,9 +829,6 @@ pub struct Script {
     pub configured: ConfiguredMethods,
     /// Which MCP servers its `config.toml` starts with.
     pub mcp_config: McpConfigSeed,
-    /// Whether an MCP server's stored secrets copy with it, or the daemon
-    /// is from before that.
-    pub stored_secret_copies: StoredSecretCopies,
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
@@ -892,9 +888,6 @@ pub struct Script {
     /// Whether the daemon lists skills and changes the user's, or is from
     /// before that.
     pub skills: SkillMethods,
-    /// Whether the daemon can keep its settings the same as other machines',
-    /// or is from before that.
-    pub shared_settings: SharedSettings,
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
@@ -4862,9 +4855,8 @@ struct State {
     mesh: mesh::FakeMesh,
     /// The settings it shares with them.
     shared: FakeShared,
-    /// What it says of its machine's `rho mcp serve`; `None` for a daemon
-    /// from before `rho/mcp/get`.
-    mcp_serve: Option<rho_protocol::McpGetResponse>,
+    /// What it says of its machine's `rho mcp serve`.
+    mcp_serve: rho_protocol::McpGetResponse,
     /// Restart as the next prompt arrives; see
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
@@ -5069,7 +5061,7 @@ impl State {
             hooks_files: FakeHooksFiles::default(),
             global_files: global_files::FakeGlobalFiles::new(&script),
             skills: skills::FakeSkills::new(&script),
-            secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
+            secrets: FakeSecrets::new(script.mcp_config),
             models: watch::Sender::new(Arc::new(first_models(script.conversation_model))),
             model_refresh: models::FakeModelRefresh::default(),
             limits: limits::Limits::default(),
@@ -5089,8 +5081,8 @@ impl State {
             commands: commands::FakeCommands::new(&script),
             devices: devices::FakeDevices::new(script.devices),
             mesh: mesh::FakeMesh::new(),
-            shared: FakeShared::new(script.shared_settings),
-            mcp_serve: None,
+            shared: FakeShared::new(),
+            mcp_serve: rho_protocol::McpGetResponse::new(Vec::new(), Vec::new(), Vec::new()),
             restart_at_prompt: false,
             version: script.host.version().to_owned(),
         };

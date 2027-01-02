@@ -763,21 +763,12 @@ pub struct LeftSecrets {
     pub server: String,
     /// The secrets' names, never none.
     pub names: Vec<String>,
-    /// Why they don't come.
-    pub because: LeftBecause,
+    /// The source, by name, which has no value stored for them.
+    pub unset_on: String,
     /// Where the copied server points, for people, unless the target's own
     /// server of its name is known to run just the same: a value the target
     /// has stored under one of the names goes there from then on.
     pub goes_to: Option<String>,
-}
-
-/// Why a copy leaves a server's stored secrets behind.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LeftBecause {
-    /// The rho of these machines, by name, is too old to copy them.
-    TooOld(Vec<String>),
-    /// The source, by name, has no value stored for them.
-    NoValue(String),
 }
 
 /// An MCP server as the daemon reads it: its entry, without `headers` and

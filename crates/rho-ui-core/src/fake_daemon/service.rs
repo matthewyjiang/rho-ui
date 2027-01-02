@@ -92,7 +92,6 @@ use super::{
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity},
-    secrets::StoredSecretCopies,
     shell_card, shell_output,
     started::StartedChange,
     steers, surface,
@@ -1601,9 +1600,6 @@ impl Service for Fake {
     fn features(&self) -> BTreeSet<DaemonFeature> {
         let state = self.lock();
         let mut features = BTreeSet::new();
-        if state.limits.answer.is_some() {
-            features.insert(DaemonFeature::DeviceLimits);
-        }
         features.extend(state.guest_features());
         if matches!(state.exports, super::export::Exports::Held) {
             features.insert(DaemonFeature::SessionExport);
@@ -1633,9 +1629,6 @@ impl Service for Fake {
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
-        if state.secrets.copies == StoredSecretCopies::Served {
-            features.insert(DaemonFeature::StoredMcpSecrets);
-        }
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
@@ -1653,12 +1646,6 @@ impl Service for Fake {
         }
         if state.devices.methods == DeviceMethods::Served {
             features.insert(DaemonFeature::Push);
-        }
-        if state.shared.methods == super::SharedSettings::Served {
-            features.insert(DaemonFeature::SharedSetup);
-        }
-        if state.mcp_serve.is_some() {
-            features.insert(DaemonFeature::McpStatus);
         }
         features
     }
@@ -3197,7 +3184,7 @@ impl SettingsService for Fake {
             service.answer_holds.of(Answers::SharedReadAnswers).arrive()
         };
         hold::released(wait).await?;
-        read
+        Ok(read)
     }
 
     async fn shared_start(&self, _: SharedStartParams) -> Result<SharedSetup, RpcError> {

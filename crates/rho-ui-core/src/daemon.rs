@@ -598,12 +598,6 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::HostFsWrite)
     }
 
-    /// Whether an MCP server's stored secrets can be sealed from it and to
-    /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
-    pub(crate) fn copies_stored_secrets(&self) -> bool {
-        self.features.contains(&DaemonFeature::StoredMcpSecrets)
-    }
-
     /// Whether it chooses the forge that serves a pull request's host
     /// (`forges`, rho 3.29 on): it serves [`crate::Host::forges`] and
     /// [`crate::Host::act_on_pull_request`], and says what can be done to

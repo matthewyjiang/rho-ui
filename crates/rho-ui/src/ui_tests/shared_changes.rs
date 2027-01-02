@@ -6,8 +6,8 @@
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
-        Compaction, FileTrouble, PermissionClassifier, SharedSettings, COMPACT_TARGET,
-        COMPACT_THRESHOLD, PERMISSION_CLASSIFIER,
+        Compaction, FileTrouble, PermissionClassifier, COMPACT_TARGET, COMPACT_THRESHOLD,
+        PERMISSION_CLASSIFIER,
     },
     shared_setup::{
         sync, use_on, Answer, Comparison, Daemons, Machine, Overview, Reach, Shared, Wanted,
@@ -64,10 +64,7 @@ fn sync_all(fakes: &[(&str, &FakeDaemon)], answer: Answer) {
 
 /// Two machines in Supervised that sync, with nothing left to settle.
 fn two_that_sync() -> (FakeDaemon, FakeDaemon) {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     local.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
     local.link_with(&node0);
     node0.link_with(&local);
@@ -289,7 +286,7 @@ fn a_change_for_all_spares_an_override_until_it_is_removed() {
 #[test]
 fn a_change_for_all_is_pending_on_a_machine_that_is_away() {
     let (local, node0) = two_that_sync();
-    let lab = machine(SharedSettings::Served);
+    let lab = machine();
     local.link_with(&lab);
     node0.link_with(&lab);
     let fleet = [("workstation", &local), ("node0", &node0), ("lab", &lab)];
@@ -363,13 +360,13 @@ fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
 /// it was read again.
 #[test]
 fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
-    let node0 = machine(SharedSettings::Served);
+    let node0 = machine();
     node0.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
     futures::executor::block_on(async {
         let (daemon, _events) = Daemon::connect(node0.target()).await.expect("it connects");
         daemon.start_sharing().await.expect("it starts");
     });
-    let local = machine(SharedSettings::Served);
+    let local = machine();
     let mut ui = open("shared-unanswered", local, &[("node0", Some(&node0))]);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Agents");
@@ -414,10 +411,7 @@ fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
 /// it already: the one that shares another mode, and is unread, would get it.
 #[test]
 fn bypass_is_asked_about_while_the_machine_it_changes_is_unread() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     local.link_with(&node0);
     node0.link_with(&local);
@@ -457,7 +451,7 @@ fn bypass_is_asked_about_while_the_machine_it_changes_is_unread() {
 #[test]
 fn a_machine_that_joined_with_another_value_is_asked_about() {
     let (local, node0) = two_that_sync();
-    let lab = machine(SharedSettings::Served);
+    let lab = machine();
     lab.edit_agent_setting(PERMISSION_MODE, mode("plan"));
     local.link_with(&lab);
     node0.link_with(&lab);
@@ -519,10 +513,7 @@ fn a_machine_that_cannot_say_what_it_has_takes_no_change() {
 /// don't list it: removing an override beside it may count as agreeing to it.
 #[test]
 fn a_shared_mode_the_settings_do_not_list_is_shown() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     local.edit_agent_setting(PERMISSION_MODE, mode("unheard"));
     node0.edit_agent_setting(PERMISSION_MODE, mode("unheard"));
     local.link_with(&node0);
@@ -591,11 +582,7 @@ fn a_machine_keeps_a_setting_of_its_own() {
 /// anew, it opens on all machines.
 #[test]
 fn the_page_does_not_turn_as_machines_come_and_go() {
-    let (local, node0, lab) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0, lab) = (machine(), machine(), machine());
     node0.link_with(&lab);
     lab.link_with(&node0);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
@@ -726,7 +713,7 @@ fn a_conflict_is_settled_by_the_value_picked() {
 #[test]
 fn a_conflict_also_offers_what_a_machine_joined_with() {
     let (local, node0) = two_that_sync();
-    let lab = machine(SharedSettings::Served);
+    let lab = machine();
     lab.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(60));
     local.link_with(&lab);
     node0.link_with(&lab);
@@ -762,7 +749,7 @@ fn a_conflict_also_offers_what_a_machine_joined_with() {
 /// of their values: Rho doesn't say that it is there, so neither can the page.
 #[test]
 fn settling_a_conflict_spares_an_override_the_page_cannot_name() {
-    let fakes = [(); 3].map(|()| machine(SharedSettings::Served));
+    let fakes = [(); 3].map(|()| machine());
     let [local, node0, lab] = &fakes;
     for fake in &fakes {
         fake.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
@@ -822,7 +809,6 @@ fn model(model: &str) -> SettingValue {
 /// A machine in Supervised whose settings list the permission classifier.
 fn classified(classifier: Option<&str>) -> FakeDaemon {
     let fake = FakeDaemon::start(Script {
-        shared_settings: SharedSettings::Served,
         permission_classifier: PermissionClassifier::Listed,
         ..Script::default()
     });
@@ -1166,10 +1152,7 @@ fn an_effect_the_app_cannot_name_cannot_be_approved() {
 /// a person saw what changes where.
 #[test]
 fn a_separate_setting_asks_before_it_is_shared() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     node0.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
     local.link_with(&node0);
     let fleet = [("workstation", &local), ("node0", &node0)];
@@ -1196,10 +1179,7 @@ fn a_separate_setting_asks_before_it_is_shared() {
 /// Two machines that keep the compaction group separately, as they start
 /// compacting at different points.
 fn two_that_differ() -> (FakeDaemon, FakeDaemon) {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     node0.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
     local.link_with(&node0);
     node0.link_with(&local);
@@ -1230,7 +1210,7 @@ fn enter_percent(ui: &mut Harness, setting: &str, target: &str) {
 /// daemon is stopped by [`open_without_lab`].
 fn two_that_keep_theirs() -> [FakeDaemon; 3] {
     let (local, node0) = two_that_differ();
-    let lab = machine(SharedSettings::Served);
+    let lab = machine();
     local.link_with(&lab);
     node0.link_with(&lab);
     let fleet = [("workstation", &local), ("node0", &node0), ("lab", &lab)];
@@ -1449,7 +1429,7 @@ fn a_value_no_machine_would_use_is_not_shared() {
     let (local, node0) = two_that_differ();
     override_elsewhere(&local, COMPACT_THRESHOLD, SettingValue::Integer(60));
     override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(75));
-    let lab = machine(SharedSettings::Served);
+    let lab = machine();
     local.link_with(&lab);
     node0.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab", Some(&lab))];
@@ -1569,7 +1549,6 @@ fn a_value_kept_while_the_question_is_open_is_not_shared() {
 fn a_reset_to_bypass_says_what_it_allows() {
     let machine = || {
         FakeDaemon::start(Script {
-            shared_settings: SharedSettings::Served,
             default_mode: Some("bypass"),
             ..Script::default()
         })
@@ -1618,7 +1597,6 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     const LINE: &str = "setting-compaction.compact_threshold_percent-line-0";
     let automatic = || {
         FakeDaemon::start(Script {
-            shared_settings: SharedSettings::Served,
             compaction: Compaction::Automatic,
             ..Script::default()
         })

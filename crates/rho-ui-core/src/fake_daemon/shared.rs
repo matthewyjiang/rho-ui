@@ -33,20 +33,6 @@ pub const COMPACT_THRESHOLD: &str = "compaction.compact_threshold_percent";
 /// The other setting of [`COMPACT_THRESHOLD`]'s group, always under it.
 pub const COMPACT_TARGET: &str = "compaction.compact_target_percent";
 
-/// Whether the fake daemon can keep its settings the same as other
-/// machines'.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SharedSettings {
-    /// As a daemon from before shared settings.
-    #[default]
-    Missing,
-    /// As rho 3.33: it names `shared_setup`, and has the settings
-    /// [`COMPACT_THRESHOLD`], [`COMPACT_TARGET`], the questionnaire's
-    /// timeout and where worktrees start. Needs a [`super::Script::mesh`],
-    /// for the machine's id.
-    Served,
-}
-
 /// What keeps the fake daemon from reading `config.toml` for
 /// `rho/shared/*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +45,6 @@ pub enum FileTrouble {
 
 #[derive(Debug)]
 pub(super) struct FakeShared {
-    pub(super) methods: SharedSettings,
     active: Option<Active>,
     /// The linked machines that said last that they share, whether or not
     /// this one does.
@@ -305,9 +290,8 @@ impl Item {
 }
 
 impl FakeShared {
-    pub(super) fn new(methods: SharedSettings) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            methods,
             active: None,
             peers: BTreeMap::new(),
             stops: Vec::new(),
@@ -468,19 +452,8 @@ impl FakeShared {
 }
 
 impl State {
-    fn shared_methods(&self) -> Result<(), RpcError> {
-        match self.shared.methods {
-            SharedSettings::Served => Ok(()),
-            SharedSettings::Missing => Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "no shared settings",
-            )),
-        }
-    }
-
     /// `config.toml` as every call but `get` needs it.
     fn shared_file(&self) -> Result<(), RpcError> {
-        self.shared_methods()?;
         match self.shared.trouble {
             None => Ok(()),
             Some(FileTrouble::BeingSaved) => Err(RpcError::new(
@@ -494,10 +467,9 @@ impl State {
         }
     }
 
-    pub(super) fn shared_get(&self) -> Result<(SharedSetup, watch::Receiver<()>), RpcError> {
+    pub(super) fn shared_get(&self) -> (SharedSetup, watch::Receiver<()>) {
         let changed = self.config.shared_changed();
-        self.shared_methods()?;
-        Ok((self.shared.view(&self.config), changed))
+        (self.shared.view(&self.config), changed)
     }
 
     pub(super) fn shared_start(&mut self) -> Result<SharedSetup, RpcError> {

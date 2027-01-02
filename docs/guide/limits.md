@@ -14,7 +14,7 @@ CLIProxyAPI subscriptions stay separate per monitor. Account numbers apply to on
 
 With multiple reports, **~** marks a figure worked out from them. It normally weights each percentage by the plan’s relative allowance for that window. If any reporting account’s weight is unknown, Claude’s is a plain average instead, so it doesn’t estimate combined capacity. For other providers, compare individual readings instead.
 
-A paired device can also read the machine’s direct providers. Older daemons share at most [anonymous monitor readings](./providers#cliproxyapi-quota). Rho UI never combines anonymous accounts or windows.
+A paired device can also read the machine’s direct providers, and [anonymous monitor readings](./providers#cliproxyapi-quota). Rho UI never combines anonymous accounts or windows.
 
 ## Usage history
 

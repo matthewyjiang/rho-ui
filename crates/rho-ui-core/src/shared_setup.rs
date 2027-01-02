@@ -244,7 +244,7 @@ pub enum Reach {
     /// It isn't connected, whatever the reason; its last answer in this
     /// run, if it gave one.
     Asleep(Option<Reading>),
-    /// Its Rho is from before shared settings.
+    /// Its Rho is too old for this Rho UI to connect to.
     NeedsUpdate,
     /// Rho there couldn't be asked, and why.
     Unreadable(String),

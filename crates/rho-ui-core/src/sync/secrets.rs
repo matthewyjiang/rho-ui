@@ -5,9 +5,9 @@
 //! sealed bundle and never sees a value.
 //!
 //! The secrets an MCP server reads from its daemon's credential store go
-//! the same way, if both daemons can (`stored_mcp_secrets`): each is sealed
-//! only while the source's servers are at the revision they were read at, so
-//! a value stored for a server that changed since never goes with it.
+//! the same way: each is sealed only while the source's servers are at the
+//! revision they were read at, so a value stored for a server that changed
+//! since never goes with it.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -45,8 +45,6 @@ pub struct Secrets {
     /// The MCP servers' stored secrets, compared apart, as an edit to a
     /// server on the source fails them alone.
     stored: Compared,
-    /// The machines whose rho is too old to copy stored MCP secrets.
-    too_old: Vec<String>,
     /// The source's MCP servers changed since they were read.
     stale: bool,
 }
@@ -60,14 +58,8 @@ impl Secrets {
         Self {
             compared: Ok(HashMap::new()),
             stored: Ok(HashMap::new()),
-            too_old: Vec::new(),
             stale: false,
         }
-    }
-
-    /// The machines whose rho can't copy an MCP server's stored secrets.
-    pub(super) fn too_old(&self) -> &[String] {
-        &self.too_old
     }
 
     /// Whether the source's MCP servers changed since they were read, so
@@ -135,13 +127,8 @@ fn copyable(from: &Side) -> Vec<SecretItem> {
 /// Compares the secrets of `from`, which `source` serves, with what
 /// `target`, the machine `to`, holds.
 pub async fn compare(source: &Daemon, from: &Side, target: &Daemon, to: &Side) -> Secrets {
-    let too_old: Vec<String> = [(source, from), (target, to)]
-        .into_iter()
-        .filter(|(daemon, _)| !daemon.info().copies_stored_secrets())
-        .map(|(_, side)| side.label.clone())
-        .collect();
     let mut stored_items = Vec::new();
-    let read = from.mcp.read().filter(|_| too_old.is_empty());
+    let read = from.mcp.read();
     for entry in read.into_iter().flat_map(|read| &read.servers) {
         let names = stored(&entry.identity, &entry.value);
         let items = names.iter();
@@ -156,7 +143,6 @@ pub async fn compare(source: &Daemon, from: &Side, target: &Daemon, to: &Side) -
     Secrets {
         compared: compared.map_err(|error| error.to_string()),
         stored: stored.map_err(|error| error.to_string()),
-        too_old,
         stale,
     }
 }

@@ -12,7 +12,7 @@ use rho_protocol::{
 
 use super::{
     export::Exports, git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose,
-    Script, SharedSettings,
+    Script,
 };
 
 impl FakeDaemon {
@@ -36,8 +36,6 @@ impl FakeDaemon {
         }
         std::fs::write(&file, "print(len(set(input().split())))\n").expect("change its file");
         let fake = Self::start(Script {
-            // `share_settings` starts it.
-            shared_settings: SharedSettings::Served,
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,

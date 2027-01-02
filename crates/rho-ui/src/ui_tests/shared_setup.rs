@@ -5,7 +5,7 @@
 use gpui_kit::{point, ScrollDelta};
 use rho_ui_core::{
     agent_settings::SettingValue,
-    fake_daemon::{FileTrouble, SharedSettings, COMPACT_THRESHOLD},
+    fake_daemon::{FileTrouble, COMPACT_THRESHOLD},
     shared_setup::{sync, Answer, Comparison, Daemons, Machine, Overview, Reach},
     AwayReason, Daemon, Folders, Grant, LinkState, MachineId,
 };
@@ -26,12 +26,8 @@ pub(super) fn mode(mode: &str) -> SettingValue {
     SettingValue::Text(mode.to_owned())
 }
 
-/// A machine that links others, and syncs settings if `shared` says so.
-pub(super) fn machine(shared: SharedSettings) -> FakeDaemon {
-    FakeDaemon::start(Script {
-        shared_settings: shared,
-        ..Script::default()
-    })
+pub(super) fn machine() -> FakeDaemon {
+    FakeDaemon::start(Script::default())
 }
 
 /// The app on `workstation`, with `others` reached at their sockets, or
@@ -42,7 +38,7 @@ pub(super) fn open(
     others: &[(&str, Option<&FakeDaemon>)],
 ) -> Harness {
     let db = if others.iter().any(|(at, _)| *at == "mac") {
-        asleep(&local, &machine(SharedSettings::Served))
+        asleep(&local, &machine())
     } else {
         StateDb::in_memory()
     };
@@ -172,12 +168,8 @@ fn setting(fake: &FakeDaemon, key: &str) -> Option<SettingValue> {
 /// is confirmed; then they sync, and stopping leaves what they have.
 #[test]
 fn machines_are_compared_then_sync_then_stop() {
-    let local = machine(SharedSettings::Served);
-    let (node0, lab) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
-    let old = machine(SharedSettings::Missing);
+    let local = machine();
+    let (node0, lab) = (machine(), machine());
     local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     for fake in [&node0, &lab] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
@@ -195,7 +187,6 @@ fn machines_are_compared_then_sync_then_stop() {
         &[
             ("node0", Some(&node0)),
             ("lab-gpu", Some(&lab)),
-            ("old-nuc", Some(&old)),
             ("mac", None),
         ],
     );
@@ -208,15 +199,8 @@ fn machines_are_compared_then_sync_then_stop() {
     ui.wait_until("the machines compared", |window, _, _| {
         tick(window, "sync-machine-node0") == (Some(true), true)
             && tick(window, "sync-machine-lab-gpu") == (Some(false), true)
-            && [
-                ("sync-machine-old-nuc", "old-nuc, Rho update required"),
-                ("sync-machine-mac", "mac, Asleep"),
-            ]
-            .into_iter()
-            .all(|(gone, says)| {
-                tick(window, gone) == (Some(false), false)
-                    && label_of(window, gone).as_deref() == Some(says)
-            })
+            && tick(window, "sync-machine-mac") == (Some(false), false)
+            && label_of(window, "sync-machine-mac").as_deref() == Some("mac, Asleep")
     });
     ui.settle();
     shots(&mut ui, "compare");
@@ -282,10 +266,7 @@ fn machines_are_compared_then_sync_then_stop() {
 #[cfg(unix)]
 #[test]
 fn a_machine_whose_network_went_is_listed_as_away() {
-    let (local, there) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, there) = (machine(), machine());
     let (_dir, _there, sshd, mut ui) =
         super::reconnect::open_box_beside("shared-setup-network", local, there);
     open_sync_settings(&mut ui);
@@ -308,11 +289,7 @@ fn a_machine_whose_network_went_is_listed_as_away() {
 /// question names it, with the settings it takes or asks about once it wakes.
 #[test]
 fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
-    let (local, mac, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, mac, node0) = (machine(), machine(), machine());
     futures::executor::block_on(sync_both(&local, &mac));
     local.link_with(&node0);
     node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
@@ -360,11 +337,7 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
 /// named too.
 #[test]
 fn a_machine_asleep_still_syncs_after_a_stop() {
-    let (local, mac, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, mac, node0) = (machine(), machine(), machine());
     futures::executor::block_on(sync_both(&local, &mac));
     let db = asleep(&local, &mac);
     mac.pass_settings_to(&local);
@@ -472,10 +445,7 @@ fn a_machine_lost_during_the_stop_can_be_given_up() {
 /// does, and on to its buttons.
 #[test]
 fn a_question_before_a_sync_scrolls_to_its_warning_and_buttons() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     local.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
     node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     local.link_with(&node0);
@@ -516,11 +486,7 @@ fn a_question_before_a_sync_scrolls_to_its_warning_and_buttons() {
 /// no part of a later setup.
 #[test]
 fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
-    let (local, node0, lab) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0, lab) = (machine(), machine(), machine());
     // The mode they all have is shared too, so the question says what it does.
     for fake in [&local, &node0, &lab] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
@@ -585,10 +551,7 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
 /// changed since.
 #[test]
 fn machines_another_app_set_up_show_the_switch_on() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     local.link_with(&node0);
     for (key, theirs) in [
         (PERMISSION_MODE, mode("plan")),
@@ -697,10 +660,7 @@ fn open_restore_question(name: &'static str, local: FakeDaemon, node0: &FakeDaem
 
 /// Two machines that sync, and were in Bypass before too.
 fn two_in_bypass() -> (FakeDaemon, FakeDaemon) {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     for fake in [&local, &node0] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     }
@@ -946,10 +906,7 @@ fn sync_unread_after(ui: &mut Harness, slow: &[&FakeDaemon], meanwhile: impl FnO
 /// The page with workstation and node0, both in Bypass and ticked, about to
 /// sync.
 fn open_compared(name: &'static str) -> (Harness, FakeDaemon) {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     for fake in [&local, &node0] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     }
@@ -981,11 +938,7 @@ fn a_machine_slow_to_answer_after_a_sync_is_not_left_out() {
 /// are unread, and the one that was read has never heard of them.
 #[test]
 fn machines_just_synced_are_not_forgotten_while_unread() {
-    let (local, node0, lab) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0, lab) = (machine(), machine(), machine());
     for fake in [&local, &node0, &lab] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     }
@@ -1252,7 +1205,7 @@ fn a_refused_stop_that_hangs_only_did_not_answer() {
 fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     let (node0, lab) = two_in_bypass();
     lab.pass_settings_to(&node0);
-    let local = machine(SharedSettings::Served);
+    let local = machine();
     local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
     local.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
@@ -1441,11 +1394,7 @@ fn a_stop_reaches_an_unread_machine_through_the_others() {
 /// it was away waits for nothing any more.
 #[test]
 fn a_machine_stopped_in_its_sleep_waits_for_nothing() {
-    let (local, node0, lab) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0, lab) = (machine(), machine(), machine());
     for fake in [&local, &node0, &lab] {
         fake.edit_agent_setting(PERMISSION_MODE, mode("plan"));
     }
@@ -1487,10 +1436,7 @@ fn a_machine_stopped_in_its_sleep_waits_for_nothing() {
 /// rather than counting as one with no settings.
 #[test]
 fn a_machine_with_an_unreadable_file_is_not_compared() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
+    let (local, node0) = (machine(), machine());
     node0.set_file_trouble(Some(FileTrouble::Broken));
     let mut ui = open("shared-setup-broken", local, &[("node0", Some(&node0))]);
     open_sync_settings(&mut ui);
@@ -1511,7 +1457,7 @@ fn a_machine_with_an_unreadable_file_is_not_compared() {
 /// machine.
 #[test]
 fn one_machine_alone_is_told_to_add_another() {
-    let local = machine(SharedSettings::Served);
+    let local = machine();
     let mut ui = open("shared-setup-alone", local, &[]);
     open_sync_settings(&mut ui);
     ui.click("experimental-sync");
