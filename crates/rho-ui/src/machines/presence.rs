@@ -299,7 +299,6 @@ mod tests {
             MachineStatus::Ready {
                 version: "3.16.0".into(),
                 fit: super::super::Fit::Fits,
-                updates_rho: true,
             },
         );
         let mac_link = rho_ui_core::MachineLink {

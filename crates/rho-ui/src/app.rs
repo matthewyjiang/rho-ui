@@ -1292,7 +1292,6 @@ impl RhoApp {
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
             fit: Fit::of(info),
-            updates_rho: info.updates_rho(),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {

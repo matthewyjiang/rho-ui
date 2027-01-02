@@ -22,7 +22,7 @@ const APP_BETA: &str = "0.99.0-beta.1";
 fn daemon(version: &str, method: UpdateMethod, newest: &str) -> FakeDaemon {
     let daemon = FakeDaemon::start(Script::default());
     daemon.run_version(version);
-    daemon.know_releases(method);
+    daemon.install_by(method);
     daemon.answer_update_checks(FakeCheck::Latest(newest.to_owned()));
     daemon.answer_updates(FakeUpdate::installs(newest, &[]));
     daemon
@@ -488,7 +488,7 @@ echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method
 fn opening_updates_checks_then_and_shows_what_is_new() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = super::updates::write_updatable_rho(dir.path());
-    let daemon = super::updates::older_daemon();
+    let daemon = super::updates::daemon_with(FakeUpdate::installs("3.2.0", &[]));
     let machines = Machines {
         rho: Some(rho.clone()),
         ..Machines::default()
@@ -520,6 +520,8 @@ fn opening_updates_checks_then_and_shows_what_is_new() {
 
     // Since then a beta of each came out, which the checks find once told.
     write_rho_with_a_beta_out(&rho);
+    ui.fake()
+        .answer_update_checks(FakeCheck::Latest("4.0.0-beta.1".to_owned()));
     let before = checked.get();
     show_about(&mut ui);
     for _ in 0..2 {

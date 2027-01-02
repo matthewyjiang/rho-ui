@@ -30,10 +30,10 @@ use std::{
 
 use futures::{channel::mpsc::UnboundedSender, future::BoxFuture, FutureExt as _};
 use rho_protocol::{
-    methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
-    DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, Handshaken, HostStreamId,
-    HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection, ReleaseChannel,
-    UpdateOutcome, UpdateRestarting, VersionFix,
+    methods, Client, ClientError, DaemonUpdateCheck, DaemonUpdateCheckParams, DaemonUpdateParams,
+    DaemonUpdateResponse, DaemonUpdateResultParams, Handshaken, HostStreamId, HostStreamReadParams,
+    HostStreamReadResponse, RefusedClient, RefusedConnection, ReleaseChannel, UpdateOutcome,
+    UpdateRestarting, VersionFix,
 };
 #[cfg(local)]
 use rho_protocol::{LocalDaemon, LocalDaemonError};
@@ -148,8 +148,8 @@ async fn check_over(
 /// # Errors
 ///
 /// The daemon's words, with the end of what the updater printed, when the
-/// update failed; [`DaemonError::Unreachable`] for a daemon that can't
-/// update rho, as before 3.11; [`DaemonError::Offline`] once the bridge's
+/// update failed; [`DaemonError::Unreachable`] for a daemon that refused
+/// rho-ui and can't update rho; [`DaemonError::Offline`] once the bridge's
 /// link went quiet; else why the bridge couldn't be reached.
 pub async fn update_through_bridge(
     target: impl Into<Unscripted>,
@@ -171,7 +171,7 @@ pub async fn update_through_bridge(
 
 /// Updates the rho `rho` names on the machine `link` reaches through the
 /// daemon there, as [`update_through_bridge`] does over a bridge. `None`
-/// when none can: none answers there, or it is from before rho 3.11, or, in
+/// when none can: none answers there, or, in
 /// a browser, it refused rho-ui for being older ([`handshake`]).
 ///
 /// # Errors
@@ -195,7 +195,7 @@ pub(super) async fn update_through_link(
 
 /// Updates this machine's rho through `daemon`'s, at its rho home or
 /// socket, as [`update_through_bridge`] does over a bridge. `None` when
-/// none can: nothing listens there, or the daemon is from before rho 3.11.
+/// none can: nothing listens there.
 ///
 /// # Errors
 ///
@@ -217,8 +217,7 @@ pub(super) async fn update_through_local(
 /// The daemon looks it up on GitHub at each ask, so a caller asks when the
 /// user looks, never on a timer. A daemon that accepted rho-ui answers
 /// what a check of rho there finds, as `rho update --check` over ssh does:
-/// [`Update::Unknown`] when its lookup failed, [`Update::CantCheck`] when it
-/// can't, as rho 3.11.0. One that refused rho-ui for being older answers
+/// [`Update::Unknown`] when its lookup failed. One that refused rho-ui for being older answers
 /// `None` when it can't check, as it names no rho version.
 ///
 /// # Errors
@@ -302,7 +301,7 @@ async fn check(hello: Hello, switch: Option<ReleaseChannel>) -> Told {
         _ => None,
     };
     let Some(checker) = Updater::of(hello, Asks::Check, switch) else {
-        return Told::CantTell { current };
+        return Told::CantTell;
     };
     match checker.check(switch).await {
         Ok(check) => Told::Found(check),
@@ -602,7 +601,8 @@ fn read_hello(handshaken: Result<Handshaken, ClientError>) -> Result<Hello, Daem
 
 /// Runs the update on the connection to the daemon that answered `hello`,
 /// switching it to the releases of `switch`, if any, and sending its output
-/// to `progress`. `None` when the daemon can't, as before rho 3.11.
+/// to `progress`. `None` when the daemon can't, having refused
+/// rho-ui.
 async fn update(
     hello: Hello,
     switch: Option<ReleaseChannel>,
@@ -756,14 +756,6 @@ enum Asks {
 }
 
 impl Asks {
-    /// The feature of a daemon that serves it.
-    fn feature(self) -> DaemonFeature {
-        match self {
-            Self::Update => DaemonFeature::DaemonUpdate,
-            Self::Check => DaemonFeature::DaemonUpdateCheck,
-        }
-    }
-
     /// Whether a connection whose hello the daemon refused serves it.
     fn served(self, connection: RefusedConnection) -> bool {
         match self {
@@ -781,26 +773,18 @@ enum Updater {
 }
 
 impl Updater {
-    /// The connection to the daemon that answered `hello`, if it serves
-    /// what it `asks`, and knows releases to `switch` to, if any: an
-    /// earlier one would take that for a plain update.
+    /// The connection to the daemon that answered `hello`; one that refused
+    /// it only if it serves what it `asks`, and knows releases to `switch`
+    /// to, if any: an earlier one would take that for a plain update.
     fn of(hello: Hello, asks: Asks, switch: Option<ReleaseChannel>) -> Option<Self> {
         match hello {
-            Hello::Accepted { client, .. }
-                if client.daemon_features().contains(&asks.feature())
-                    && (switch.is_none()
-                        || client
-                            .daemon_features()
-                            .contains(&DaemonFeature::ReleaseChannels)) =>
-            {
-                Some(Self::Accepted(client))
-            }
+            Hello::Accepted { client, .. } => Some(Self::Accepted(client)),
             Hello::Refused { client, serves }
                 if asks.served(serves) && (switch.is_none() || serves.release_channels) =>
             {
                 Some(Self::Refused(client))
             }
-            Hello::Accepted { .. } | Hello::Refused { .. } | Hello::Nothing => None,
+            Hello::Refused { .. } | Hello::Nothing => None,
         }
     }
 

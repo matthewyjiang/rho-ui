@@ -7,7 +7,6 @@
 //! Its terminals are in [`super::shell`].
 
 use std::{
-    collections::BTreeSet,
     io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
     process::Command,
@@ -30,37 +29,6 @@ use super::{
     State,
 };
 
-/// The version a fake daemon that can't update its rho says it runs: one
-/// from before it could.
-pub const OLDER_RHO: &str = "3.10.0";
-
-/// Whether the fake daemon updates its rho ([`super::FakeUpdate`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HostMethods {
-    /// It names `daemon_update`.
-    #[default]
-    Served,
-    /// As a daemon from before that, of version [`OLDER_RHO`]: it doesn't.
-    Missing,
-}
-
-impl HostMethods {
-    /// The version of rho the daemon says it is.
-    pub(super) fn version(self) -> &'static str {
-        match self {
-            Self::Served => "9.9.9",
-            Self::Missing => OLDER_RHO,
-        }
-    }
-
-    /// Adds the feature the daemon names for its updates.
-    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
-        if self == Self::Served {
-            features.insert(DaemonFeature::DaemonUpdate);
-        }
-    }
-}
-
 /// What comes of the fake daemon's `rho/host/guest/install`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GuestInstalls {
@@ -81,7 +49,6 @@ pub const NEWEST_PACK: &str = "0.99.0";
 /// What the fake daemon's machine is, for its host calls.
 #[derive(Debug)]
 pub(super) struct FakeHost {
-    pub(super) methods: HostMethods,
     /// Its home, which `~` names there.
     pub(super) home: PathBuf,
     /// Its rho home, where leads and scratch sessions keep their folders.
@@ -98,13 +65,12 @@ pub(super) struct FakeHost {
     pub(super) update: super::FakeUpdate,
     /// How many updates clients started.
     pub(super) updates: usize,
-    /// What it finds when asked whether a newer rho is out; `None` for a
-    /// daemon that can't tell, as rho 3.11.0.
-    pub(super) check: Option<super::FakeCheck>,
+    /// What it finds when asked whether a newer rho is out.
+    pub(super) check: super::FakeCheck,
     /// How many times clients asked.
     pub(super) checks: usize,
-    /// How its rho was installed, once it knows of Stable and the beta.
-    pub(super) releases: Option<UpdateMethod>,
+    /// How its rho was installed.
+    pub(super) method: UpdateMethod,
     /// The releases updates switched it to.
     pub(super) switches: Vec<ReleaseChannel>,
     /// Its terminals.
@@ -118,7 +84,6 @@ pub(super) struct FakeHost {
 impl FakeHost {
     pub(super) fn new(script: &super::Script) -> Self {
         Self {
-            methods: script.host,
             home: PathBuf::from("/nonexistent/home"),
             rho_home: PathBuf::from("/nonexistent/rho"),
             os: std::env::consts::OS.to_owned(),
@@ -127,8 +92,8 @@ impl FakeHost {
             forge: FakeForge::default(),
             update: super::FakeUpdate::default(),
             updates: 0,
-            check: None,
-            releases: None,
+            check: super::FakeCheck::UpToDate,
+            method: UpdateMethod::Script,
             switches: Vec::new(),
             checks: 0,
             shells: super::shell::FakeShells::default(),

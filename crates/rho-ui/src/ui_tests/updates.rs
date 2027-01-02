@@ -72,23 +72,29 @@ fn the_shelves_make_room_for_the_updates_entry() {
     );
 }
 
-/// A fake daemon from before rho 3.11, which can't update rho.
-pub(super) fn older_daemon() -> FakeDaemon {
-    FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    })
+/// A fake daemon that finds rho 3.2.0 out, and updates as `update` says.
+pub(super) fn daemon_with(update: FakeUpdate) -> FakeDaemon {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
+    daemon.answer_updates(update);
+    daemon
 }
 
-/// Writes a fake rho 3.1.0 in `dir` that offers 3.2.0 as `rho update`
-/// installs it, as rho on Windows from 3.10 does too, until it updated,
-/// and fails to while a file `fail` sits next to it. Returns the program.
+/// An update that fails, saying why.
+pub(super) fn failing_update() -> FakeUpdate {
+    FakeUpdate::fails(
+        "curl: (22) The requested URL returned error: 503",
+        &["downloading rho 3.2.0"],
+    )
+}
+
+/// Writes a fake rho 3.1.0 in `dir` that finds 3.2.0 out. Returns the
+/// program.
 pub(super) fn write_updatable_rho(dir: &Path) -> PathBuf {
     let rho = dir.join(if cfg!(windows) { "rho.cmd" } else { "rho" });
     if cfg!(windows) {
         let script = [
             "@echo off",
-            "set \"dir=%~dp0\"",
             "if \"%1\"==\"--version\" goto version",
             "if \"%1\"==\"update\" goto update",
             "exit /b 0",
@@ -96,18 +102,7 @@ pub(super) fn write_updatable_rho(dir: &Path) -> PathBuf {
             "echo rho 3.1.0",
             "exit /b 0",
             ":update",
-            "if \"%2\"==\"--check\" goto check",
-            "if exist \"%dir%fail\" goto fail",
-            "type nul > \"%dir%updated\"",
-            "exit /b 0",
-            ":fail",
-            ">&2 echo downloading rho 3.2.0",
-            ">&2 echo curl: (22) The requested URL returned error: 503",
-            "exit /b 1",
-            ":check",
-            "set \"a=true\"",
-            "if exist \"%dir%updated\" set \"a=false\"",
-            "echo {\"current\":\"3.1.0\",\"latest\":\"3.2.0\",\"update_available\":%a%,\"method\":\"script\",\"command\":\"rho update\",\"needs_terminal\":false}",
+            "echo {\"current\":\"3.1.0\",\"latest\":\"3.2.0\",\"update_available\":true,\"method\":\"script\",\"command\":\"rho update\",\"needs_terminal\":false}",
             "exit /b 0",
         ];
         std::fs::write(&rho, script.join("\r\n")).expect("the fake rho");
@@ -116,20 +111,9 @@ pub(super) fn write_updatable_rho(dir: &Path) -> PathBuf {
     write_program(
         &rho,
         r#"#!/bin/sh
-dir=$(dirname "$0")
 case $1 in
   --version) echo "rho 3.1.0" ;;
-  update)
-    if [ "$2" = --check ]; then
-      if [ -e "$dir/updated" ]; then a=false; else a=true; fi
-      printf '{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}\n' "$a"
-    elif [ -e "$dir/fail" ]; then
-      echo "downloading rho 3.2.0" >&2
-      echo "curl: (22) The requested URL returned error: 503" >&2
-      exit 1
-    else
-      touch "$dir/updated"
-    fi ;;
+  update) echo '{"current":"3.1.0","latest":"3.2.0","update_available":true,"method":"script","command":"rho update","needs_terminal":false}' ;;
 esac
 "#,
     );
@@ -142,13 +126,14 @@ esac
 /// itself; once every install ended, rho-ui counts down and restarts into
 /// its own update.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn updates_install_together_and_rho_ui_restarts_last() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_gated_rho(&rho);
-    let local = older_daemon();
-    let remote = older_daemon();
+    let rho = write_updatable_rho(dir.path());
+    let daemon = || daemon_with(FakeUpdate::installs("3.2.0", &[]));
+    let (local, remote) = (daemon(), daemon());
+    for daemon in [&local, &remote] {
+        daemon.hold(Answers::Updates);
+    }
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -179,7 +164,6 @@ fn updates_install_together_and_rho_ui_restarts_last() {
     ui.click("update-check-box");
 
     ui.click("updates-update");
-    wait_for_file(&mut ui, &dir.path().join("updating"), "rho update to start");
     ui.wait_until("all three installing", |_, cx, app| {
         entry(app, cx)
             == Some(UpdatesEntry::Updating {
@@ -193,17 +177,15 @@ fn updates_install_together_and_rho_ui_restarts_last() {
     close_dialogs(&mut ui);
     ui.shot("footer-installing");
 
-    // Each Rho restarts into its update while `rho update` waits for it.
-    let hellos = (ui.fake().hellos(), remote.hellos());
-    ui.fake().restart();
-    remote.restart();
-    ui.wait_for_daemon("local back", |daemon| daemon.hellos() == hellos.0 + 1);
+    // Each Rho restarts into its update.
+    ui.fake().release(Answers::Updates);
+    remote.release(Answers::Updates);
     ui.poll(
         WAIT,
-        "box back",
+        "both restarted",
         |ui| {
             ui.frame();
-            remote.hellos() == hellos.1 + 1
+            ui.fake().restarts() == 1 && remote.restarts() == 1
         },
         Harness::labels_seen,
     );
@@ -219,7 +201,6 @@ fn updates_install_together_and_rho_ui_restarts_last() {
             && !is_visible(window, "retry-local")
             && !is_visible(window, "retry-box")
     });
-    std::fs::write(dir.path().join("go"), "").expect("the gate");
     installs.unbounded_send(Ok(())).expect("the install waits");
     ui.wait_until("the countdown", |window, cx, app| {
         is_visible(window, "updates-entry")
@@ -240,8 +221,7 @@ fn updates_install_together_and_rho_ui_restarts_last() {
 fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = write_updatable_rho(dir.path());
-    std::fs::write(dir.path().join("fail"), "").expect("the failure");
-    let daemon = older_daemon();
+    let daemon = daemon_with(failing_update());
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -279,7 +259,7 @@ fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
     });
     ui.shot("details");
 
-    std::fs::remove_file(dir.path().join("fail")).expect("the failure");
+    ui.fake().answer_updates(FakeUpdate::installs("3.2.0", &[]));
     ui.click("update-retry-local");
     ui.wait_until("the countdown, once it worked", |window, _, _| {
         is_visible(window, "updates-not-now")
@@ -303,7 +283,7 @@ fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
 fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = write_updatable_rho(dir.path());
-    let daemon = FakeDaemon::start(Script::default());
+    let daemon = daemon_with(FakeUpdate::default());
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -342,7 +322,7 @@ fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
 fn a_rho_older_than_rho_ui_needs_goes_with_it() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = write_updatable_rho(dir.path());
-    let daemon = FakeDaemon::start(Script::default());
+    let daemon = daemon_with(FakeUpdate::default());
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -422,9 +402,7 @@ esac
 /// Updates entry.
 fn open_on_scoop(name: &'static str, dir: &Path, update: FakeUpdate) -> Harness {
     let rho = write_scoop_rho(dir);
-    let daemon = FakeDaemon::start(Script::default());
-    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
-    daemon.answer_updates(update);
+    let daemon = daemon_with(update);
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -642,6 +620,8 @@ fn a_machine_too_old_to_connect_shows_the_command_that_updates_it() {
         in_progress: 0,
         clients: 0,
     };
+    // `rho update --check` has the last word.
+    daemon.answer_update_checks(FakeCheck::Fails("no way out".to_owned()));
     daemon.speak_older_protocol(cost, &dir.path().join("never"));
     let machines = Machines {
         rho: Some(write_scoop_rho(dir.path())),

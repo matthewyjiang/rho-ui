@@ -87,7 +87,7 @@ use super::{
     devices::DeviceMethods,
     hold::{self, Answers},
     hook_trust,
-    host::{failed, HostMethods},
+    host::failed,
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity},
@@ -1592,13 +1592,6 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.extend(ALWAYS_NAMED);
-        state.host.methods.add_features(&mut features);
-        if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
-            features.insert(DaemonFeature::DaemonUpdateCheck);
-        }
-        if state.host.releases.is_some() {
-            features.insert(DaemonFeature::ReleaseChannels);
-        }
         if state.devices.methods == DeviceMethods::Served {
             features.insert(DaemonFeature::Push);
         }
