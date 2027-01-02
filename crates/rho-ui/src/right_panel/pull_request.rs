@@ -27,6 +27,7 @@ mod parts;
 mod rows;
 mod scroll;
 mod tree;
+mod trouble;
 
 #[cfg(test)]
 pub(crate) use self::changes::SeenChanges;
@@ -40,7 +41,6 @@ use std::{
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::TextareaState,
@@ -55,7 +55,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{BranchPullRequest, PrKey, PullRequestDetail, PullRequestId, PullRequestTrouble};
+use rho_ui_core::{BranchPullRequest, PrKey, PullRequestDetail, PullRequestId};
 
 use self::{
     actions::Acting,
@@ -75,10 +75,9 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, site_name, PrLink, PrPart, PullRequests, Reading, Seen, Selection,
-        SessionDeleted, Shown, Which,
+        self, every_post, PrLink, PrPart, PullRequests, Seen, Selection, SessionDeleted, Shown,
+        Which,
     },
-    settings_view::AddForge,
     time, web_link, wide_tables,
     workspaces::Workspaces,
 };
@@ -823,65 +822,6 @@ impl PullRequestSurface {
         })
     }
 
-    /// Why what shows may be out of date, over what may help.
-    fn trouble(
-        &self,
-        reading: &Reading<'_>,
-        which: &Which,
-        why: SharedString,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let said = match which {
-            Which::Branch | Which::Repo(_) => {
-                let set = self.prs.read(cx).of(self.at());
-                set.and_then(|set| which.branch(set)?.trouble.as_ref())
-            }
-            Which::Linked(_) => reading.link.and_then(|link| link.trouble.as_ref()),
-            Which::Unlinked(_) => None,
-        };
-        let host = match said {
-            Some(PullRequestTrouble::NoForge { host }) => Some(host),
-            _ => None,
-        };
-        // A refused unlink is asked again from the menu.
-        let was_read = reading.trouble.as_ref() == Some(&why);
-        let retry = (was_read && said.is_none_or(list::retry_helps)).then(|| {
-            Button::new("pull-request-retry")
-                .outline()
-                .with_size(TOOL)
-                .label("Retry")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-        });
-        // Once it is read, the toolbar opens it.
-        let open = match (&reading.seen, self.selected.as_ref().map(|shown| &shown.pr)) {
-            (Seen::Looking, Some(Selection::Unlinked(id, page))) => Some((id, page.clone())),
-            _ => None,
-        };
-        let open = open.map(|(id, page)| {
-            Button::new("pull-request-open-page")
-                .outline()
-                .with_size(TOOL)
-                .label(format!("Open on {}", site_name(&id.host)))
-                .on_click(move |event, window, cx| web_link::open(&page, event, window, cx))
-        });
-        let can_help = retry.is_some() || host.is_some() || open.is_some();
-        v_flex()
-            .id("pull-request-trouble")
-            .test_support()
-            .gap(space::SIBLING)
-            .child(Alert::warning("trouble", why).small())
-            .when(can_help, |this| {
-                this.child(
-                    h_flex()
-                        .gap(space::SIBLING)
-                        .children(retry)
-                        .children(host.map(|host| add_forge_button(&self.at().machine, host)))
-                        .children(open),
-                )
-            })
-            .into_any_element()
-    }
-
     /// Has the daemon read the PR again, its detail too.
     fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.prs.update(cx, PullRequests::refresh);
@@ -970,20 +910,6 @@ impl PullRequestSurface {
 
 /// The key of a PR's description in [`PullRequestSurface::texts`].
 const DESCRIPTION: &str = "description";
-
-/// Opens Settings to add a forge for `host`, which nothing on `machine`
-/// serves.
-fn add_forge_button(machine: &MachineId, host: &str) -> impl IntoElement {
-    let add = AddForge {
-        machine: machine.clone(),
-        host: host.to_owned(),
-    };
-    Button::new("pull-request-add-forge")
-        .outline()
-        .with_size(TOOL)
-        .label("Add forge…")
-        .on_click(move |_, window, cx| window.dispatch_action(Box::new(add.clone()), cx))
-}
 
 impl Render for PullRequestSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {

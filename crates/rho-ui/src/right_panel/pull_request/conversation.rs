@@ -142,7 +142,7 @@ impl PullRequestSurface {
             let machine = &self.at().machine;
             let from = pull_requests::on(machine);
             let host = &detail.summary.id.host;
-            let note = match self.prs.read(cx).login(machine, host, cx) {
+            let note = match self.prs.read(cx).forges().read(cx).login(machine, host) {
                 Some(login) => format!("As @{login} from {from}"),
                 None => format!("From {from}"),
             };

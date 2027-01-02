@@ -4,6 +4,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::PopupMenu,
@@ -24,7 +25,7 @@ use super::{
 use crate::{
     menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
-    pull_requests::link_trouble,
+    pull_requests::{link_trouble, Reading},
     session_list::{Row, Status},
 };
 
@@ -908,7 +909,7 @@ fn holds_repos(set: Option<&SessionPullRequests>) -> bool {
 fn empty(
     why: Nothing,
     set: Option<&SessionPullRequests>,
-    reading: &crate::pull_requests::Reading<'_>,
+    reading: &Reading<'_>,
     link: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {

@@ -1107,15 +1107,9 @@ impl PullRequests {
         self.avatars.get(url)
     }
 
-    /// The login that comments on `host`'s pull requests from `machine`,
-    /// once its forge named one.
-    pub(crate) fn login<'a>(
-        &self,
-        machine: &MachineId,
-        host: &str,
-        cx: &'a App,
-    ) -> Option<&'a str> {
-        self.forges.read(cx).login(machine, host)
+    /// Every machine's forges.
+    pub(crate) fn forges(&self) -> &Entity<Forges> {
+        &self.forges
     }
 
     /// The page of the PR of `summary` that shows its changes, on GitHub:

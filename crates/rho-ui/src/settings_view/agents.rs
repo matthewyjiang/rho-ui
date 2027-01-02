@@ -94,7 +94,7 @@ impl SettingsView {
     pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new();
-        let head = match self.configured_head(page, view, cx) {
+        let head = match self.configured_head(page, super::configured::Picks::Project, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
         };

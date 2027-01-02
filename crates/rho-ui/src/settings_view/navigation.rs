@@ -24,8 +24,6 @@ use gpui_kit::{
 
 pub(super) struct Section {
     title: Option<SharedString>,
-    /// A muted line right under the title.
-    description: Option<SharedString>,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
     /// Supporting rows below the last setting, without another divider.
@@ -45,7 +43,6 @@ impl Section {
     pub(super) fn new() -> Self {
         Self {
             title: None,
-            description: None,
             icon: None,
             items: Vec::new(),
             details: Vec::new(),
@@ -68,12 +65,6 @@ impl Section {
             title: Some(title.into()),
             ..Self::new()
         }
-    }
-
-    pub(super) fn description(mut self, text: impl Into<SharedString>) -> Self {
-        debug_assert!(self.title.is_some(), "the line goes under the title");
-        self.description = Some(text.into());
-        self
     }
 
     /// Include `subject` in searches for every item in this section.
@@ -161,16 +152,8 @@ impl Section {
             }
         }
         let title = self.title;
-        let heading = title.map(|title| {
-            heading(
-                title,
-                self.description,
-                self.icon,
-                self.action,
-                self.keywords,
-                &self.items,
-            )
-        });
+        let heading =
+            title.map(|title| heading(title, self.icon, self.action, self.keywords, &self.items));
         let mut rows = Vec::new();
         rows.extend(heading);
         for (index, item) in self.items.into_iter().enumerate() {
@@ -202,14 +185,12 @@ impl Section {
 /// `title` itself, and on `keywords`, its action's.
 fn heading(
     title: SharedString,
-    description: Option<SharedString>,
     icon: Option<Icon>,
     action: Option<Action>,
     keywords: &[&'static str],
     items: &[SettingItem],
 ) -> SettingItem {
     let mut terms = vec![title.clone()];
-    terms.extend(description.clone());
     terms.extend(keywords.iter().copied().map(SharedString::from));
     for item in items {
         let keywords = match item {
@@ -238,14 +219,7 @@ fn heading(
             .children(icon.clone().map(|icon| icon.small().flex_shrink_0()))
             .child(div().flex_1().min_w_0().child(title.clone()))
             .children(action.as_ref().map(|action| at_end(action, window, cx)));
-        let under = description.clone();
-        v_flex()
-            .w_full()
-            // Text needs the whole gap to the first row, a title less.
-            .when(under.is_none(), Styled::mb_neg_1)
-            .text_sm()
-            .child(line)
-            .children(under.map(|text| super::Tone::Muted.text(text, cx)))
+        v_flex().w_full().mb_neg_1().text_sm().child(line)
     })
     .keywords(terms)
 }

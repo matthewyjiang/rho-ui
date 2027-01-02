@@ -45,10 +45,11 @@ impl SettingsView {
     pub(super) fn skills_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new();
-        let head = match self.configured_head(page, view.clone(), cx) {
-            Ok(head) => head,
-            Err(page) => return *page,
-        };
+        let head =
+            match self.configured_head(page, super::configured::Picks::Project, view.clone(), cx) {
+                Ok(head) => head,
+                Err(page) => return *page,
+            };
         let reading = head.reading;
         let listed = match &reading.skills {
             Answer::Listed(listed) => &listed.skills[..],

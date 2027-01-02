@@ -25,15 +25,15 @@ use gpui_kit::component::{
     clipboard::Clipboard,
     h_flex,
     setting::{SettingField, SettingItem},
-    Disableable as _, Icon,
+    Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    ForgeDraft, ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath,
-    ListedForge, TableEntry,
+    ExtensionEntry, ForgeDraft, ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth,
+    GhTokenSource, HostPath, ListedForge, TableEntry,
 };
 
 use super::{
@@ -43,7 +43,7 @@ use super::{
 };
 use crate::{
     design::space,
-    forge::{login_command, Forges, Listing},
+    forge::{git_hosts, login_command, Forges, Listing},
     machines::{MachineId, Machines},
     site_icon,
 };
@@ -155,7 +155,8 @@ impl SettingsView {
                 return page.group(status("Checking…".to_owned()).reading());
             }
         };
-        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty();
+        let off: Vec<_> = forges.turned_off(&machine).collect();
+        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty() && off.is_empty();
         let none = none.then(|| Section::new().item(nothing("No forges")));
         // Those rho lists, then the entries it doesn't: one just added, or
         // every new one while it can't use the file.
@@ -178,7 +179,7 @@ impl SettingsView {
                         && forge.source == ForgeSource::BuiltIn
                         && matches!(forge.state, ForgeState::Missing) =>
                 {
-                    other.push(forge);
+                    other.push((forge, forges.extension(&machine, forge)));
                     continue;
                 }
                 Some(forge) if entry.is_none() || forges.uses_entry(&machine, host) => {
@@ -189,21 +190,20 @@ impl SettingsView {
                 _ if listed.is_none() => Standing::unknown("Not checked", None),
                 _ => Standing::unused(),
             };
-            page = page.group(forge_section(host, forge, entry, standing, &target));
+            let extension = forge.and_then(|forge| forges.extension(&machine, forge));
+            page = page.group(forge_section(
+                host, forge, entry, extension, standing, &target,
+            ));
+        }
+        if !off.is_empty() {
+            let rows = off.into_iter().map(|it| turned_off(it, &target));
+            page = page.group(Section::named("Turned off").items(rows));
         }
         let page = page.groups(none);
         if other.is_empty() {
             return page;
         }
-        let hint = format!(
-            "Install the program on {}. For your own server, use Add forge.",
-            target.place
-        );
-        let terms = other.iter().flat_map(|forge| other_keywords(forge));
-        let install =
-            SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
-        let rows = other.into_iter().map(|forge| other_forge(forge, &target));
-        page.group(Section::named("Not installed").item(install).items(rows))
+        page.group(not_installed(&other, &target))
     }
 
     /// Where the page's dialogs write.
@@ -254,10 +254,56 @@ fn other_keywords(forge: &ListedForge) -> [SharedString; 4] {
     ]
 }
 
+/// The built-in forges whose programs are missing at `target`, each with its
+/// extension.
+fn not_installed(forges: &[(&ListedForge, Option<&ExtensionEntry>)], target: &Where) -> Section {
+    let hint = format!(
+        "Install the program on {}. For your own server, use Add forge.",
+        target.place
+    );
+    let terms = forges.iter().flat_map(|(forge, _)| other_keywords(forge));
+    let install =
+        SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
+    let rows = forges
+        .iter()
+        .map(|(forge, extension)| other_forge(forge, *extension, target));
+    Section::named("Not installed").item(install).items(rows)
+}
+
+/// A built-in extension for Git hosts that is off, with what turns it on.
+fn turned_off(extension: &ExtensionEntry, target: &Where) -> SettingItem {
+    let hosts = git_hosts(extension);
+    let about = hosts.join(", ");
+    let terms: Vec<SharedString> = hosts.iter().map(|host| host.clone().into()).collect();
+    let (extension, target) = (extension.clone(), target.clone());
+    let name = extension.display_name.clone();
+    let field = SettingField::render(move |options, _, cx| {
+        let (extension, target) = (extension.clone(), target.clone());
+        let listing = target.forges.read(cx).is_listing(&target.machine);
+        Button::new(SharedString::from(format!(
+            "source-control-on-{}",
+            extension.id
+        )))
+        .outline()
+        .with_size(options.size())
+        .label("Turn on")
+        .accessibility_label(format!("Turn on {}", extension.display_name))
+        .disabled(listing)
+        .on_click(move |_, window, cx| target.switch(&extension, window, cx))
+    });
+    SettingItem::new(name, field)
+        .description(about)
+        .keywords(terms)
+}
+
 /// A built-in forge whose program isn't installed.
-fn other_forge(forge: &ListedForge, target: &Where) -> SettingItem {
+fn other_forge(
+    forge: &ListedForge,
+    extension: Option<&ExtensionEntry>,
+    target: &Where,
+) -> SettingItem {
     let program = program_name(&forge.kind).to_owned();
-    let offer = Offer::of(Some(forge), None);
+    let offer = Offer::of(Some(forge), None, extension);
     let (name, host, target) = (forge.label.clone(), forge.host.clone(), target.clone());
     let id = SharedString::from(format!("source-control-{host}"));
     SettingItem::render(move |options, _, cx| {
@@ -285,10 +331,11 @@ fn forge_section(
     host: &str,
     forge: Option<&ListedForge>,
     entry: Option<&TableEntry>,
+    extension: Option<&ExtensionEntry>,
     mut standing: Standing,
     target: &Where,
 ) -> Section {
-    let offer = Offer::of(forge, entry);
+    let offer = Offer::of(forge, entry, extension);
     let note = match offer {
         Offer::Change { draft: None, .. } => {
             Some("Edit it in config.toml: this page can't show its entry.")
@@ -296,8 +343,13 @@ fn forge_section(
         Offer::Add => Some(
             "Rho reads only the pull requests you link here. Add it to also find each branch's.",
         ),
-        Offer::Change { .. } | Offer::OwnGh | Offer::Nothing => None,
+        Offer::Change { .. } | Offer::OwnGh | Offer::BuiltIn(_) | Offer::Nothing => None,
     };
+    let own =
+        extension.filter(|_| forge.is_some_and(|forge| forge.source == ForgeSource::Extension));
+    standing
+        .about
+        .extend(own.map(|it| format!("Connected by your extension: {}", it.display_name)));
     standing.about.extend(note.map(str::to_owned));
     let shown = forge.filter(|_| !standing.checking);
     let program = forge.map_or("", |forge| program_name(&forge.kind));

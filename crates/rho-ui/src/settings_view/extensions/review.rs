@@ -73,8 +73,7 @@ impl Permission {
         }
     }
 
-    /// What `now` may do, next to what it could do before. Git hosts and
-    /// checks show only for an extension that has them, or had.
+    /// What `now` may do, next to what it could do before.
     fn all(now: &ExtensionDefinition, before: &Before<'_>) -> Vec<Self> {
         let (runs, writes, definition) = match *before {
             Before::Unknown => (None, None, None),
@@ -85,17 +84,23 @@ impl Permission {
                 Some(old),
             ),
         };
-        let old = definition.map(|old| old.git_hosts.as_slice());
-        let connects = !now.git_hosts.is_empty() || old.is_some_and(|old| !old.is_empty());
-        connects
-            .then(|| Self::new(CONNECTS, &now.git_hosts, old))
-            .into_iter()
-            .chain([
-                Self::new("Runs", &now.runs, runs),
-                Self::new("Writes to", &now.writes, writes),
-            ])
-            .chain(Self::checks(now, definition))
-            .collect()
+        let hosts = definition.map(|old| old.git_hosts.as_slice());
+        let env = definition.map(|old| old.env.as_slice());
+        // These show only for an extension that has them, or had.
+        let some = |label, now: &[String], old: Option<&[String]>| {
+            (!now.is_empty() || old.is_some_and(|old| !old.is_empty()))
+                .then(|| Self::new(label, now, old))
+        };
+        [
+            some(CONNECTS, &now.git_hosts, hosts),
+            Some(Self::new("Runs", &now.runs, runs)),
+            some(PASSES, &now.env, env),
+            Some(Self::new("Writes to", &now.writes, writes)),
+            Self::checks(now, definition),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Only where the extension checks commands, or did before an update.
@@ -226,6 +231,7 @@ const WARNING: &str =
     "These programs run with your permissions, without asking first. They are not sandboxed.";
 pub(super) const FILE: &str = "File";
 pub(super) const CONNECTS: &str = "Connects to";
+pub(super) const PASSES: &str = "Passes to programs";
 pub(super) const CHECKS: &str = "Checks commands";
 pub(super) const CHECKS_VALUE: &str = "Can stop them or ask you";
 const CHECKS_WARNING: &str = "Reads each shell command Rho is about to run, not other tools. If it breaks or its file changes, those commands are blocked until you review it or turn it off.";
@@ -320,7 +326,8 @@ fn declaration(
         let changed = old.runs != d.runs
             || old.writes != d.writes
             || old.guard != d.guard
-            || old.git_hosts != d.git_hosts;
+            || old.git_hosts != d.git_hosts
+            || old.env != d.env;
         let permissions = if changed {
             "Permissions changed."
         } else {
