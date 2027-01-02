@@ -190,6 +190,20 @@ jobs:
           retention-days: 3
           compression-level: 0 # It is zstd already.
           if-no-files-found: error
+      # `rho-ui serve` and the fake daemon for the `browser` job. The tests'
+      # build made them, and made again in `browser-build` they took 2 min.
+      # As a tar, since an artifact keeps no program's permission to run.
+      - name: Pack the browser tests' programs
+        if: runner.os == 'Linux' && github.event_name != 'push'
+        run: tar -I 'zstd -T0' -cf programs.tar.zst target/ci/rho-ui target/ci/examples/browser-test-daemon
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux' && github.event_name != 'push'
+        with:
+          name: page-programs
+          path: programs.tar.zst
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       # What the shards can't run: nextest runs no doctests, and this test
       # lists the icons in Kit's source, in cargo's registry.
       - name: Test the docs
@@ -287,7 +301,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     runs-on: windows-2025
     timeout-minutes: 30
     steps: *test
@@ -531,8 +545,7 @@ jobs:
       - uses: ./.github/actions/setup
       - *cache-names
       - *one-toolchain
-      # The Linux job's cache, for `rho-ui serve` and the fake daemon, whose
-      # dependencies it holds as cargo test builds them. That job saves it.
+      # The Linux job's cache, for xtask's dependencies. That job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ steps.caches.outputs.check }}
@@ -547,10 +560,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *keep-packages
       - run: cargo xtask web --test
-      - run: cargo build --locked --profile ci --bin rho-ui --example browser-test-daemon
-      # As a tar, since an artifact keeps no program's permission to run.
-      - name: Pack what the tests open
-        run: tar -I 'zstd -T0' -cf page.tar.zst target/web-test target/ci/rho-ui target/ci/examples/browser-test-daemon
+      - name: Pack the page
+        run: tar -I 'zstd -T0' -cf page.tar.zst target/web-test
       - uses: actions/upload-artifact@v7
         with:
           name: page
@@ -561,24 +572,28 @@ jobs:
 
   browser:
     name: web page in Chromium (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: browser-build
+    needs: [build-linux, browser-build]
+    # As the `linux` job: also when one of the tests that build-linux runs failed.
+    if: ${{ !cancelled() && needs.build-linux.outputs.tests && needs.browser-build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        # The slowest Chromium job took 18 minutes in run 52489964520.
-        # Split its 33 test minutes four ways to fit beside desktop tests.
-        shard: [1, 2, 3, 4]
+        # Enough to end before the desktop's tests do.
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
+          lavapipe: true
+          ffmpeg: true # The tests' set of packages, which is cached.
           toolchain: false
       - uses: actions/download-artifact@v8
         with:
-          name: page
-      - run: tar -xf page.tar.zst
+          pattern: page*
+          merge-multiple: true
+      - run: tar -xf page.tar.zst && tar -xf programs.tar.zst
       - name: Install Chromium
         working-directory: tests/browser
         run: |
@@ -586,7 +601,7 @@ jobs:
           uv run --locked playwright install chromium --no-shell
       - name: Test the page
         working-directory: tests/browser
-        run: uv run --locked pytest --slice "$SLICE" --durations=10
+        run: uv run --locked pytest --numprocesses 3 --dist worksteal --slice "$SLICE" --durations=10
         env:
           SLICE: ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v7

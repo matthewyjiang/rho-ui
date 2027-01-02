@@ -468,7 +468,8 @@ def test_a_connect_that_failed_before_the_app_opens_is_tried_again(page, machine
     page.wait("the sessions again", lambda: page.find("session-local-tally"))
 
 
-def test_webkit_starts_from_the_pieces_or_else_from_the_whole_wasm(page):
+@pytest.mark.parametrize("cases", [slice(0, 2), slice(2, 4), slice(4, 6)], ids=["whole", "short", "missing"])
+def test_webkit_starts_from_the_pieces_or_else_from_the_whole_wasm(page, cases):
     """Its cache refuses the whole one, so each visit would download it. Pieces
     that don't fit together, as while the server updates, must not leave the
     page blank."""
@@ -512,7 +513,7 @@ def test_webkit_starts_from_the_pieces_or_else_from_the_whole_wasm(page):
         ("one cut short", [a, b[:-9], c], True),
         ("one missing", [a, b"", c], True),
         ("one lost", [a, None, c], True),
-    ]:
+    ][cases]:
         served = {str(n): piece for n, piece in enumerate(pieces)}
         asked.clear()
         with refused(".gz.") if not all(pieces) else contextlib.nullcontext():

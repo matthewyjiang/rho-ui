@@ -4,6 +4,7 @@ control the desktop app has: `ui_tests/same_controls.rs` is the desktop's, and
 compare_views.py compares them."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -89,7 +90,10 @@ def test_views_open(page, machine, end):
     def write_down(name):
         controls = [dict(zip(("id", "label", "disabled"), c)) for c in page.wait_still(name, drawn)]
         OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / f"{name}.json").write_text(json.dumps(controls))
+        # Whole at once: another test may be writing the same view.
+        new = OUT / f"{name}.{os.getpid()}"
+        new.write_text(json.dumps(controls))
+        new.replace(OUT / f"{name}.json")
 
     walk(page, machine, end, write_down)
 
