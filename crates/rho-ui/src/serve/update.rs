@@ -19,6 +19,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+use crate::updates::switch::followed_by;
+
 use super::{
     auth::Token,
     restart::{self, REPLACED},
@@ -345,7 +347,7 @@ fn watch_releases(program: &Program, updates: &Updates) -> JoinHandle<()> {
         let starts = || {
             updates.send(Event::Checking);
             // The desktop app on this machine may switch them.
-            crate::settings::Settings::load().releases
+            followed_by(&current, &crate::settings::Settings::load())
         };
         let checked = |_, found| updates.send(Event::Checked(found));
         release::watch(&current, starts, tokio::time::sleep, checked).await;

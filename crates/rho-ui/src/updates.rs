@@ -14,7 +14,7 @@ mod checks;
 mod dialog;
 mod row;
 mod run;
-mod switch;
+pub(crate) mod switch;
 mod update_rho;
 
 use std::collections::{BTreeMap, BTreeSet};

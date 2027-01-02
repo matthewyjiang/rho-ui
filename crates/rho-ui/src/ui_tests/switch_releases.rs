@@ -434,6 +434,10 @@ fn a_beta_not_restarted_into_switches_back() {
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_beta_on_offer_goes_with_the_choice() {
+    // A beta build stays on the beta until Stable is installed.
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        return;
+    }
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let local = daemon("3.46.0", UpdateMethod::Script, "3.46.0");
     local.answer_updates(FakeUpdate::default());
@@ -595,10 +599,7 @@ fn opening_updates_checks_then_and_shows_what_is_new() {
 fn an_install_gets_the_releases_rho_ui_follows() {
     use rho_ui_core::fake_sshd::FakeSshd;
 
-    for (releases, updates) in [
-        (ReleaseChannel::Stable, None),
-        (ReleaseChannel::Beta, Some("update --beta\n")),
-    ] {
+    for releases in [ReleaseChannel::Stable, ReleaseChannel::Beta] {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let home = dir.path().join("home");
         std::fs::create_dir_all(home.join("bin")).expect("a bin folder");
@@ -611,6 +612,7 @@ case "$*" in
   --version) echo 'rho 3.46.0' ;;
   'daemon status --json') printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
   'update --check --json') echo '{{"current":"3.46.0","latest":"3.46.0","update_available":false,"command":null,"needs_terminal":false}}' ;;
+  'update --help') echo '      --beta' ;;
   update*) echo "$*" >> "$HOME/updates" ;;
 esac
 "#,
@@ -648,6 +650,97 @@ echo 'mkdir -p "$HOME/.local/bin" && cp "$HOME/release" "$HOME/.local/bin/rho"'
         ui.click("install-rho-box");
         connected(&mut ui, &MachineId::remote("box"));
         let ran = std::fs::read_to_string(home.join("updates")).ok();
+        // A beta build follows the beta, whatever is chosen.
+        let beta = ui.cx.update(|cx| crate::updates::followed(cx)) == ReleaseChannel::Beta;
+        let updates = beta.then_some("update --beta\n");
         assert_eq!(ran.as_deref(), updates, "{releases:?}");
+    }
+}
+
+/// Adding a machine whose Stable Rho is too old for a rho-ui on the beta:
+/// Update there goes to the beta, which connects. A Rho from before the
+/// beta updates within Stable first.
+#[cfg(unix)]
+#[test]
+fn adding_a_machine_on_stable_updates_it_to_the_beta() {
+    use rho_ui_core::{fake_daemon::refused_start, fake_sshd::FakeSshd};
+
+    for (knows_beta, runs) in [
+        (true, "update --beta\n"),
+        (false, "update\nupdate --beta\n"),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let home = dir.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).expect("~/.local/bin");
+        if knows_beta {
+            std::fs::write(home.join("knows"), "").expect("its version");
+        }
+        let remote = super::updates::older_daemon();
+        let cost = RestartCost {
+            in_progress: 0,
+            clients: 0,
+        };
+        write_program(
+            &bin.join("rho"),
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+  'daemon start --json')
+    [ -e "$HOME/beta" ] && exit
+    echo '{}'
+    exit 1 ;;
+  'daemon status --json') printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
+  'update --help') [ ! -e "$HOME/knows" ] || echo '      --beta' ;;
+  update) echo "$*" >> "$HOME/updates"; touch "$HOME/knows" ;;
+  'update --beta')
+    [ -e "$HOME/knows" ] || exit 2
+    echo "$*" >> "$HOME/updates"
+    touch "$HOME/beta" ;;
+esac
+"#,
+                refused_start(cost),
+                remote.socket().display()
+            ),
+        );
+        let sshd = FakeSshd::start(&home);
+        let mut settings = Settings::default();
+        settings.releases = ReleaseChannel::Beta;
+        // Has rho-ui manage each machine's rho.
+        let rho = dir.path().join("rho");
+        write_fake_rho(&rho, "false");
+        let local = FakeDaemon::start(Script::default());
+        let mut ui = Harness::open_with(
+            "add-stable",
+            local.target(),
+            Some(local),
+            Machines {
+                settings,
+                remote_ssh: vec![("box".to_owned(), sshd.target())],
+                rho: Some(rho),
+                ..Machines::default()
+            },
+        );
+        open_settings(&mut ui);
+        open_settings_page(&mut ui, "Machines");
+        super::machines::open_add_machine(&mut ui);
+        super::bridge::paste_into(&mut ui, "new-machine-host", "box");
+        ui.click("add-machine");
+        ui.wait_until("the restart offered", |window, _, _| {
+            is_usable(window, "restart-before-add")
+        });
+        ui.click("restart-before-add");
+        pass_transition(&mut ui);
+        click_label(&mut ui, "Restart");
+        pass_transition(&mut ui);
+        ui.wait_until("the update offered", |window, _, _| {
+            is_usable(window, "add-machine") && window.find("add-machine").label() == Some("Update")
+        });
+        ui.click("add-machine");
+        ui.wait_until("box added", |_, cx, _| {
+            cx.global::<Settings>().machine("box").is_some()
+        });
+        let ran = std::fs::read_to_string(home.join("updates")).expect("the updates");
+        assert_eq!(ran, runs);
     }
 }
