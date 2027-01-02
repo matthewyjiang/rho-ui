@@ -1687,7 +1687,7 @@ impl SessionSettings {
         let Some(session) = self.session.clone() else {
             return;
         };
-        let whose = Whose::of(&change);
+        let sent = change.clone();
         let daemon = self.daemon.clone();
         let mode = self.changes.mode();
         let name = setting_name(&change).to_owned();
@@ -1729,7 +1729,7 @@ impl SessionSettings {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(options) => {
-                        this.changes.answered(whose, Answer::Took);
+                        this.changes.answered(sent, Answer::Took);
                         if let Some(options) = &options {
                             this.changes.sync(Some(options));
                         }
@@ -1738,7 +1738,7 @@ impl SessionSettings {
                     }
                     Err(Unswitched { error, left_in }) => {
                         // What the daemon still has shows again.
-                        this.changes.answered(whose, Answer::Refused);
+                        this.changes.answered(sent, Answer::Refused);
                         this.reshow(window, cx);
                         let left = left_in.map_or_else(String::new, |mode| {
                             format!(". The session may still be in {}.", mode.label())

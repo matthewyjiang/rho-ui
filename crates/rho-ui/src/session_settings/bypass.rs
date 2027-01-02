@@ -119,6 +119,14 @@ impl From<ModelChange> for ModelSwitch {
 }
 
 impl ModelSwitch {
+    /// A switch to `to` that puts the session in Bypass first.
+    pub(super) fn in_bypass(to: ModelChange) -> Self {
+        Self {
+            to,
+            mode: Some(PermissionMode::Bypass),
+        }
+    }
+
     pub(super) fn model(&self) -> &ModelRef {
         self.to.model()
     }
@@ -185,10 +193,7 @@ impl SessionSettings {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let switch = ModelSwitch {
-            to: switch,
-            mode: Some(PermissionMode::Bypass),
-        };
+        let switch = ModelSwitch::in_bypass(switch);
         self.request(Change::Model(switch), window, cx);
     }
 }
