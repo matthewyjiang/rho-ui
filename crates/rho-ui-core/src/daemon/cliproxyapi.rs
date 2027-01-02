@@ -1,11 +1,9 @@
-//! Endpoint-bound inference and optional local monitoring. Setup errors are
+//! Optional local monitoring of `CLIProxyAPI`'s quotas. Setup errors are
 //! classified without forwarding messages from a provider or a credential store.
 
 use rho_protocol::{
-    methods, CliProxyApiEndpoint, CliProxyApiGetParams, CliProxyApiPreview, CliProxyApiSetParams,
-    CliProxyApiSetResponse, ClientEnvironment, ClientError, ErrorCode, MonitorEnableParams,
-    MonitorGetParams, MonitorGetResponse, MonitorPreview, MonitorValidateParams,
-    MonitorValidateResponse,
+    methods, ClientError, ErrorCode, MonitorEnableParams, MonitorGetParams, MonitorGetResponse,
+    MonitorPreview, MonitorValidateParams, MonitorValidateResponse,
 };
 
 use super::Daemon;
@@ -60,43 +58,6 @@ impl From<ClientError> for ProxySetupError {
 }
 
 impl Daemon {
-    /// Read the installed profile or preview an edited destination without
-    /// contacting it. `None` means the legacy custom entry owns the name.
-    ///
-    /// # Errors
-    /// Fails for an invalid candidate or if setup is unavailable.
-    pub async fn cliproxyapi_preview(
-        &self,
-        candidate: Option<CliProxyApiEndpoint>,
-    ) -> Result<Option<CliProxyApiPreview>, ProxySetupError> {
-        let mut params = CliProxyApiGetParams::new(ClientEnvironment::clone(&self.environment));
-        params.candidate = candidate;
-        Ok(self
-            .client
-            .request::<methods::CliProxyApiGet>(&params)
-            .await?
-            .preview)
-    }
-
-    /// Save exactly the preview the user confirmed, including its store
-    /// and prior profile. The reply includes the targeted model discovery.
-    ///
-    /// # Errors
-    /// Fails on conflict, refusal or lost delivery. Re-read before retrying.
-    pub async fn save_cliproxyapi(
-        &self,
-        preview: CliProxyApiPreview,
-        key: Option<String>,
-    ) -> Result<CliProxyApiSetResponse, ProxySetupError> {
-        let mut params =
-            CliProxyApiSetParams::new(ClientEnvironment::clone(&self.environment), preview);
-        params.key = key;
-        Ok(self
-            .client
-            .request::<methods::CliProxyApiSet>(&params)
-            .await?)
-    }
-
     /// Only a direct local socket can administer the monitor. An SSH
     /// forward can look like a local connection to the daemon.
     pub fn can_setup_monitor(&self) -> bool {

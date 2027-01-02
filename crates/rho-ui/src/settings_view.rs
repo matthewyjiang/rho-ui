@@ -100,7 +100,7 @@ pub(crate) use machines::{MachinesView, Places};
 use narrow::{Front, Narrow};
 use panels::PanelsFields;
 #[cfg(test)]
-pub(crate) use providers::wizard;
+pub(crate) use providers::monitor;
 use providers::ProvidersFields;
 use rho::RhoFields;
 use shared_setup::SharedSetupFields;

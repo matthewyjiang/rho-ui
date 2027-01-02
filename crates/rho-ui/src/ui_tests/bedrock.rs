@@ -1,10 +1,10 @@
-//! Signing in to AWS Bedrock (`bedrock_form.rs`, `auths/bedrock.rs`,
-//! `fake_daemon/bedrock.rs`): its region and profile are rho's config, set
-//! before the sign-in and put back unless it succeeds. The fakes of the
-//! other suites have no Bedrock, as an older rho.
+//! Signing in to AWS Bedrock through its form (`provider_form.rs`,
+//! `fake_daemon/bedrock.rs`): the region and profile it asks for are saved
+//! with the sign-in or not at all. The fakes of the other suites have no
+//! Bedrock, as an older rho.
 
 use rho_ui_core::fake_daemon::bedrock::{AWS_KEY, AWS_LOGIN, NOWHERE};
-use rho_ui_core::fake_daemon::{Answers, Pose};
+use rho_ui_core::fake_daemon::Pose;
 use rho_ui_core::{ConfigTable, BEDROCK};
 use serde_json::{json, Value};
 
@@ -71,30 +71,34 @@ fn the_first_setup_leaves_nothing_until_it_signs_in() {
     ui.click("onboarding-provider-1");
     next(&mut ui);
     ui.wait_until("the region", |window, _, _| {
-        is_visible(window, "onboarding-region") && is_usable(window, "onboarding-continue")
+        is_visible(window, "provider-form-region") && is_usable(window, "provider-form-save")
     });
     all_shots(&mut ui, "empty");
-    fill(&mut ui, "onboarding-region", "");
+    fill(&mut ui, "provider-form-region", "");
     ui.wait_until("no way on without a region", |window, _, _| {
-        !is_usable(window, "onboarding-continue")
+        !is_usable(window, "provider-form-save")
     });
-    fill(&mut ui, "onboarding-region", "us-west-2");
-    fill(&mut ui, "onboarding-profile", "work");
+    fill(&mut ui, "provider-form-region", "us-west-2");
+    fill(&mut ui, "provider-form-profile", "work");
     let both = json!({ "region": "us-west-2", "profile": "work" });
 
-    next(&mut ui);
+    ui.click("provider-form-save");
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "onboarding-prompt")
+        is_visible(window, "provider-form-prompt")
     });
-    assert_eq!(ui.fake().bedrock_entry(), Some(both.clone()));
     all_shots(&mut ui, "waiting");
     ui.click("onboarding-back");
-    ui.wait_for_daemon("the entry gone", |fake| fake.bedrock_entry().is_none());
+    ui.wait_until("the login stopped", |_, cx, app| {
+        app.auths().read(cx).login(&MachineId::local()).is_none()
+    });
+    assert_eq!(ui.fake().bedrock_entry(), None);
 
     next(&mut ui);
-    next(&mut ui);
+    fill(&mut ui, "provider-form-region", "us-west-2");
+    fill(&mut ui, "provider-form-profile", "work");
+    ui.click("provider-form-save");
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "onboarding-prompt")
+        is_visible(window, "provider-form-prompt")
     });
     ui.fake().approve_login();
     ui.wait_until("its models", |_, cx, app| {
@@ -104,71 +108,35 @@ fn the_first_setup_leaves_nothing_until_it_signs_in() {
     assert_eq!(ui.fake().bedrock_entry(), Some(both));
 }
 
-/// A key goes with a region alone, without which rho refuses it. A region
-/// rho refuses leaves the entry as it was, what no box shows included, and
-/// says why.
+/// A key goes with a region alone. A region rho refuses leaves the entry as
+/// it was, and says why under its box; a good one keeps what the form
+/// doesn't show.
 #[test]
 fn a_key_is_saved_with_its_region() {
     let before = json!({ "region": "eu-west-1", "cache": "long" });
     let daemon = with_bedrock(Script::default(), Some(before.clone()));
     let mut ui = open("bedrock-key", daemon);
-    add_provider(&mut ui, "bedrock api");
-    let id = |part: &str| format!("providers-{AWS_KEY}-{part}");
+    add_provider(&mut ui, "bedrock · api");
     ui.wait_until("the boxes", |window, _, _| {
-        is_visible(window, id("region")) && !is_visible(window, id("profile"))
+        is_visible(window, "provider-form-region") && !is_visible(window, "provider-form-profile")
     });
     all_shots(&mut ui, "prefilled");
-    fill(&mut ui, &id("key"), "bedrock-key");
-
-    fill(&mut ui, &id("region"), "nowhere");
+    fill(&mut ui, "provider-form-key", "bedrock-key");
+    fill(&mut ui, "provider-form-region", "nowhere");
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until("why not", |window, _, _| is_visible(window, id("note")));
+    ui.wait_until("why not", |window, _, _| {
+        is_visible(window, "provider-form-region-line")
+    });
     all_shots(&mut ui, "failed");
     assert_eq!(ui.fake().bedrock_entry(), Some(before));
 
-    fill(&mut ui, &id("region"), "us-west-2");
-    fill(&mut ui, &id("key"), "bedrock-key");
-    click_label(&mut ui, "Defaults");
-    click_label(&mut ui, "Providers");
-    ui.act(|window, cx| window.click(id("save"), cx));
+    fill(&mut ui, "provider-form-region", "us-west-2");
+    ui.click("provider-form-save");
     ui.wait_for_daemon("the key saved", |fake| fake.signed_in(AWS_KEY));
     assert_eq!(
         ui.fake().bedrock_entry(),
         Some(json!({ "region": "us-west-2", "cache": "long" }))
     );
-}
-
-/// While a key's region waits on the key's check, the AWS login can be
-/// neither made, as its success would keep that region though the key is
-/// refused, nor signed out of, which would take the region away.
-#[test]
-fn a_key_being_checked_keeps_its_region_to_itself() {
-    let before = json!({ "region": "eu-west-1" });
-    let daemon = with_bedrock(Script::default(), Some(before.clone()));
-    let mut ui = open("bedrock-both", daemon);
-    add_provider(&mut ui, "bedrock api");
-    let id = |part: &str| format!("providers-{AWS_KEY}-{part}");
-    fill(&mut ui, &id("region"), "us-west-2");
-    fill(&mut ui, &id("key"), REFUSED_KEY);
-    ui.fake().hold(Answers::AuthKeys);
-    ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_for_daemon("the key's check", |fake| {
-        fake.waiting(Answers::AuthKeys) == 1
-    });
-    let login = |part: &str| format!("providers-{AWS_LOGIN}-{part}");
-    ui.act(|window, cx| window.click(login("login"), cx));
-    ui.wait_until("the login's end", |window, cx, app| {
-        app.auths().read(cx).login(&MachineId::local()).is_none()
-            && is_visible(window, login("note"))
-    });
-    ui.act(|window, cx| window.click(login("logout"), cx));
-    ui.wait_until("the sign-out's end", |window, cx, app| {
-        !(app.auths().read(cx)).is_busy(&MachineId::local(), AWS_LOGIN)
-            && is_visible(window, login("note"))
-    });
-    ui.fake().release(Answers::AuthKeys);
-    ui.wait_until("the refusal", |window, _, _| is_visible(window, id("note")));
-    assert_eq!(ui.fake().bedrock_entry(), Some(before));
 }
 
 /// A login succeeds in a region AWS doesn't have, as its models alone tell:
@@ -178,12 +146,42 @@ fn a_region_without_models_says_so() {
     let mut ui = open("bedrock-nowhere", with_bedrock(Script::default(), None));
     add_provider(&mut ui, "aws login");
     let id = |part: &str| format!("providers-{AWS_LOGIN}-{part}");
-    fill(&mut ui, &id("region"), NOWHERE);
-    ui.act(|window, cx| window.click(id("login"), cx));
+    fill(&mut ui, "provider-form-region", NOWHERE);
+    ui.click("provider-form-save");
     ui.wait_until("signed in, with the note", |window, _, _| {
         is_visible(window, id("logout")) && is_visible(window, id("note"))
     });
     all_shots(&mut ui, "unlisted");
+}
+
+/// The card of a session whose model needs the form says why it can't open
+/// while the providers couldn't be read, and opens it once they are.
+#[test]
+fn the_card_reads_the_providers_again_for_its_form() {
+    let script = Script {
+        failed_provider_lists: 1,
+        ..Script::default()
+    };
+    let daemon = with_bedrock(script, None);
+    keep(&daemon, &["s1"]);
+    daemon.run_on_bedrock(&SessionId::from("s1"));
+    let mut ui = open("bedrock-unread", daemon);
+    ui.wait_until("the session", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_until("why it can't sign in", |window, _, _| {
+        is_visible(window, "sign-in-providers-note") && !is_visible(window, "sign-in-form")
+    });
+    all_shots(&mut ui, "card");
+    ui.click("sign-in-retry");
+    ui.wait_until("the providers", |window, _, _| {
+        is_usable(window, "sign-in-form")
+    });
+    ui.click("sign-in-form");
+    ui.wait_until("the form", |window, _, _| {
+        is_visible(window, "provider-form-region")
+    });
 }
 
 /// A turn that fails as the AWS CLI's session expired offers its sign-in
@@ -243,23 +241,4 @@ fn an_expired_login_signs_in_again_as_it_was() {
     ui.wait_for_session("the turn under way", |session| {
         session.state() == &RunState::NeedsAction
     });
-}
-
-/// A login lost with its connection is put back once the machine is back,
-/// as its daemon ended it.
-#[test]
-fn a_login_lost_with_its_connection_is_put_back() {
-    let daemon = with_bedrock(Script::default(), None);
-    daemon.expire_aws();
-    let mut ui = open("bedrock-lost", daemon);
-    add_provider(&mut ui, "aws login");
-    let id = |part: &str| format!("providers-{AWS_LOGIN}-{part}");
-    ui.wait_until("the region", |window, _, _| is_usable(window, id("login")));
-    ui.act(|window, cx| window.click(id("login"), cx));
-    ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, id("prompt"))
-    });
-    assert!(ui.fake().bedrock_entry().is_some());
-    ui.fake().restart();
-    ui.wait_for_daemon("the entry gone", |fake| fake.bedrock_entry().is_none());
 }

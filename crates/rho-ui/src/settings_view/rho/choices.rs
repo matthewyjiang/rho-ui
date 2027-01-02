@@ -2,26 +2,53 @@
 //! Add provider share a searchable Select whose lifetime follows its row.
 
 use gpui_kit::component::{
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    select::{SearchableVec, Select, SelectDelegate, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingField},
-    AxisExt as _, IndexPath, Sizable as _,
+    ActiveTheme as _, AxisExt as _, IndexPath, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, AnyElement, App, AppContext as _, ClickEvent, Entity, IntoElement as _, SharedString,
-    Styled as _, Subscription, Window,
+    div, rems, AnyElement, App, AppContext as _, ClickEvent, Entity, IntoElement as _,
+    ParentElement as _, Rems, SharedString, Styled as _, Subscription, Task, Window,
 };
 
-use super::super::{
-    narrow::{menu_width, row_width},
-    CONTROL_REMS,
-};
+use super::super::{narrow::row_width, CONTROL_REMS};
 use crate::segmented;
 
 #[derive(Clone, PartialEq)]
 pub(in crate::settings_view) struct Choice {
     pub(in crate::settings_view) value: SharedString,
     pub(in crate::settings_view) label: SharedString,
+    place: Place,
+}
+
+/// Where a picker lists a choice.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Listed,
+    /// Under a line, after all that are [`Self::Listed`].
+    Last,
+}
+
+impl Choice {
+    pub(in crate::settings_view) fn new(
+        value: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            place: Place::Listed,
+        }
+    }
+
+    /// Set apart under a line, after a picker's other choices.
+    pub(in crate::settings_view) fn last(self) -> Self {
+        Self {
+            place: Place::Last,
+            ..self
+        }
+    }
 }
 
 impl SelectItem for Choice {
@@ -41,15 +68,89 @@ impl SelectItem for Choice {
     }
 }
 
+/// A picker's choices: one section for each [`Place`].
+struct Sections([SearchableVec<Choice>; 2]);
+
+impl Sections {
+    fn new(items: &[Choice]) -> Self {
+        Self([Place::Listed, Place::Last].map(|place| {
+            let placed = items.iter().filter(|item| item.place == place);
+            SearchableVec::new(placed.cloned().collect::<Vec<_>>())
+        }))
+    }
+}
+
+impl SelectDelegate for Sections {
+    type Item = Choice;
+
+    fn sections_count(&self, _: &App) -> usize {
+        self.0.len()
+    }
+
+    fn items_count(&self, section: usize) -> usize {
+        self.0[section].items_count(0)
+    }
+
+    fn item(&self, at: IndexPath) -> Option<&Choice> {
+        self.0[at.section].item(IndexPath::default().row(at.row))
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Choice: SelectItem<Value = V>,
+        V: PartialEq,
+    {
+        let mut sections = self.0.iter().enumerate();
+        sections.find_map(|(section, items)| Some(items.position(value)?.section(section)))
+    }
+
+    fn perform_search(&mut self, query: &str, window: &mut Window, cx: &mut App) -> Task<()> {
+        for items in &mut self.0 {
+            // A `SearchableVec` has searched once this returns.
+            items.perform_search(query, window, cx).detach();
+        }
+        Task::ready(())
+    }
+
+    /// The line above the last choices. Kit gives each header the height of
+    /// the first section's, which has none, so the line takes no room.
+    fn render_section_header(
+        &self,
+        section: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let first = self.0.iter().position(|items| items.items_count(0) > 0)?;
+        (section > first).then(|| {
+            let line = div().absolute().bottom_0().w_full().border_t_1();
+            let line = line.border_color(cx.theme().border);
+            div().relative().child(line).into_any_element()
+        })
+    }
+}
+
 struct Picker {
     items: Vec<Choice>,
-    state: Entity<SelectState<SearchableVec<Choice>>>,
+    state: Entity<SelectState<Sections>>,
     _subscription: Subscription,
 }
 
-/// The width of an open picker. Choices a little wider than the trailing
-/// column can use a line under the label instead of requiring a menu.
+/// The widest picker. Choices a little wider than the trailing column can
+/// use a line under the label instead of requiring a menu.
 const PICKER_REMS: f32 = 20.;
+/// What a menu's row has beside its label: Kit's insets, and room for the
+/// check and the scrollbar.
+const ROW_REMS: f32 = 3.;
+
+/// How wide a picker of `items` is beside its label, and so its menu: as the
+/// other controls, or wider for a longer label.
+fn picker_width(items: &[Choice], window: &Window, cx: &App) -> Rems {
+    let widest = items.iter().fold(0., |widest: f32, item| {
+        let label = segmented::required_width([item.label.clone()], window, cx);
+        widest.max(label / window.rem_size())
+    });
+    rems((widest + ROW_REMS).clamp(CONTROL_REMS, PICKER_REMS))
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::settings_view) enum Layout {
@@ -102,11 +203,7 @@ pub(in crate::settings_view) fn control(
 ) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement {
     let key = SharedString::from(format!("{id}-picker-{of}"));
     move |options, window, cx| {
-        let width = rems(if options.layout().is_vertical() {
-            PICKER_REMS
-        } else {
-            CONTROL_REMS
-        });
+        let vertical = options.layout().is_vertical();
         if let Some((current, Layout::Inline | Layout::Stacked)) = &selection {
             return segmented::group(
                 id.clone(),
@@ -127,21 +224,21 @@ pub(in crate::settings_view) fn control(
                     .flex_grow(1.)
                 }),
             )
-            .w(width)
-            .when(options.layout().is_vertical(), gpui_kit::Styled::w_full)
+            .w(rems(CONTROL_REMS))
+            .when(vertical, gpui_kit::Styled::w_full)
             .into_any_element();
         }
         let current = selection.as_ref().map(|(value, _)| value);
         let selected = items.iter().position(|item| Some(&item.value) == current);
         let new_picker = |window: &mut Window, cx: &mut gpui_kit::Context<'_, Picker>| {
-            let listed = SearchableVec::new(items.clone());
-            let index = selected.map(|row| IndexPath::default().row(row));
+            let listed = Sections::new(&items);
+            let index = current.and_then(|value| listed.position(value));
             let state = cx.new(|cx| SelectState::new(listed, index, window, cx).searchable(true));
             let pick = pick.clone();
             let subscription = cx.subscribe_in(
                 &state,
                 window,
-                move |_, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                move |_, _, event: &SelectEvent<Sections>, window, cx| {
                     if let SelectEvent::Confirm(Some(value)) = event {
                         pick(value, window, cx);
                     }
@@ -167,7 +264,7 @@ pub(in crate::settings_view) fn control(
                 None => state.set_selected_index(None, window, cx),
             });
         }
-        Select::new(&state)
+        let select = Select::new(&state)
             .id(id.clone())
             .accessibility_label(label.clone())
             .placeholder(if current.is_none() {
@@ -177,9 +274,16 @@ pub(in crate::settings_view) fn control(
             })
             .disabled(options.is_disabled())
             .with_size(options.size())
-            .w(width)
+            .w_full();
+        // Kit opens the menu as wide as the box around the field.
+        div()
+            .w(if vertical {
+                rems(PICKER_REMS)
+            } else {
+                picker_width(&items, window, cx)
+            })
             .max_w_full()
-            .menu_width(menu_width(PICKER_REMS, window))
+            .child(select)
             .into_any_element()
     }
 }

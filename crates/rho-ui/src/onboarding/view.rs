@@ -2,8 +2,8 @@
 //! page, a Back at the top left where the step has one, and the journey's
 //! progress dots at the bottom. A step's list scrolls in what the window
 //! leaves it, between the title and the step's buttons; in a window too
-//! short for that, the provider step scrolls whole, and an agent's sign-in
-//! in any it doesn't fit. They draw the step and send the user's events to
+//! short for that, the provider step scrolls whole, and a sign-in, an
+//! agent's or a provider's, in any it doesn't fit. They draw the step and send the user's events to
 //! [`Onboarding`]; they decide nothing.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -11,13 +11,11 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    form::Field,
     h_flex,
-    input::{Input, InputGroup, InputState},
     radio::Radio,
     scroll::ScrollableElement as _,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -27,22 +25,20 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::{provider_mark, AuthKind, Mark as Logo, ModelRef, PermissionMode, Runtime};
+use rho_ui_core::{provider_mark, Mark as Logo, ModelRef, PermissionMode, Runtime};
 
 use super::machine::{
-    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Presence,
-    Provider, Save, Scope, SignIn, Step,
+    Agent, Event, Install, Method, Picked, Presence, Provider, Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
 mod recovery;
 mod unreachable;
-use crate::bedrock_form;
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, MachineId};
+use crate::provider_form::ProviderForm;
 use crate::segmented;
 use crate::session_settings::{failure_buttons, runtime_id, Attempt};
-use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The column every step's content sits in.
 const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
@@ -51,6 +47,11 @@ const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
 /// machine chip, buttons and dots take up to 25.5rem, with the title on two
 /// lines, and a row 4.4rem. The smallest window is 30rem tall unscaled.
 const SHORT: gpui_kit::Rems = gpui_kit::Rems(30.);
+
+/// The window height under which a provider's form starts higher up: a new
+/// server's takes 34.3rem with its dots, and its problem, warning and
+/// credential store up to 7.5rem more.
+const SHORT_FORM: gpui_kit::Rems = gpui_kit::Rems(42.);
 
 /// `machine`'s onboarding, filling its parent; nothing once it has none.
 /// `chip` names a remote machine above the step.
@@ -66,15 +67,20 @@ pub(crate) fn render(
     let step = journey.step().clone();
     let dots = journey.path().dots(&step);
     let ui = Ui {
-        form: state.key(machine)?.entity_id(),
+        form: state.form(machine).map(Entity::entity_id),
         onboarding: onboarding.clone(),
         machine: machine.clone(),
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
-    let short = step.chooses_store()
-        || matches!(step, Step::Provider { .. } | Step::AgentSignIn(_))
-            && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
+    let under = |height: gpui_kit::Rems| {
+        window.viewport_size().height < height.to_pixels(window.rem_size())
+    };
+    let short = match step {
+        Step::Provider { .. } | Step::AgentSignIn(_) => under(SHORT),
+        Step::SignIn { .. } => step.chooses_store() || under(SHORT_FORM),
+        _ => false,
+    };
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Restoring { .. } => pending(None, cx),
@@ -90,7 +96,7 @@ pub(crate) fn render(
             method,
             state,
             entry: _,
-        } => ui.sign_in(provider, method, state, cx),
+        } => ui.sign_in(provider, method, *state, cx),
         Step::Model {
             scope,
             picked,
@@ -106,8 +112,8 @@ pub(crate) fn render(
         .when(centered, gpui_kit::Styled::items_center)
         .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
         .child(body);
-    // An agent's sign-in can overflow a window taller than `SHORT` too.
-    let column = if short || matches!(step, Step::AgentSignIn(_)) {
+    // A sign-in can overflow a window taller than `short` is for too.
+    let column = if short || matches!(step, Step::AgentSignIn(_) | Step::SignIn { .. }) {
         column
             .overflow_y_scrollbar()
             .id(SharedString::from(format!("onboarding-short-{machine}")))
@@ -161,32 +167,13 @@ pub(crate) fn render(
     )
 }
 
-/// A sign-in form's state: open, with why the last try failed, if it
-/// did, and whether its address was to blame, or busy while what it took
-/// is on its way.
-#[derive(Clone, Copy)]
-enum Form<'a> {
-    Open(Option<&'a str>),
-    AddressRefused(&'a str),
-    Busy,
-}
-
-impl<'a> Form<'a> {
-    fn failed(self) -> Option<&'a str> {
-        match self {
-            Self::Open(failed) => failed,
-            Self::AddressRefused(why) => Some(why),
-            Self::Busy => None,
-        }
-    }
-}
-
 /// What a pick of a row does.
 type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What each control of one machine's step sends to.
 struct Ui {
-    form: gpui_kit::EntityId,
+    /// The sign-in form on screen: a click meant for another's is late.
+    form: Option<gpui_kit::EntityId>,
     onboarding: Entity<Onboarding>,
     machine: MachineId,
 }
@@ -209,10 +196,7 @@ impl Ui {
             (self.onboarding.clone(), self.machine.clone(), self.form);
         move |event, window, cx| {
             onboarding.update(cx, |onboarding, cx| {
-                if onboarding
-                    .key(&machine)
-                    .is_some_and(|key| key.entity_id() == form)
-                {
+                if onboarding.form(&machine).map(Entity::entity_id) == form {
                     onboarding.send(&machine, event, window, cx);
                 }
             });
@@ -517,7 +501,7 @@ impl Ui {
             segmented::choices(
                 "onboarding-method",
                 "Sign in with",
-                (provider.methods()).map(|method| (method.clone(), method.label.clone())),
+                (provider.methods()).map(|method| (method.clone(), method.form.label.clone())),
                 method,
                 move |method, window, cx| {
                     dispatch(Event::PickMethod(method.clone()), window, cx);
@@ -526,145 +510,26 @@ impl Ui {
         })
     }
 
-    fn sign_in(
-        &self,
-        provider: &Provider,
-        method: &Method,
-        state: &SignIn,
-        cx: &App,
-    ) -> AnyElement {
-        let methods = self.method_choice(provider, method);
-        let body = match state {
-            SignIn::Store(failure) => return self.storage(*failure, cx),
-            SignIn::Key { refused } => self.form(method, Form::Open(refused.as_deref()), cx),
-            SignIn::Endpoint(Connect::Idle { failed }) => {
-                let form = match failed {
-                    Some(ConnectFailed::Address(why)) => Form::AddressRefused(why),
-                    other => Form::Open(other.as_ref().map(ConnectFailed::why)),
-                };
-                self.form(method, form, cx)
-            }
-            SignIn::Saving | SignIn::Endpoint(Connect::Connecting) => {
-                self.form(method, Form::Busy, cx)
-            }
-            SignIn::Login(Login::Idle { failed }) => v_flex()
-                .gap(rems(1.25))
-                .children(self.aws_boxes(method, AuthKind::Login, Form::Open(None), cx))
-                .when_some(failed.clone(), |this, why| this.child(problem(why, cx)))
-                .child(actions().child(if method.asks_region() {
-                    // It needs no browser while the AWS CLI is signed in.
-                    self.primary("Continue", cx)
-                        .when(self.lacks_region(method, cx), |button| {
-                            button.disabled(true)
-                        })
-                } else {
-                    self.primary("Continue in browser", cx)
-                        .child(Icon::new(Lucide::ArrowUpRight).small())
-                }))
-                .into_any_element(),
-            SignIn::Login(Login::Starting) => waiting("Starting…", cx).into_any_element(),
-            SignIn::Login(Login::Prompted(prompt)) => v_flex()
-                .gap(rems(1.25))
-                .child(prompt_details(
-                    "onboarding",
-                    browser_elsewhere(&self.machine, prompt),
-                    prompt,
-                    Size::Large,
-                    cx,
-                ))
-                .child(waiting("Waiting for the browser…", cx))
-                .into_any_element(),
+    fn sign_in(&self, provider: &Provider, method: &Method, state: SignIn, cx: &App) -> AnyElement {
+        if let SignIn::Store(failure) = state {
+            return self.storage(failure, cx);
+        }
+        let Some(form) = self.onboarding.read(cx).form(&self.machine) else {
+            return pending(None, cx);
         };
-        let title = match method.kind {
-            MethodKind::Endpoint { .. } => format!("Connect to {}", provider.name),
-            MethodKind::Key | MethodKind::Login => format!("Sign in to {}", provider.name),
+        let title = if method.form.provider.is_none() {
+            form.read(cx).title()
+        } else if method.is_server() {
+            format!("Connect to {}", provider.name).into()
+        } else {
+            format!("Sign in to {}", provider.name).into()
         };
         v_flex()
             .gap(rems(1.25))
             .child(heading(title))
-            .children(methods)
-            .child(body)
-            .into_any_element()
-    }
-
-    /// The boxes for Bedrock's region, and the profile of an AWS login, if
-    /// `method` is one of its ways to sign in.
-    fn aws_boxes(&self, method: &Method, kind: AuthKind, form: Form<'_>, cx: &App) -> Vec<Field> {
-        let aws = self.onboarding.read(cx).aws(&self.machine);
-        let Some(aws) = aws.filter(|_| method.asks_region()) else {
-            return Vec::new();
-        };
-        let boxes = aws.read(cx).boxes("onboarding", kind, Size::Large);
-        boxes
-            .into_iter()
-            .map(|(input, name)| {
-                bedrock_form::named(name, input.disabled(matches!(form, Form::Busy)))
-            })
-            .collect()
-    }
-
-    /// Whether `method` needs a region that isn't there.
-    fn lacks_region(&self, method: &Method, cx: &App) -> bool {
-        let aws = self.onboarding.read(cx).aws(&self.machine);
-        method.asks_region()
-            && aws.is_none_or(|aws| aws.read(cx).setup(AuthKind::Login, cx).is_none())
-    }
-
-    /// The boxes `method` takes, a server's address or a region and then a key, with
-    /// why the last try failed under them, and Continue, busy while they
-    /// are on their way.
-    fn form(&self, method: &Method, form: Form<'_>, cx: &App) -> AnyElement {
-        let busy = matches!(form, Form::Busy);
-        let onboarding = self.onboarding.read(cx);
-        let (Some(address), Some(key)) = (
-            onboarding.address(&self.machine),
-            onboarding.key(&self.machine),
-        ) else {
-            return gpui_kit::Empty.into_any_element();
-        };
-        let takes_address = matches!(method.kind, MethodKind::Endpoint { .. });
-        let takes_key = method.takes_key();
-        let blank = |input: &Entity<InputState>| input.read(cx).value().trim().is_empty();
-        let empty = (takes_address && blank(address))
-            || (takes_key && blank(key))
-            || self.lacks_region(method, cx);
-        v_flex()
-            .gap(space::GROUP)
-            .when(takes_address, |this| {
-                // An address to blame takes Kit's invalid frame, which only
-                // a group has.
-                this.child(
-                    InputGroup::new("onboarding-address-group")
-                        .large()
-                        .invalid(matches!(form, Form::AddressRefused(_)))
-                        .disabled(busy)
-                        .input(Input::new(address).id("onboarding-address")),
-                )
-            })
-            .children(self.aws_boxes(method, AuthKind::ApiKey, form, cx))
-            .when(takes_key, |this| {
-                let key = Input::new(key)
-                    .id("onboarding-key")
-                    .large()
-                    .mask_toggle()
-                    .disabled(busy);
-                // Named as the region above it is.
-                if method.asks_region() {
-                    this.child(bedrock_form::named("API key", key))
-                } else {
-                    this.child(key)
-                }
-            })
-            .when_some(form.failed(), |this, why| {
-                this.child(problem(why.to_owned(), cx))
-            })
-            .child(
-                actions().child(
-                    self.primary("Continue", cx)
-                        .when(empty, |button| button.disabled(true))
-                        .when(busy, busy_button),
-                ),
-            )
+            .children(self.method_choice(provider, method))
+            .child(form.clone())
+            .child(actions().child(ProviderForm::save_button(form, cx).large()))
             .into_any_element()
     }
 
@@ -873,7 +738,7 @@ fn waiting(text: &'static str, cx: &App) -> impl IntoElement {
 
 /// The ways to sign in to `provider`, as one line: "Account or API key".
 fn methods_line(provider: &Provider) -> SharedString {
-    let labels: Vec<&str> = provider.methods().map(|m| m.label.as_str()).collect();
+    let labels: Vec<&str> = provider.methods().map(|m| m.form.label.as_str()).collect();
     SharedString::from(labels.join(" or "))
 }
 

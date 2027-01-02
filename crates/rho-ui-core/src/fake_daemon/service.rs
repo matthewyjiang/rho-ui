@@ -81,7 +81,6 @@ use rho_protocol::{
 
 use super::hooks_files::Observers;
 use super::{
-    auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
     bot::BotMethods,
     browser::BrowserCall,
@@ -2634,10 +2633,7 @@ impl Service for Fake {
             &mut state.failed_provider_lists,
             "could not load config: expected `=`",
         )?;
-        let mut providers = FakeAuth::providers();
-        // Behind "More", first.
-        providers.splice(1..1, state.bedrock_provider());
-        Ok(ProviderListResponse::new(providers))
+        Ok(ProviderListResponse::new(state.providers()))
     }
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {
@@ -2678,7 +2674,7 @@ impl Service for Fake {
     ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
         let mut state = self.lock();
         if params.auth == AWS_LOGIN {
-            return state.log_in_to_bedrock(&params);
+            return state.log_in_to_bedrock(params.flow);
         }
         state.auth.login(&params)
     }
@@ -3217,6 +3213,17 @@ fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
     reason = "the trait's methods return futures; a scripted answer has nothing to await"
 )]
 impl SettingsService for Fake {
+    async fn setup_provider(
+        &self,
+        params: rho_protocol::ProviderSetupParams,
+    ) -> Result<(rho_protocol::ProviderSetupResponse, Option<LoginStream>), RpcError> {
+        if params.key.is_some() {
+            let wait = self.lock().answer_holds.of(Answers::AuthKeys).arrive();
+            hold::released(wait).await?;
+        }
+        self.lock().set_up_provider(params)
+    }
+
     async fn place_session(
         &self,
         params: rho_protocol::SessionPlaceParams,
@@ -3519,7 +3526,7 @@ impl SettingsService for Fake {
 
     async fn refresh_models(
         &self,
-        params: rho_protocol::ModelRefreshParams,
+        _: rho_protocol::ModelRefreshParams,
     ) -> Result<rho_protocol::ModelRefreshResponse, RpcError> {
         let wait = self
             .lock()
@@ -3527,7 +3534,7 @@ impl SettingsService for Fake {
             .of(Answers::ModelRefreshes)
             .arrive();
         hold::released(wait).await?;
-        self.lock().refresh_models_of(params.only)
+        Ok(self.lock().refresh_models())
     }
 
     async fn list_mcp_servers(&self, params: McpListParams) -> Result<McpListResponse, RpcError> {

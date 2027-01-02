@@ -747,7 +747,7 @@ fn a_page_asks_before_a_reload_that_couldnt_say_what_it_lost() {
     let app = page.ui.app.clone();
     page.ui.cx.update(|cx| {
         let auths = app.read(cx).auths().clone();
-        auths.update(cx, |auths, cx| auths.login_to(&local, KEY_AUTH, None, cx));
+        auths.update(cx, |auths, cx| auths.login_to(&local, KEY_AUTH, cx));
     });
     page.hears(Err(NoUpdate::Updated {
         schema: Some(SCHEMA_VERSION + 1),

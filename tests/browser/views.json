@@ -65,6 +65,7 @@
   "releases-switch": { "from": "releases", "open": ["4.0 beta"], "shows": "update-why-local" },
   "settings-sync-settings": { "from": "settings-experimental", "open": ["experimental-sync"], "shows": "sync-settings-add-machine" },
   "settings-providers": { "from": "settings", "open": ["Models"], "shows": "providers-store-file" },
+  "settings-provider-form": { "from": "settings-providers", "open": ["providers-add", "Ollama"], "shows": "provider-form-save" },
   "settings-runtimes": { "from": "settings-providers", "open": ["open-runtimes"], "shows": "runtime-choose-models" },
   "settings-runtime-account": { "from": "settings-runtimes", "open": ["runtime-open-claude-code"], "shows": "runtime-default-model" },
   "settings-runtime-logout": { "from": "settings-runtime-account", "open": ["runtime-logout-claude-code"], "shows": "confirm-ok" },

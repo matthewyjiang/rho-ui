@@ -123,6 +123,7 @@ mod models;
 pub(crate) mod page_upload;
 mod plugins;
 mod processes;
+mod provider_setup;
 mod pull_requests;
 mod push;
 mod queue;
@@ -143,12 +144,12 @@ mod usage;
 mod worktrees;
 
 pub use agents::AgentError;
-pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
+pub use bedrock::{is_aws_login, BEDROCK};
 pub use bot::{BotChannelChange, BotClient, DiscordPicture};
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;
-pub use config_files::{HooksFileRead, ProviderChange, TableRead};
+pub use config_files::{HooksFileRead, TableRead};
 pub use devices::{DeviceError, KeyThere, PairedDevice};
 pub use forges::ForgeEditError;
 pub use history::HistoryError;
@@ -173,6 +174,7 @@ pub use mesh::{
     MachineLink, Mesh, MeshError,
 };
 pub use plugins::{Enablement, IfExists, PluginError};
+pub use provider_setup::SetupSubmit;
 pub use pull_requests::PullRequestError;
 pub use push::PushError;
 pub use queue::{During, Prompted, Unqueued};

@@ -1,10 +1,7 @@
 //! The fake's provider model lists, as `rho/model/refresh` fetches them
 //! again: one list, provider `fake`'s, while a profile is signed in, and
-//! the models.dev catalog. A refresh of `ollama` alone fetches from a
-//! local server at [`OLLAMA_ADDRESS`], once the `providers` table sets
-//! that address, and adds its models; it has no decision list. A server
-//! stopped ([`FakeDaemon::stop_ollama`]), or another address, doesn't
-//! answer. A test releases models the lists don't have
+//! the models.dev catalog. Setting a server up adds its models
+//! ([`super::provider_setup`]). A test releases models the lists don't have
 //! yet ([`FakeDaemon::release_models`]), which a refresh that fetches
 //! `fake`'s list adds to every loaded session's models and to
 //! `rho/model/list`, or makes a fetch fail
@@ -16,8 +13,8 @@
 use std::sync::Arc;
 
 use rho_protocol::{
-    methods::ModelChoice, ConfigTable, ErrorCode, ModelListKind, ModelListRefresh, ModelRef,
-    ModelRefreshOutcome, ModelRefreshResponse, ModelRefreshTarget, RpcError, SessionEvent,
+    methods::ModelChoice, ModelListKind, ModelListRefresh, ModelRef, ModelRefreshOutcome,
+    ModelRefreshResponse, SessionEvent,
 };
 
 use super::{model_choices, runtimes::Antigravity, FakeDaemon, State, KEY_AUTH, LOGIN_AUTH};
@@ -26,11 +23,8 @@ use super::{model_choices, runtimes::Antigravity, FakeDaemon, State, KEY_AUTH, L
 /// for it.
 pub const OLLAMA_ADDRESS: &str = "http://127.0.0.1:11434/v1";
 
-/// The rho provider of the local Ollama server.
-const OLLAMA: &str = "ollama";
-
 /// The models the local Ollama server has pulled.
-const OLLAMA_MODELS: [&str; 3] = ["gpt-oss:20b", "qwen3-coder:30b", "llama3.2"];
+pub(super) const OLLAMA_MODELS: [&str; 3] = ["gpt-oss:20b", "qwen3-coder:30b", "llama3.2"];
 
 /// The provider of every fake model.
 const PROVIDER: &str = "fake";
@@ -51,83 +45,20 @@ pub(super) struct FakeModelRefresh {
     /// How many refreshes the daemon answered.
     answered: usize,
     /// Whether the local Ollama server is stopped.
-    ollama_stopped: bool,
+    pub(super) ollama_stopped: bool,
     /// How many `rho/model/list` requests have yet to fail.
     pub(super) failed_lists: usize,
 }
 
 impl State {
-    /// Fetches `only`'s lists, or every list ([`Self::refresh_models`]).
-    pub(super) fn refresh_models_of(
-        &mut self,
-        only: Option<ModelRefreshTarget>,
-    ) -> Result<ModelRefreshResponse, RpcError> {
-        match only {
-            None => Ok(self.refresh_models()),
-            Some(target) if target.provider == OLLAMA => self.refresh_ollama(),
-            Some(target) => Err(RpcError::new(
-                ErrorCode::InvalidParams,
-                format!("the fake lists no models of {}", target.provider),
-            )),
-        }
-    }
-
-    /// Fetches the local Ollama server's models, at the address the
-    /// `providers` table sets.
-    fn refresh_ollama(&mut self) -> Result<ModelRefreshResponse, RpcError> {
-        self.model_refresh.answered += 1;
-        let address = self
-            .config_files
-            .entry(ConfigTable::Providers, OLLAMA)
-            .and_then(|entry| entry.get("base_url")?.as_str().map(str::to_owned))
-            .ok_or_else(|| {
-                RpcError::new(
-                    ErrorCode::InvalidParams,
-                    "ollama has no address: log in first",
-                )
-            })?;
-        let outcome = if address == OLLAMA_ADDRESS && !self.model_refresh.ollama_stopped {
-            let pulled = OLLAMA_MODELS.map(|model| ModelChoice {
-                model: ModelRef {
-                    provider: OLLAMA.to_owned(),
-                    model: model.to_owned(),
-                },
-                label: model.to_owned(),
-                reasoning: None,
-            });
-            self.models.send_modify(|list| {
-                let list = Arc::make_mut(list);
-                list.models.retain(|choice| choice.model.provider != OLLAMA);
-                list.models.extend(pulled);
-            });
-            ModelRefreshOutcome::Refreshed {
-                models: u32::try_from(OLLAMA_MODELS.len()).unwrap_or(u32::MAX),
-            }
-        } else {
-            ModelRefreshOutcome::Failed {
-                message: format!("Couldn't reach {address}: connection refused"),
-            }
-        };
-        // It speaks only OpenAI's API, as LM Studio does, so it has no
-        // decision list for rho to fetch.
-        let decision = ModelRefreshOutcome::Failed {
-            message: "Ollama /api/tags returned 404".to_owned(),
-        };
-        let lists = [
-            (ModelListKind::Chat, outcome),
-            (ModelListKind::Decision, decision),
-        ];
-        Ok(ModelRefreshResponse {
-            lists: lists
-                .into_iter()
-                .map(|(list, outcome)| ModelListRefresh {
-                    provider: OLLAMA.to_owned(),
-                    list,
-                    outcome,
-                })
-                .collect(),
-            catalog: None,
-        })
+    /// Lists `models` as `provider`'s, in place of those it had.
+    pub(super) fn list_models_of(&mut self, provider: &str, models: Vec<ModelChoice>) {
+        self.models.send_modify(|list| {
+            let list = Arc::make_mut(list);
+            list.models
+                .retain(|choice| choice.model.provider != provider);
+            list.models.extend(models);
+        });
     }
 
     /// Fetches the model lists again: when `fake`'s list refreshes, the
@@ -241,7 +172,7 @@ impl FakeDaemon {
         self.service.lock().model_refresh.failed_lists = count;
     }
 
-    /// Stops the local Ollama server, so a refresh of it fails.
+    /// Stops the local Ollama server, so connecting to it fails.
     pub fn stop_ollama(&self) {
         self.service.lock().model_refresh.ollama_stopped = true;
     }

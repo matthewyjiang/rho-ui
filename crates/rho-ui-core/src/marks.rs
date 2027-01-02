@@ -141,9 +141,10 @@ pub fn provider_mark(provider: &str, entries: &[ProviderEntry]) -> Option<Mark> 
             .iter()
             .find(|entry| {
                 entry
+                    .setup
                     .methods
                     .iter()
-                    .any(|method| method.provider == provider)
+                    .any(|method| method.provider.as_deref() == Some(provider))
             })
             .and_then(|entry| Mark::of_provider(&entry.id))
     })
@@ -151,7 +152,7 @@ pub fn provider_mark(provider: &str, entries: &[ProviderEntry]) -> Option<Mark> 
 
 #[cfg(test)]
 mod tests {
-    use crate::{AuthKind, SignInMethod};
+    use crate::{ProviderOffer, SetupKind, SetupMethod, SetupPurpose};
 
     use super::*;
 
@@ -159,35 +160,20 @@ mod tests {
     /// none where neither names one.
     #[test]
     fn a_model_takes_the_first_mark_that_names_its_provider() {
+        let entry = |id: &str, name: &str, providers: &[&str]| {
+            let methods = providers.iter().map(|provider| {
+                let mut method =
+                    SetupMethod::new(*provider, "API key", SetupKind::Form, Vec::new());
+                method.provider = Some((*provider).to_owned());
+                method
+            });
+            let offer = ProviderOffer::new(SetupPurpose::Conversation, methods.collect());
+            ProviderEntry::new(id, name, offer)
+        };
         let entries = [
-            ProviderEntry::new(
-                "openai",
-                "OpenAI",
-                vec![
-                    SignInMethod::new("codex", "openai-codex", "ChatGPT account", AuthKind::Login),
-                    SignInMethod::new("openai", "openai", "API key", AuthKind::ApiKey),
-                ],
-            ),
-            ProviderEntry::new(
-                "mistral",
-                "Mistral AI",
-                vec![SignInMethod::new(
-                    "mistral",
-                    "mistral-eu",
-                    "API key",
-                    AuthKind::ApiKey,
-                )],
-            ),
-            ProviderEntry::new(
-                "cliproxyapi",
-                "cliproxyapi",
-                vec![SignInMethod::new(
-                    "cliproxyapi",
-                    "cliproxyapi",
-                    "API key",
-                    AuthKind::ApiKey,
-                )],
-            ),
+            entry("openai", "OpenAI", &["openai-codex", "openai"]),
+            entry("mistral", "Mistral AI", &["mistral-eu"]),
+            entry("cliproxyapi", "cliproxyapi", &["cliproxyapi"]),
         ];
         let cases = [
             ("openai-codex", Some(Mark::Codex)),

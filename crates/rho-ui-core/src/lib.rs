@@ -110,24 +110,23 @@ pub use daemon::uploads::{
     LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
-    is_aws_login, link_machines, AgentError, Answered, BedrockEntry, BedrockSetup,
-    BotChannelChange, BotClient, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
-    BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, DiscordPicture, During,
-    Enablement, Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant,
-    GrantAccess, GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust,
-    HooksFileRead, IfExists, JobFeed, KeepsOrder, KeyThere, LeftSecret, LimitsError,
-    LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location,
-    MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpReturn, McpSave,
-    McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
+    is_aws_login, link_machines, AgentError, Answered, BotChannelChange, BotClient, BrowserInputs,
+    BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached,
+    DeviceError, DiscordPicture, During, Enablement, Excerpt, ExcerptRole, FeedWait, FolderSizes,
+    Folders, ForgeEditError, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
+    HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, KeepsOrder, KeyThere, LeftSecret,
+    LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal,
+    Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpReturn,
+    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
     McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
     Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey,
-    Prompted, ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
-    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep,
-    ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, Start,
-    SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch,
-    VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
+    Prompted, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError, PushError, Report,
+    ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere,
+    RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep, ServiceState, SessionId,
+    SessionListing, SessionMark, SessionSummary, SetupSubmit, Start, SurfaceActionError, TableRead,
+    TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -241,11 +240,11 @@ pub use rho_protocol::{
 /// The auth profiles, logins and credential store [`Daemon`]'s sign-in
 /// methods speak of, as rho-protocol has them.
 pub use rho_protocol::{
-    AuthKind, AuthStatus, AuthSummary, CliProxyApiEndpoint, CliProxyApiKeyState,
-    CliProxyApiPreview, CliProxyApiSetResponse, CliProxyApiWire, CredentialStoreKind,
-    CredentialStoreStatus, LoginId, LoginOutcome, LoginPrompt, MonitorFailure, MonitorGetResponse,
-    MonitorPreview, MonitorState, MonitorValidateResponse, ProviderEntry, SignInMethod,
-    StoreSelectedBy, UncheckedKey, UncheckedReason,
+    AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, LoginId,
+    LoginOutcome, LoginPrompt, MonitorFailure, MonitorGetResponse, MonitorPreview, MonitorState,
+    MonitorValidateResponse, ProviderEntry, ProviderOffer, ProviderSetupResponse, SetupChoice,
+    SetupConnected, SetupField, SetupInput, SetupKey, SetupKeyInput, SetupKeyScope, SetupKind,
+    SetupMethod, SetupPurpose, StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 /// Which daemon a machine runs ([`DaemonInfo::identity`]), how a session
 /// anywhere in the machines a person linked is named, a session another

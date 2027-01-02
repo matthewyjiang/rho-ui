@@ -715,10 +715,7 @@ impl SettingsView {
         let control: Control = match &spec.kind {
             // A switch is on or off, which machines that differ aren't.
             SettingKind::Bool if separate => {
-                let items = ["On", "Off"].map(|name| choices::Choice {
-                    value: name.into(),
-                    label: name.into(),
-                });
+                let items = ["On", "Off"].map(|name| choices::Choice::new(name, name));
                 let scope = setting.scope.clone();
                 Box::new(choices::control(
                     id,
@@ -1258,17 +1255,13 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
 /// may share one this one doesn't list. It is on screen all the same: what is
 /// approved beside it counts on that.
 fn choice_items(choices: &[SettingChoice], shared: Option<&SharedString>) -> Vec<choices::Choice> {
-    let known = choices.iter().map(|choice| choices::Choice {
-        value: choice.value.clone().into(),
-        label: choice.label.clone().into(),
-    });
+    let known = choices
+        .iter()
+        .map(|choice| choices::Choice::new(choice.value.clone(), choice.label.clone()));
     let mut items: Vec<_> = known.collect();
     if let Some(shared) = shared.filter(|shared| !shared.is_empty()) {
         if !items.iter().any(|item| item.value == *shared) {
-            items.push(choices::Choice {
-                value: shared.clone(),
-                label: plain(shared).into(),
-            });
+            items.push(choices::Choice::new(shared.clone(), plain(shared)));
         }
     }
     items

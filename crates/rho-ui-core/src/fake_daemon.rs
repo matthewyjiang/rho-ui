@@ -476,6 +476,8 @@ mod models;
 mod plugins;
 mod poses;
 mod processes;
+mod provider_setup;
+pub use provider_setup::{BARE_ADDRESS, SERVER_ADDRESS};
 mod pull_requests;
 mod recorded;
 mod reports;

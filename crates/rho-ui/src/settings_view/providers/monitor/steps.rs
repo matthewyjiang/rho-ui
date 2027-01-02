@@ -1,4 +1,4 @@
-//! Local-only, after inference. Never reuse a validation on retry.
+//! The steps, on a local connection only. Never reuse a validation on retry.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,14 +67,9 @@ impl Drop for Discard {
 }
 
 impl Visit {
-    pub(super) async fn monitor(
-        &self,
-        base: String,
-        summary: String,
-        cx: &mut AsyncWindowContext,
-    ) -> Option<()> {
-        let mut initial = self.inspect(&base, &summary, cx).await?;
-        self.ask(cx, Prompt::Offer(summary, initial.1)).await?;
+    pub(super) async fn monitor(&self, base: String, cx: &mut AsyncWindowContext) -> Option<()> {
+        let mut initial = self.inspect(&base, "", cx).await?;
+        self.ask(cx, Prompt::Offer(base.clone(), initial.1)).await?;
         let mut url = String::new();
         loop {
             let ChoiceMade::Text(input) = self.ask(cx, Prompt::Url(url)).await? else {
@@ -164,7 +159,6 @@ impl Visit {
         self.refresh_snapshot(cx);
         match enabled {
             Ok(cleanup) => {
-                self.update(cx, |w, _, _| w.saved = None)?;
                 if cleanup {
                     self.message(
                         cx,
@@ -191,13 +185,10 @@ impl Visit {
         }
     }
     async fn profile_changed(&self, context: &str, cx: &mut AsyncWindowContext) {
-        self.update(cx, |w, _, _| {
-            w.saved = None;
-            w.stale = true;
-        });
         self.message(
             cx,
-            &format!("{context} Provider changed. Reopen Providers before setting up quotas."),
+            format!("{context} Provider changed. Reopen Providers before setting up quotas.")
+                .trim_start(),
         )
         .await;
     }
@@ -228,15 +219,11 @@ impl Visit {
                 "Can’t check monitoring. Check the connection and try again."
             }
         };
-        self.update(cx, |w, _, _| {
-            if !matches!(inspected, Availability::Unavailable) {
-                w.saved = None;
-            }
-            if matches!(inspected, Availability::Inapplicable) {
-                w.stale = true;
-            }
-        })?;
-        let text = format!("{context} · {reason}");
+        let text = if context.is_empty() {
+            reason.to_owned()
+        } else {
+            format!("{context} · {reason}")
+        };
         let prompt = match inspected {
             Availability::UpdateRequired => Prompt::OlderRho(text),
             _ => Prompt::Message(text),

@@ -1,6 +1,6 @@
 //! The fake daemon's sign-ins: three auth profiles, [`KEY_AUTH`], which
 //! every session runs on, [`LOGIN_AUTH`] and [`OTHER_KEY_AUTH`], the
-//! credential store, and the providers a setup offers.
+//! credential store.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,11 +8,11 @@ use rho_protocol::{
     login_relay, AuthKeyParams, AuthKeyResponse, AuthKind, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
     AuthLogoutResponse, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
-    ErrorCode, LoginFlow, LoginId, LoginOutcome, LoginPrompt, LoginRelay, LoginStream,
-    ProviderEntry, RpcError, SignInMethod, StoreSelectedBy, UncheckedKey, UncheckedReason,
+    ErrorCode, LoginFlow, LoginId, LoginOutcome, LoginPrompt, LoginRelay, LoginStream, RpcError,
+    StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 
-use super::{models::OLLAMA_ADDRESS, Script};
+use super::Script;
 
 /// The auth profile every session runs on, which takes an API key. It
 /// starts signed in, unless [`Script::signed_out`].
@@ -39,28 +39,6 @@ pub const LOGIN_CODE: &str = "FAKE-CODE";
 
 /// The key [`KEY_AUTH`] has saved when it starts signed in.
 pub const SAVED_KEY: &str = "fake-key-0";
-
-/// The providers listed after Ollama, as `(id, name)`: with them, the
-/// list is longer than a window shows at once, as rho's is.
-const MORE_PROVIDERS: [(&str, &str); 10] = [
-    ("anthropic", "Anthropic"),
-    ("google", "Google"),
-    ("github-copilot", "GitHub Copilot"),
-    ("kimi-code", "Kimi Code"),
-    ("minimax", "MiniMax"),
-    ("moonshot", "Moonshot AI"),
-    ("opencode-go", "OpenCode Go"),
-    ("openrouter", "OpenRouter"),
-    ("qwen-token-plan", "Qwen Token Plan"),
-    ("xai", "xAI"),
-];
-
-/// Provider `id`, behind "More", signing in to `fake` with
-/// [`OTHER_KEY_AUTH`].
-fn other_key(id: &str, name: &str) -> ProviderEntry {
-    let key = SignInMethod::new(OTHER_KEY_AUTH, "fake", "API key", AuthKind::ApiKey);
-    ProviderEntry::new(id, name, vec![key])
-}
 
 /// The fake's credentials, and the login under way, if any.
 #[derive(Debug)]
@@ -188,41 +166,6 @@ impl FakeAuth {
 
     pub(super) fn store(&self) -> CredentialStoreStatus {
         self.store.clone()
-    }
-
-    /// The providers a setup screen offers, as `rho/provider/list` lists
-    /// them, under real providers' IDs, which name their logos: `OpenAI`,
-    /// popular, with an account first and an API key, then Mistral, behind
-    /// "More", with [`OTHER_KEY_AUTH`], both signing in to provider `fake`,
-    /// Ollama, whose every method needs its address first, as rho's does,
-    /// and [`MORE_PROVIDERS`], like Mistral.
-    pub(super) fn providers() -> Vec<ProviderEntry> {
-        let mut providers = vec![
-            ProviderEntry::new(
-                "openai",
-                "OpenAI",
-                vec![
-                    SignInMethod::new(LOGIN_AUTH, "fake", "Account", AuthKind::Login),
-                    SignInMethod::new(KEY_AUTH, "fake", "API key", AuthKind::ApiKey),
-                ],
-            )
-            .with_popular(),
-            other_key("mistral", "Mistral"),
-            ProviderEntry::new(
-                "ollama",
-                "Ollama",
-                vec![
-                    SignInMethod::new("none", "ollama", "No sign-in", AuthKind::Keyless)
-                        .with_needs_endpoint()
-                        .with_default_endpoint(OLLAMA_ADDRESS),
-                    SignInMethod::new(KEY_AUTH, "ollama", "API key", AuthKind::ApiKey)
-                        .with_needs_endpoint()
-                        .with_default_endpoint(OLLAMA_ADDRESS),
-                ],
-            ),
-        ];
-        providers.extend(MORE_PROVIDERS.iter().map(|&(id, name)| other_key(id, name)));
-        providers
     }
 
     pub(super) fn list(&self) -> Vec<AuthSummary> {

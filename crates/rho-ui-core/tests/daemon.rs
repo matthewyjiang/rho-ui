@@ -35,8 +35,6 @@ use smol::block_on;
 
 #[path = "daemon/limits.rs"]
 mod limits;
-#[path = "daemon/provider_change.rs"]
-mod provider_change;
 mod support;
 #[path = "daemon/uploads.rs"]
 mod uploads;

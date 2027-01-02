@@ -30,7 +30,10 @@ impl ProviderNames {
     /// Its mark is as [`provider_mark`] names it.
     pub(super) fn label(&self, id: &str) -> ProviderLabel {
         let found = self.0.iter().find_map(|entry| {
-            let method = entry.methods.iter().find(|method| method.provider == id)?;
+            let methods = &entry.setup.methods;
+            let method = methods
+                .iter()
+                .find(|method| method.provider.as_deref() == Some(id))?;
             Some((entry, method))
         });
         let name = match found {
@@ -51,6 +54,7 @@ impl ProviderNames {
 /// Whether `entry`'s methods sign in to more than one provider.
 fn signs_in_to_several(entry: &ProviderEntry) -> bool {
     entry
+        .setup
         .methods
         .split_first()
         .is_some_and(|(first, rest)| rest.iter().any(|method| method.provider != first.provider))
@@ -58,7 +62,7 @@ fn signs_in_to_several(entry: &ProviderEntry) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{AuthKind, SignInMethod};
+    use rho_ui_core::{ProviderOffer, SetupKind, SetupMethod, SetupPurpose};
 
     use super::*;
 
@@ -67,26 +71,23 @@ mod tests {
     /// entry leads to it.
     #[test]
     fn a_provider_reads_as_its_setup_entry() {
-        let key = |auth: &str, provider: &str, label: &str| {
-            SignInMethod::new(auth, provider, label, AuthKind::ApiKey)
+        let entry = |id: &str, name: &str, ways: &[(&str, &str)]| {
+            let methods = ways.iter().enumerate().map(|(ix, (provider, label))| {
+                let mut method =
+                    SetupMethod::new(format!("{id}-{ix}"), *label, SetupKind::Form, Vec::new());
+                method.provider = Some((*provider).to_owned());
+                method
+            });
+            let offer = ProviderOffer::new(SetupPurpose::Conversation, methods.collect());
+            ProviderEntry::new(id, name, offer)
         };
         let names = ProviderNames(vec![
-            ProviderEntry::new(
+            entry(
                 "openai",
                 "OpenAI",
-                vec![
-                    key("codex", "openai-codex", "ChatGPT account"),
-                    key("openai", "openai", "API key"),
-                ],
+                &[("openai-codex", "ChatGPT account"), ("openai", "API key")],
             ),
-            ProviderEntry::new(
-                "ollama",
-                "Ollama",
-                vec![
-                    key("none", "ollama", "No sign-in"),
-                    key("ollama", "ollama", "API key"),
-                ],
-            ),
+            entry("ollama", "Ollama", &[("ollama", "Ollama")]),
         ]);
         let cases = [
             (

@@ -196,7 +196,7 @@ fn the_mode_rules_agents_out_while_models_are_read_again() {
     // The key, then the providers.
     ui.click("onboarding-back");
     ui.wait_until("the key", |window, _, _| {
-        is_visible(window, "onboarding-key")
+        is_visible(window, "provider-form-key")
     });
     ui.click("onboarding-back");
     for agent in ["claude-code", "antigravity"] {
@@ -419,9 +419,9 @@ fn bypass_agreed_for_devin_ends_with_it() {
     ui.act(|window, cx| window.click("onboarding-provider-0", cx));
     next(&mut ui);
     click_label(&mut ui, "API key");
-    ui.click("onboarding-key");
+    ui.click("provider-form-key");
     ui.act(|window, cx| window.input("sk-fake", cx));
-    next(&mut ui);
+    ui.click("provider-form-save");
     ui.wait_until("the models", |window, _, _| {
         is_visible(window, "onboarding-model-0-radio")
     });

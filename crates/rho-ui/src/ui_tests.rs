@@ -37,7 +37,7 @@ use rho_ui_core::{
     fake_daemon::{
         report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
         LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
-        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY,
+        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, OTHER_KEY_AUTH, PULL_REQUEST_BODY,
         QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
         SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
         WORKFLOW_ERROR,
@@ -204,10 +204,11 @@ mod pr_under_way;
 mod project_card;
 mod project_icons;
 mod prompts;
+mod provider_forms;
 mod provider_mark;
-mod proxy_setup;
 mod queue;
 mod quota;
+mod quota_setup;
 mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
@@ -12175,10 +12176,10 @@ fn a_signed_out_session_signs_in_from_its_card() {
 }
 
 /// Settings → Providers lists only the profiles signed in. Add provider
-/// offers the rest: an account's login starts as it is picked, showing
-/// its page until the provider approves it; a profile signed out leaves
-/// the list, an API key's once the user confirms, and one picked but not
-/// signed in can be removed again.
+/// opens the form of any other: an account's login starts on its Sign in,
+/// showing its page until the provider approves it; a profile signed out
+/// leaves the list, an API key's once the user confirms, and a form
+/// cancelled leaves nothing.
 #[test]
 fn providers_add_a_login_and_sign_out() {
     let fake = FakeDaemon::start(Script::default());
@@ -12209,16 +12210,17 @@ fn providers_add_a_login_and_sign_out() {
         is_visible(window, "providers-add") && !is_visible(window, "providers-store-os")
     });
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("pro", cx));
+    ui.act(|window, cx| window.input("account", cx));
     ui.act(|window, cx| window.press("enter", cx));
+    ui.click("provider-form-save");
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "providers-fake-login-prompt")
+        is_visible(window, "provider-form-prompt")
     });
     ui.shot("login");
     ui.fake().approve_login();
+    provider_forms::wait_closed(&mut ui);
     ui.wait_until("signed in", |window, _, _| {
         is_visible(window, "providers-fake-login-logout")
-            && !is_visible(window, "providers-fake-login-prompt")
     });
     assert!(ui.fake().signed_in(LOGIN_AUTH));
 
@@ -12241,25 +12243,17 @@ fn providers_add_a_login_and_sign_out() {
     assert!(!ui.fake().signed_in(KEY_AUTH));
 
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("other", cx));
+    ui.act(|window, cx| window.input("mistral", cx));
     ui.settle();
     ui.shot("menu");
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until("the key's box", |window, _, _| {
-        is_visible(window, "providers-fake-other-key-save")
+    ui.wait_until("the key's form", |window, _, _| {
+        is_visible(window, "provider-form-key")
     });
-    ui.shot("adding");
-    ui.click("providers-fake-other-key-remove");
-    ui.wait_until("the profile off the list again", |window, _, _| {
-        !is_visible(window, "providers-fake-other-key") && is_visible(window, "providers-add")
-    });
-    ui.click("providers-add");
-    ui.act(|window, cx| window.input(KEY_AUTH, cx));
-    ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until(
-        "the signed-out provider can be added again",
-        |window, _, _| is_visible(window, "providers-fake-api-key-save"),
-    );
+    ui.act(|window, cx| window.input("sk-", cx));
+    ui.click("provider-form-cancel");
+    provider_forms::wait_closed(&mut ui);
+    assert!(!ui.fake().signed_in(OTHER_KEY_AUTH));
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
