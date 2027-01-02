@@ -40,15 +40,37 @@ fn open_bot(name: &'static str, channels: &[&str]) -> Harness {
     ui.wait_until("it on Discord", |window, _, _| {
         is_visible(window, "bot-add-channel-local-fake-1")
     });
-    for channel in channels {
+    for (ix, channel) in channels.iter().enumerate() {
+        if ix > 0 {
+            ui.click("settings-back");
+        }
         ui.click("bot-add-channel-local-fake-1");
         pick(&mut ui, channel);
-        let row = SharedString::from(format!("bot-channel-row-{channel}-local-fake-1"));
-        ui.wait_until("the channel", |window, _, _| {
-            is_visible(window, row.clone())
+        let menu = SharedString::from(format!("bot-channel-menu-{channel}-local-fake-1"));
+        ui.wait_until("the channel's page", |window, _, _| {
+            is_visible(window, menu.clone())
         });
+        ui.settle();
     }
     ui
+}
+
+/// Opens the session of a channel, whose elements' ids end in `channel`,
+/// from its page in Settings.
+pub(super) fn open_session_of(ui: &mut Harness, channel: &str) {
+    let [row, menu] =
+        ["row", "menu"].map(|part| SharedString::from(format!("bot-channel-{part}-{channel}")));
+    ui.wait_until("the channel", |window, _, _| {
+        is_visible(window, row.clone()) || is_visible(window, menu.clone())
+    });
+    ui.act(|window, cx| {
+        if window.try_find(menu.clone()).is_none() {
+            window.click(row.clone(), cx);
+        }
+    });
+    ui.wait_until("its page", |window, _, _| is_usable(window, menu.clone()));
+    ui.act(|window, cx| window.click(menu.clone(), cx));
+    click_menu_item(ui, "Open session");
 }
 
 /// A bot that lives in Rho alone.
@@ -218,7 +240,7 @@ fn a_bot_is_added_and_then_put_on_discord() {
 #[test]
 fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
     let mut ui = open_bot("bot-levels", &["c-agents"]);
-    // The channel was just added, so it is unfolded.
+    // The channel was just added, so its page is open.
     ui.click("bot-channel-add-account-c-agents-local-fake-1");
     pick(&mut ui, "u-alex-2");
     let level = "bot-level-c-agents-u-alex-2-local-fake-1";
@@ -242,6 +264,8 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
         window.try_find("notice-words").is_some()
     });
     edit(ui.fake(), |bot| bot.channels = channels);
+    // Its page closed as the channel went.
+    ui.click("bot-channel-row-c-agents-local-fake-1");
     ui.wait_until("the level it had", |window, _, _| {
         is_usable(window, level) && label_of(window, level) == asks
     });
@@ -280,7 +304,7 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
 #[test]
 fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     let mut ui = open_bot("bot-session", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     // Settings fades out.
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
@@ -367,7 +391,8 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     });
 }
 
-/// A channel where the bot misses a permission says which, folded or not.
+/// A channel where the bot misses a permission says which, on its page and
+/// among the others.
 #[test]
 fn a_channel_says_what_the_bot_needs_there() {
     let mut ui = open_bot("bot-lacks", &["c-agents"]);
@@ -375,11 +400,14 @@ fn a_channel_says_what_the_bot_needs_there() {
         bot.channels[0].lacks = Some("Read Message History".to_owned());
     });
     let needs = "Needs Read Message History";
-    ui.wait_for_label("bot-channel-row-c-agents-local-fake-1", needs);
-    shots(&mut ui, "folded");
-    ui.click("bot-channel-fold-c-agents-local-fake-1");
-    ui.settle();
-    shots(&mut ui, "unfolded");
+    ui.wait_for_label("bot-channel-trouble-c-agents-local-fake-1", needs);
+    shots(&mut ui, "page");
+    ui.click("settings-back");
+    ui.wait_until("the same among the channels", |window, _, _| {
+        label_of(window, "bot-channel-row-c-agents-local-fake-1")
+            .is_some_and(|label| label.ends_with(needs))
+    });
+    shots(&mut ui, "row");
 }
 
 /// A daemon that is slow to say which session answers in a channel doesn't
@@ -388,7 +416,7 @@ fn a_channel_says_what_the_bot_needs_there() {
 fn a_late_channel_leaves_what_was_opened_since() {
     let mut ui = open_bot("bot-late", &["c-agents"]);
     ui.fake().hold(Answers::BotCalls);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.wait_for_daemon("the ask", |fake| fake.waiting(Answers::BotCalls) == 1);
     ui.settle();
     ui.click("session-local-s1");
@@ -401,6 +429,39 @@ fn a_late_channel_leaves_what_was_opened_since() {
     assert_eq!(ui.session().id().as_str(), "s1");
 }
 
+/// A daemon can list a channel before it answers that it is added. Its page
+/// opens once, and leaving it is not undone while the answer is out.
+#[test]
+fn the_page_of_an_added_channel_opens_once() {
+    let mut ui = open_bot("bot-added-once", &["c-agents"]);
+    ui.click("settings-back");
+    ui.click("bot-add-channel-local-fake-1");
+    ui.wait_until("what to add", |window, _, _| {
+        is_visible(window, "bot-pick-c-papers")
+    });
+    ui.fake().hold(Answers::BotCalls);
+    pick(&mut ui, "c-papers");
+    ui.wait_for_daemon("the ask", |fake| fake.waiting(Answers::BotCalls) == 1);
+    edit(ui.fake(), |bot| {
+        let mut added = bot.channels[0].clone();
+        added.id = "c-papers".into();
+        added.name = "papers".into();
+        bot.channels.push(added);
+    });
+    ui.wait_until("its page", |window, _, _| {
+        is_usable(window, "bot-channel-menu-c-papers-local-fake-1")
+    });
+    ui.click("settings-back");
+    edit(ui.fake(), |bot| bot.channels[0].name = "robots".into());
+    ui.wait_until("the channels, as they are now", |window, _, _| {
+        label_of(window, "bot-channel-row-c-agents-local-fake-1")
+            .is_some_and(|row| row.contains("robots"))
+    });
+    ui.fake().release(Answers::BotCalls);
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "bot-channel-row-c-papers-local-fake-1")));
+}
+
 /// Only the private chat takes messages. Even a long channel name leaves
 /// room to open the right channel in Discord.
 #[test]
@@ -409,7 +470,7 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
     edit(ui.fake(), |bot| {
         bot.channels[0].name = "retargeting-".repeat(8);
     });
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -453,7 +514,7 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
 #[test]
 fn a_channels_model_changes_without_a_message_box() {
     let mut ui = open_bot("bot-channel-model", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -607,7 +668,7 @@ fn a_late_channel_never_sends_the_draft() {
 #[test]
 fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
     let mut ui = open_bot("bot-lost", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         is_visible(window, "title-bot")
@@ -628,8 +689,8 @@ fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
 #[test]
 fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
     let mut ui = open_bot("bot-asks", &["c-agents", "c-papers"]);
-    let mut asks = |open: &'static str| {
-        ui.click(open);
+    let mut asks = |channel: &str| {
+        open_session_of(&mut ui, channel);
         ui.settle();
         ui.wait_until("the channel's session", |window, _, _| {
             window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
@@ -642,11 +703,7 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
         open_settings_page(&mut ui, "Bots");
         id
     };
-    let ids = [
-        "bot-channel-open-c-agents-local-fake-1",
-        "bot-channel-open-c-papers-local-fake-1",
-    ]
-    .map(&mut asks);
+    let ids = ["c-papers-local-fake-1", "c-agents-local-fake-1"].map(&mut asks);
     close_dialogs(&mut ui);
     ui.wait_for_label("bot-local:fake-1-status", "2 need you");
     ui.click("bot-local:fake-1-status");
@@ -660,8 +717,8 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
     });
 }
 
-/// Every row of a list is one line and as tall, its control in its middle
-/// and inside it, whatever the row holds.
+/// Every row of a list is as tall while its name fits, its control in its
+/// middle and inside it, whatever the row holds. A longer name wraps.
 #[test]
 fn the_rows_of_a_channels_lists_are_all_as_tall() {
     let long = "a name as long as Discord lets one be";
@@ -718,13 +775,20 @@ fn the_rows_of_a_channels_lists_are_all_as_tall() {
             });
             ui.settle();
             ui.act(|window, _| {
-                let tall = crate::design::LIST_ROW.to_pixels(window.rem_size());
+                let first = SharedString::from(&rows[0].0);
+                let tall = window.find(first).bounds().size.height;
                 for (row, control) in &rows {
                     let at = window.find(SharedString::from(row)).bounds();
-                    assert_eq!(at.size.height, tall, "{row}");
+                    if row.contains("3012") || row.contains("4012") {
+                        assert!(at.size.height >= tall, "{row}");
+                    } else {
+                        assert_eq!(at.size.height, tall, "{row}");
+                    }
                     let Some(control) = control else { continue };
                     let control = window.find(SharedString::from(control)).bounds();
-                    assert_eq!(control.center().y, at.center().y, "{row}");
+                    // Lines of text can end between two pixels.
+                    let off = (control.center().y - at.center().y).abs();
+                    assert!(off < px(0.5), "{row}: {off:?} off");
                     assert!(control.right() <= at.right(), "{row}");
                 }
             });
@@ -754,7 +818,7 @@ fn from_discord(name: &str, messages: &[(&str, &str, bool)]) -> Origin {
 fn a_turn_from_discord_shows_what_was_read_and_posted() {
     const LIMIT: &str = "Limit reached: 5 messages in one turn.";
     let mut ui = open_bot("bot-turn", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the bot's session", |window, _, _| {
         is_visible(window, "title-bot")
@@ -995,7 +1059,7 @@ fn a_reaction_reverses_in_place() {
 #[test]
 fn the_owners_messages_are_on_their_own_side() {
     let mut ui = open_bot("bot-owner", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -1163,11 +1227,11 @@ fn the_bots_row_opens_its_chat_and_renames_it() {
 fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
     let mut ui = open_bot("bot-background", &["c-agents"]);
     let mut last = None;
-    for (open, step) in [
-        ("bot-channel-open-c-agents-local-fake-1", "channel"),
-        ("title-back", "chat"),
-    ] {
-        ui.click(open);
+    for (open, step) in [(None, "channel"), (Some("title-back"), "chat")] {
+        match open {
+            Some(back) => ui.click(back),
+            None => open_session_of(&mut ui, "c-agents-local-fake-1"),
+        }
         // Settings fades out.
         ui.settle();
         ui.wait_until("the bot's session", |window, cx, app| {
@@ -1272,6 +1336,7 @@ fn a_post_to_a_channel_is_a_line_that_opens_it() {
     const FIXED: &str = "The fix is out in **0.34.1**.";
     const WHY: &str = "Not confirmed. Nothing sent.";
     let mut ui = open_bot("bot-post-to", &["c-agents"]);
+    ui.click("settings-back");
     ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
@@ -1387,7 +1452,7 @@ fn bot_actions_follow_the_chosen_post() {
 #[test]
 fn bot_actions_need_a_private_chat() {
     let mut ui = open_bot("bot-channel-actions", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |s| !s.is_replaying());
     let id = ui.session().id().clone();
@@ -1427,6 +1492,7 @@ fn a_bots_chat_copies_its_messages_from_a_menu() {
         ["user-0", "post-1", "post-1-text", "post-2", "post-2-text"].map(|id| ui.bounds_of(id))
     };
     let mut ui = open_bot("bot-copy", &["c-agents"]);
+    ui.click("settings-back");
     ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
@@ -1826,16 +1892,15 @@ fn a_turns_end_in_the_private_chat_is_told_but_not_counted() {
 /// whose it is; other sessions still do.
 #[test]
 fn a_bots_chats_have_no_turn_ticks_and_ask_for_no_tree() {
-    for (name, open) in [
-        ("bot-ticks-chat", "bot-open-local-fake-1"),
-        (
-            "bot-ticks-channel",
-            "bot-channel-open-c-agents-local-fake-1",
-        ),
-    ] {
+    for (name, is_channel) in [("bot-ticks-chat", false), ("bot-ticks-channel", true)] {
         let mut ui = open_bot(name, &["c-agents"]);
         ui.fake().hold(Answers::Trees);
-        ui.click(open);
+        if is_channel {
+            open_session_of(&mut ui, "c-agents-local-fake-1");
+        } else {
+            ui.click("settings-back");
+            ui.click("bot-open-local-fake-1");
+        }
         ui.settle();
         ui.wait_for_session("the chat", |session| !session.is_replaying());
         let id = ui.session().id().clone();
@@ -1858,9 +1923,9 @@ fn a_bots_chats_have_no_turn_ticks_and_ask_for_no_tree() {
             assert!(cx.global::<Settings>().turn_ticks);
             assert!(window.try_find("turn-rail").is_none());
         });
-        assert_eq!(ui.fake().waiting(Answers::Trees), 0, "{open}");
+        assert_eq!(ui.fake().waiting(Answers::Trees), 0, "{name}");
 
-        if open == "bot-open-local-fake-1" {
+        if !is_channel {
             ui = start_on_unsaid(ui, name, &id);
         }
         ui.click("session-local-s1");
@@ -2285,7 +2350,7 @@ fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
 #[test]
 fn a_bot_has_agents_beside_memory() {
     let mut ui = open_bot("bot-agents", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the channel", |w, _, _| is_visible(w, "title-bot"));
     let channel = ui.session().id().clone();
@@ -2439,8 +2504,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         channel.accounts.push(alex);
     });
     ui.wait_until("its folder", |window, _, _| {
-        label_of(window, "bot-channel-row-c-agents-local-fake-1")
-            .is_some_and(|who| who.contains("alex"))
+        is_visible(window, "bot-account-c-agents-u-alex-local-fake-1")
     });
     std::fs::write(folder.join("MEMORY.md"), "No memory of Rho's.").expect("a file");
     let noted = "- Name pull requests by number.";
@@ -2455,7 +2519,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
         });
         ui.wait_for_label("memory-room", "0.1 of 4 KB");
     };
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     // Settings fades out.
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {
@@ -2485,7 +2549,7 @@ fn discord_avatars_follow_the_writer() {
     use crate::transcript::AVATAR_RETRY;
     const RECOVERED: [u8; 4] = [0, 255, 255, 255];
     let mut ui = open_bot("discord-avatars", &["c-agents"]);
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel", |session| !session.is_replaying());
     let id = ui.session().id().clone();
@@ -2546,7 +2610,7 @@ fn discord_avatars_follow_the_writer() {
     let mut ui = ui.reopen("discord-avatars-history");
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_for_session("the channel again", |session| {
         session.id() == &id && !session.is_replaying()
@@ -2585,6 +2649,7 @@ fn discord_avatars_follow_the_writer() {
 #[test]
 fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     let mut ui = open_bot("bot-new-session", &["c-agents"]);
+    ui.click("settings-back");
     ui.click("bot-open-local-fake-1");
     ui.settle();
     ui.wait_for_session("the chat", |session| !session.is_replaying());
@@ -2606,7 +2671,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
 
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bots");
-    ui.click("bot-channel-open-c-agents-local-fake-1");
+    open_session_of(&mut ui, "c-agents-local-fake-1");
     ui.settle();
     ui.wait_until("the channel's session", |window, _, _| {
         window.try_find("settings-view").is_none() && is_visible(window, "title-bot")

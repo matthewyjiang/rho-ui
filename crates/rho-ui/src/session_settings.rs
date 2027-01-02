@@ -71,7 +71,8 @@ use gpui_kit::component::{
     list::{ListEvent, ListState},
     popover::Popover,
     select::Caret,
-    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
+    ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1848,7 +1849,7 @@ impl SessionSettings {
     }
 
     /// The panel on a channel's row in Settings, opened by `trigger`, with
-    /// the chip of a switch queued for the turn's end beside it. Nothing
+    /// the chip of a switch queued for the turn's end under it. Nothing
     /// until the session's options arrive, if it has a session.
     pub(crate) fn render_in_settings(
         this: &Entity<Self>,
@@ -1860,17 +1861,12 @@ impl SessionSettings {
         let queued = settings.queued_chip(this, Place::Settings, window, cx);
         let trigger = trigger.disabled(settings.allowed == Availability::Disabled);
         let popover = Self::panel_popover(this, Place::Settings, trigger, window, cx)?;
-        // The chip goes before the button, or under it where both don't fit,
-        // each in a row at least as tall as the setting's label.
-        let row = || h_flex().min_h(LIST_ROW).min_w_0();
         Some(
-            h_flex()
-                .min_w_0()
-                .flex_row_reverse()
-                .flex_wrap()
-                .gap_x(space::PART)
-                .child(row().child(popover))
-                .children(queued.map(|chip| row().child(chip))),
+            v_flex()
+                .w_full()
+                .child(popover)
+                // As tall as the button over it.
+                .children(queued.map(|chip| h_flex().min_h(LIST_ROW).child(chip))),
         )
     }
 
@@ -1993,7 +1989,11 @@ impl SessionSettings {
             .track_focus(&list.focus_handle(cx))
             // The footer's one control that gives way in a narrow pane,
             // as far as the composer lets it: the reasoning level first.
-            .trigger_style(StyleRefinement::default().min_w_0())
+            .trigger_style(match place {
+                Place::Composer => StyleRefinement::default().min_w_0(),
+                // As wide as the setting's other buttons.
+                Place::Settings => StyleRefinement::default().w_full(),
+            })
             .trigger(trigger)
             .content(move |_, window, cx| {
                 let surface = div().popover_style(cx).p(PANEL_INSET).child(render_panel(

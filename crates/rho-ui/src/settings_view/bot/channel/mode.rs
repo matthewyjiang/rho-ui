@@ -4,10 +4,7 @@
 
 use super::*;
 
-use crate::{
-    confirm::{Confirmation, Stakes},
-    session_settings::BYPASS_ALLOWS,
-};
+use crate::session_settings::BYPASS_ALLOWS;
 use rho_ui_core::PermissionMode;
 
 /// The modes to choose from, from least to most permissive. Not Plan: Rho
@@ -19,14 +16,19 @@ const MODES: [PermissionMode; 4] = [
     PermissionMode::Bypass,
 ];
 
-impl ChannelRow {
+impl ChannelSettings {
+    /// Whether it reports a default mode.
+    pub(super) fn has_mode(&self) -> bool {
+        self.channel.default_mode.is_some()
+    }
+
     /// The mode, with what changes it: the one asked for until its answer
-    /// comes, then the one it has. `None` for a channel that reports none.
-    pub(super) fn default_mode(&self, cx: &App) -> Option<Div> {
-        const LABEL: &str = "Default mode";
-        const BYPASS: &str = "Applies only to work you ask for on the bot's machine. Linked \
-                              machines keep their own limits.";
-        let saved = PermissionMode::from_wire(self.channel.default_mode?);
+    /// comes, then the one it has.
+    pub(super) fn default_mode(&self, window: &Window, cx: &App) -> Div {
+        let saved = self
+            .channel
+            .default_mode
+            .and_then(PermissionMode::from_wire);
         let asked = self.bots.read(cx).asked_mode(&self.key, &self.channel.id);
         let mode = asked.or(saved);
         // One a newer Rho sends has no name here.
@@ -34,15 +36,15 @@ impl ChannelRow {
         let row = self.clone();
         let button = Button::new(self.id("mode"))
             .outline()
-            .with_size(TOOL)
-            .w(LEVEL_WIDTH)
-            .flex_shrink_0()
+            .with_size(FIELD)
+            .w_full()
             .justify_between()
             .child(shown)
-            .accessibility_label(format!("{LABEL} in {}: {shown}", self.name))
+            .accessibility_label(format!("{DEFAULT_MODE} in {}: {shown}", self.name))
             .dropdown_caret(true)
             .disabled(asked.is_some())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let menu = as_wide(menu, VALUE_WIDTH, window);
                 MODES.into_iter().fold(menu, |menu, choice| {
                     let current = mode == Some(choice);
                     let label = if choice == PermissionMode::Bypass && !current {
@@ -60,8 +62,7 @@ impl ChannelRow {
                     ))
                 })
             });
-        let help = (mode == Some(PermissionMode::Bypass)).then_some(BYPASS);
-        Some(setting(LABEL, button, help, cx))
+        setting(DEFAULT_MODE, button, None::<Div>, window)
     }
 
     /// Asks for `mode`, for Bypass once the person confirms it.
@@ -80,7 +81,9 @@ impl ChannelRow {
             title: format!("Use Bypass for work from {}?", self.name).into(),
             consequence: format!(
                 "{BYPASS_ALLOWS} Someone who takes over your Discord account, or text in the \
-                 channel that misleads the bot, could run commands on the bot's machine."
+                 channel that misleads the bot, could run commands on the bot's machine. \
+                 Bypass applies only to work you ask for on the bot's machine; linked machines \
+                 keep their own limits."
             )
             .into(),
             confirm: "Use Bypass".into(),

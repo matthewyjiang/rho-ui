@@ -4,55 +4,103 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-use crate::{repo::folder_name, workspaces::tilde};
+use crate::{machines::Place, repo::folder_name, workspaces::tilde};
 use rho_ui_core::{
     folders::PathStyle, BotFolder, DaemonId, DaemonIdentity, Folders, Kind, LinkState,
 };
 
-impl ChannelRow {
-    pub(super) fn can_read(&self, options: &RenderOptions, cx: &App) -> Div {
+impl BotFields {
+    /// Where `folder` is, as Rho UI knows its machine.
+    pub(in super::super) fn place_of(&self, key: &BotKey, folder: &BotFolder, cx: &App) -> Place {
+        let on = folder.machine.as_ref();
+        let machine = on.map_or_else(
+            || key.machine.clone(),
+            |on| self.sidebar.read(cx).list().machine_of(&on.id),
+        );
+        Place::new(machine, folder.path.clone())
+    }
+}
+
+impl ChannelSettings {
+    pub(super) fn can_read(self: &Rc<Self>) -> Section {
         let rows = self.channel.can_read.iter().map(|folder| {
-            let (icon, tag) = if folder.lead.is_some() { NOTES } else { FOLDER };
-            let on = folder.machine.as_ref();
-            let (machine, tag_of) = self.machine_of(on, cx);
-            let home = self.workspaces.read(cx).home(&machine);
-            let name =
-                (folder.lead.clone()).unwrap_or_else(|| tilde(&folder.path, home.as_deref()));
-            let control = self.disallow(folder, &name);
-            Line {
-                id: self
-                    .key
-                    .element(&format!("bot-folder-{}", key(folder)))
-                    .to_string(),
-                icon,
-                name,
-                told_by: None,
-                tag,
-                // The bot's own needs no saying.
-                machine: tag_of.filter(|_| on.is_some()),
-                unusable: on.and_then(|on| self.unusable(&on.id, &folder.path, cx)),
-            }
-            .render(control, options, cx)
+            let folder = folder.clone();
+            self.drawn(move |this, window, cx| this.folder(&folder, window, cx))
         });
-        let row = self.clone();
-        let add = add_button(self.id("add-folder"), "Add folder…")
-            .accessibility_label(format!("Add folder for {}", self.name))
-            .on_click(move |_, window, cx| {
-                let choices = row.folders(cx);
-                pick::open(
-                    &row.bots,
-                    &row.key,
-                    pick::Words {
-                        placeholder: "Search projects and leads' notes",
-                        nothing: "No projects or notes to add",
-                        note: None,
-                    },
-                    window,
-                    cx,
-                    async move |_, _| Ok(choices),
-                );
-            });
-        part("Folders", add, cx).children(rows)
+        let this = Rc::clone(self);
+        let add = move |_: &Window, _: &App| {
+            let row = Rc::clone(&this);
+            add_to_section(this.id("add-folder"), "Add project or notes…")
+                .accessibility_label(format!("Add project or notes for {}", this.name))
+                .on_click(move |_, window, cx| row.add_folder(window, cx))
+        };
+        Section::named(CAN_READ).action(&[], add).rows(rows)
+    }
+
+    fn add_folder(&self, window: &mut Window, cx: &mut App) {
+        let choices = self.folders(cx);
+        pick::open(
+            &self.bots,
+            &self.key,
+            pick::Words {
+                placeholder: "Filter projects and notes",
+                nothing: "No projects or notes to add",
+                note: None,
+            },
+            window,
+            cx,
+            async move |_, _| Ok(choices),
+        );
+    }
+
+    fn folder(&self, folder: &BotFolder, window: &Window, cx: &App) -> Div {
+        let on = folder.machine.as_ref();
+        let (machine, tag) = self.machine_of(on, cx);
+        let (name, mark) = self.shown(folder, cx);
+        let control = self.disallow(folder, &name, cx);
+        // Another project of its name there is told by where it is.
+        let is_same = |other: &&BotFolder| {
+            other.lead.is_none()
+                && other.machine == folder.machine
+                && self.shown(other, cx).0 == name
+        };
+        let same = self.channel.can_read.iter().filter(is_same).count();
+        let told_by = (folder.lead.is_none() && same > 1).then(|| {
+            let home = self.workspaces.read(cx).home(&machine);
+            let path = SharedString::from(tilde(&folder.path, home.as_deref()));
+            (path.clone(), path)
+        });
+        Line {
+            id: self.key.element(&format!("bot-folder-{}", key(folder))),
+            mark,
+            name,
+            told_by,
+            kind: folder.lead.is_some().then_some(NOTES_KIND),
+            // The bot's own needs no saying.
+            machine: tag.filter(|_| on.is_some()),
+            unusable: on.and_then(|on| self.unusable(&on.id, &folder.path, cx)),
+        }
+        .render(control, window, cx)
+    }
+
+    /// What `folder` is called, a lead's notes or a project, and its mark.
+    fn shown(&self, folder: &BotFolder, cx: &App) -> (SharedString, super::Mark) {
+        if let Some(lead) = &folder.lead {
+            return (lead.clone().into(), super::Mark::Icon(NOTES.0));
+        }
+        let (machine, _) = self.machine_of(folder.machine.as_ref(), cx);
+        let workspaces = self.workspaces.read(cx);
+        let place = Place::new(machine, folder.path.clone());
+        match workspaces.find(&[&place]).map(|ix| workspaces.get(ix)) {
+            Some(project) => (
+                project.short_name.clone(),
+                super::Mark::Project(project.mark()),
+            ),
+            None => (
+                folder_name(&folder.path).into(),
+                super::Mark::Icon(FOLDER.0),
+            ),
+        }
     }
 
     /// The machine a folder is on, `on` as the bot's names a linked one, and
@@ -177,7 +225,7 @@ impl ChannelRow {
         .collect()
     }
 
-    fn disallow(&self, folder: &BotFolder, name: &str) -> Button {
+    fn disallow(&self, folder: &BotFolder, name: &str, cx: &App) -> Button {
         let change = BotChannelChange::CanRead {
             machine: folder.machine.as_ref().map(|on| on.id.clone()),
             path: folder.path.clone(),
@@ -186,8 +234,8 @@ impl ChannelRow {
         let remove = self.changes(change, format!("Couldn't remove {name}"));
         Button::new(self.key.element(&format!("bot-unread-{}", key(folder))))
             .ghost()
-            .with_size(TOOL)
-            .icon(Lucide::X)
+            .with_size(FIELD)
+            .icon(Icon::new(Lucide::X).text_color(cx.theme().muted_foreground))
             .accessibility_label(format!("Remove {name}"))
             .on_click(move |_, window, cx| remove(window, cx))
     }
@@ -207,14 +255,15 @@ struct Offer {
     name: String,
     /// What tells a project from another of its name.
     detail: Option<SharedString>,
-    mark: Mark,
+    mark: OfferMark,
 }
 
 /// What shows a lead's folder from another: as its notes, since the lead
-/// that gets work is chosen apart ([`ChannelRow::lead`]).
-type Mark = (Lucide, Option<&'static str>);
-const NOTES: Mark = (Lucide::NotebookText, Some("Notes"));
-const FOLDER: Mark = (Lucide::Folder, None);
+/// that gets work is chosen apart ([`ChannelSettings::lead`]).
+type OfferMark = (Lucide, Option<&'static str>);
+const NOTES_KIND: &str = "Notes";
+const NOTES: OfferMark = (Lucide::NotebookText, Some(NOTES_KIND));
+const FOLDER: OfferMark = (Lucide::Folder, None);
 
 /// What tells `folder` from every other.
 fn key(folder: &BotFolder) -> String {

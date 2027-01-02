@@ -103,9 +103,9 @@ fn a_linked_machines_folder_is_added_and_taken_off() {
     let mut ui = open_bots("bot-folders", &local, &others, StateDb::in_memory());
     let theirs = on(&node0, "/w/shop");
     ui.wait_until("the channel", |window, _, _| {
-        is_usable(window, "bot-channel-fold-c-agents-local-fake-1")
+        is_usable(window, "bot-channel-row-c-agents-local-fake-1")
     });
-    ui.click("bot-channel-fold-c-agents-local-fake-1");
+    ui.click("bot-channel-row-c-agents-local-fake-1");
     for id in ["/w/shop", &theirs] {
         ui.wait_until("the button", |window, _, _| {
             is_usable(window, "bot-channel-add-folder-c-agents-local-fake-1")
@@ -324,15 +324,17 @@ fn deleting_a_bot_names_what_goes() {
     ui.settle();
     assert!(local.bot().is_some());
 
+    ui.click("bot-channel-row-c-agents-local-fake-1");
     ask(&mut ui, "bot-channel-menu-c-agents-local-fake-1", "Remove…");
     says(&mut ui, "1 channel conversation");
     says(&mut ui, "Who has access");
     says(&mut ui, files);
     ui.click("confirm-ok");
-    ui.wait_until("the channel gone", |window, _, _| {
+    ui.wait_until("the channel gone, and its page", |window, _, _| {
         window
             .try_find("bot-channel-row-c-agents-local-fake-1")
             .is_none()
+            && is_usable(window, "bot-menu-local-fake-1")
     });
     ui.settle();
     assert!(local.bot().is_some());

@@ -6,7 +6,7 @@
 //! Markdown, and told apart by their ids.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     rc::{Rc, Weak},
 };
 
@@ -589,20 +589,14 @@ impl Bots {
             .as_ref()
     }
 
-    /// Reads the lead of each of `channels` that may have changed since it
-    /// was read, or never was.
-    pub(crate) fn follow_leads(
-        &mut self,
-        channels: &HashSet<(BotKey, String)>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        for (key, channel) in channels {
-            let of = (key.id.clone(), channel.clone());
-            let asked = (self.entry(&key.machine)).and_then(|entry| entry.leads.get(&of));
-            let asked = asked.map(|lead| lead.revision.as_str());
-            if asked != self.lead_revision(key, channel) {
-                self.read_lead(key, channel, cx);
-            }
+    /// Reads the lead of `channel` if it may have changed since it was read,
+    /// or never was.
+    pub(crate) fn follow_lead(&mut self, key: &BotKey, channel: &str, cx: &mut Context<'_, Self>) {
+        let of = (key.id.clone(), channel.to_owned());
+        let asked = (self.entry(&key.machine)).and_then(|entry| entry.leads.get(&of));
+        let asked = asked.map(|lead| lead.revision.as_str());
+        if asked != self.lead_revision(key, channel) {
+            self.read_lead(key, channel, cx);
         }
     }
 

@@ -4,7 +4,7 @@ use rho_ui_core::BotId;
 
 use super::{
     bot_machines::open_bots,
-    bot_peers::{approval_bot, keeper, FOLD},
+    bot_peers::{approval_bot, keeper, CHANNEL},
     *,
 };
 
@@ -42,10 +42,10 @@ fn a_channels_default_mode_asks_before_bypass() {
     let local = keeper();
     let [first, second] = [(); 2].map(|()| local.add_bot(approval_bot()));
     let mut ui = open_bots("bot-mode", &local, &[], StateDb::in_memory());
-    ui.wait_until("the bot", |window, _, _| is_usable(window, FOLD));
+    ui.wait_until("the bot", |window, _, _| is_usable(window, CHANNEL));
     // The mode is below the switches, out of sight in a lower window.
     scale_window(&mut ui, 100, (1200., 1000.));
-    ui.click(FOLD);
+    ui.click(CHANNEL);
     ui.wait_until("a channel with no mode", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
             && window.try_find(MODE).is_none()
@@ -104,10 +104,10 @@ fn a_refused_default_mode_leaves_the_one_before() {
     local.set_channel_mode(&bot, "c-agents", Some(PermissionMode::Auto));
     local.fail_default_mode(Some("The bot's file can't be written."));
     let mut ui = open_bots("bot-mode-refused", &local, &[], StateDb::in_memory());
-    ui.wait_until("the bot", |window, _, _| is_usable(window, FOLD));
+    ui.wait_until("the bot", |window, _, _| is_usable(window, CHANNEL));
     // The mode is below the switches, out of sight in a lower window.
     scale_window(&mut ui, 100, (1200., 1000.));
-    ui.click(FOLD);
+    ui.click(CHANNEL);
     wait_for_mode(&mut ui, "Auto");
     local.hold(Answers::BotCalls);
     ui.click(MODE);

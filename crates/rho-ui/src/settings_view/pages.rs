@@ -184,6 +184,13 @@ impl Tab {
 }
 
 impl SettingsView {
+    /// Shows the page that `detail`, just left, was opened from.
+    pub(super) fn left(&mut self, detail: &Detail, cx: &mut Context<'_, Self>) {
+        if let Detail::Channel(page) = detail {
+            self.show_bot(&page.key, cx);
+        }
+    }
+
     /// Opens Settings on `tab`.
     pub(super) fn start_on(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.detail = None;
@@ -440,7 +447,7 @@ impl SettingsView {
             Triggers => self.triggers_page(cx),
             SourceControl => self.source_control_page(cx),
             Worktrees => self.worktrees_page(cx),
-            Bots => self.bot_page(cx),
+            Bots => self.bots_page(cx),
             Defaults | Behavior | WebSearch | Advanced => Destination::new(),
         }
     }

@@ -4,21 +4,18 @@
 
 use super::*;
 
-use gpui_kit::relative;
-
 use crate::{design::problem_line, machines::SessionKey, workspaces::tilde};
 use rho_ui_core::{Kind, Runtime};
 
-/// The most of its row that the lead takes, which leaves the label whole.
-const LEAD_SHARE: f32 = 0.6;
+impl ChannelSettings {
+    /// Whether it can have a lead: not without a work approval setting, whose
+    /// revision says that the lead changed.
+    pub(super) fn has_lead(&self) -> bool {
+        self.channel.work_approval.is_some()
+    }
 
-impl ChannelRow {
     /// The lead, or that there is none, in the button that changes it.
-    /// `None` for a channel with no work approval setting, whose revision
-    /// says that the lead changed.
-    pub(super) fn lead(&self, cx: &App) -> Option<Div> {
-        const LABEL: &str = "Lead";
-        self.channel.work_approval.as_ref()?;
+    pub(super) fn lead(&self, window: &Window, cx: &App) -> Div {
         let bots = self.bots.read(cx);
         let asked = bots.asked_lead(&self.key, &self.channel.id);
         let read = bots.lead(&self.key, &self.channel.id);
@@ -44,18 +41,17 @@ impl ChannelRow {
         let row = self.clone();
         let button = Button::new(self.id("lead"))
             .outline()
-            .with_size(TOOL)
-            .min_w(LEVEL_WIDTH)
-            .max_w(relative(LEAD_SHARE))
+            .with_size(FIELD)
+            .w_full()
             .justify_between()
-            .accessibility_label(format!("{LABEL} in {}: {shown}", self.name))
+            .accessibility_label(format!("{LEAD} in {}: {shown}", self.name))
             .child(whole_on_hover(div().id(self.id("lead-name")), shown))
             .dropdown_caret(true)
             .disabled(waits)
             .on_click(move |_, window, cx| row.choose_lead(window, cx));
         let trouble =
             trouble.map(|trouble| problem_line(self.id("lead-trouble"), trouble.into(), cx));
-        Some(setting(LABEL, button, None, cx).children(trouble))
+        setting(LEAD, button, trouble, window)
     }
 
     fn choose_lead(&self, window: &mut Window, cx: &mut App) {

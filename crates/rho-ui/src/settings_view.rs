@@ -11,6 +11,7 @@ mod bot;
 mod configured;
 mod controls;
 mod custom_themes;
+mod detail;
 mod detailed;
 mod exit;
 mod experimental;
@@ -93,6 +94,7 @@ use agents::AgentsFields;
 use bot::BotFields;
 pub(crate) use configured::ask_to_trust_hooks;
 use configured::ConfiguredFields;
+use detail::Detail;
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
@@ -109,27 +111,6 @@ pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use triggers::TriggersFields;
 use worktrees::WorktreesFields;
-
-enum Detail {
-    Runtime(runtimes::Detail),
-    Extension(extensions::Detail),
-}
-
-impl Detail {
-    fn tab(&self) -> Tab {
-        match self {
-            Self::Runtime(_) => Tab::Runtimes,
-            Self::Extension(_) => Tab::Extensions,
-        }
-    }
-
-    fn title(&self) -> SharedString {
-        match self {
-            Self::Runtime(detail) => detail.runtime.name().into(),
-            Self::Extension(detail) => detail.name.clone(),
-        }
-    }
-}
 
 /// How much of the window the dialog takes in each direction, so a large
 /// window gets a large dialog: 900 x 600 px in the default 1200 x 800 window.
@@ -165,7 +146,7 @@ pub(crate) enum Start {
     FirstPage,
     /// The bot, on whichever machine it lives.
     Bot,
-    /// This bot, its first channel unfolded.
+    /// The channels of this bot; its only one's page.
     BotChannels(BotKey),
     /// A hooks file with something wrong in it, on Tools → Hooks.
     HooksFile(OpenHooksFile),
