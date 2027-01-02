@@ -473,10 +473,10 @@ fn a_restored_prompt_stays_on_its_original_daemon() {
     let replacement =
         rho_ui_core::DaemonIdentity::new(machine().daemon_id(), "replacement".to_owned());
     remote.set_identity(replacement);
-    let lists = remote.detailed_lists();
+    let lists = remote.session_list_reads();
     remote.restart();
     ui.wait_until("local recovery draft after replacement", |_, cx, app| {
-        remote.detailed_lists() > lists
+        remote.session_list_reads() > lists
             && app.draft().is_some_and(|view| {
                 let draft = view.read(cx);
                 let message = draft.composer_prompt(cx);

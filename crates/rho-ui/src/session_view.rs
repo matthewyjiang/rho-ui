@@ -3469,8 +3469,7 @@ impl SessionView {
         let unsent_secret = secret.is_some_and(|card| !card.read(cx).is_sending());
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
-        let machine = self.daemon.info().identity();
-        let machine = machine.map(|machine| machine.name.clone().into());
+        let machine = Some(self.daemon.info().identity().name.clone().into());
         let links = self.transcript.links().clone();
         self.card = inputs.first().cloned().map(|request| {
             let home = home.as_deref();

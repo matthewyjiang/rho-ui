@@ -33,24 +33,16 @@ fn shows(ui: &mut Harness, id: &'static str) -> bool {
         .expect("window is open")
 }
 
-/// Lists the daemon goes on refusing each show why in the sidebar's footer,
-/// the connection staying up, and the warnings clear once it answers. The
-/// job feed asks again every [`JobFeed::POLL`]; the sessions are listed
-/// again as the jobs change.
+/// A session list the daemon goes on refusing shows why in the sidebar's
+/// footer, the connection staying up, and the warning clears once it
+/// answers. The sessions are listed again as the jobs change.
 #[test]
-fn refused_lists_show_stale_until_the_daemon_answers() {
+fn a_refused_list_shows_stale_until_the_daemon_answers() {
     let script = Script {
         failed_session_lists: usize::MAX,
-        failed_job_reads: 1,
         ..Script::default()
     };
-    let daemon = FakeDaemon::start(script);
-    // s1 waits on its worker, so its background work is read.
-    daemon.start_session("s1", "w1", "Worker", Started::Working);
-    let mut ui = Harness::start_on("stale-lists", daemon, &["s1", "old"]);
-    ui.wait_until("the jobs shown stale", |window, _, _| {
-        is_visible(window, "jobs-error-local")
-    });
+    let mut ui = Harness::start("stale-lists", script);
     advance_until(&mut ui, JobFeed::POLL, "the sessions shown stale", |ui| {
         shows(ui, "sessions-error-local")
     });
@@ -58,14 +50,8 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
 
     ui.fake().fail_session_lists(0);
     ui.fake().start_session("s1", "next", "Next", Started::Idle);
-    advance_until(&mut ui, JobFeed::POLL, "both lists current", |ui| {
-        ui.cx
-            .update_window(ui.window, |_, window, _| {
-                !is_visible(window, "sessions-error-local")
-                    && !is_visible(window, "jobs-error-local")
-                    && is_visible(window, "session-local-s1")
-            })
-            .expect("window is open")
+    advance_until(&mut ui, JobFeed::POLL, "the list current", |ui| {
+        !shows(ui, "sessions-error-local") && shows(ui, "session-local-s1")
     });
     assert_eq!(ui.fake().hellos(), 1, "the connection stayed up");
     ui.shot("current");
@@ -157,11 +143,11 @@ fn a_list_lands_while_the_jobs_keep_changing() {
             let row = format!("session-local-{id}");
             assert_eq!(ui.label(row), None, "{id} is under its lead");
         }
-        let asked = ui.fake().detailed_lists();
+        let asked = ui.fake().session_list_reads();
         ui.fake().release(Answers::SessionLists);
         ui.fake().hold(Answers::SessionLists);
         advance_until(&mut ui, JobFeed::POLL, "the next page asked", |ui| {
-            ui.fake().detailed_lists() > asked
+            ui.fake().session_list_reads() > asked
         });
         if listed(&mut ui) {
             break;
@@ -199,11 +185,11 @@ fn wait_for_work(ui: &mut Harness, id: &str) {
 
 /// Lets the one held page of `daemon`'s list go, and holds the next.
 pub(super) fn let_a_page_go(ui: &mut Harness, daemon: &FakeDaemon) {
-    let asked = daemon.detailed_lists();
+    let asked = daemon.session_list_reads();
     daemon.release(Answers::SessionLists);
     daemon.hold(Answers::SessionLists);
     ui.wait_until("the next page asked for", |_, _, _| {
-        daemon.detailed_lists() > asked
+        daemon.session_list_reads() > asked
     });
 }
 
@@ -308,10 +294,10 @@ fn a_connection_reads_the_list_once() {
         ui.wait_until("the list read", |window, _, app| {
             is_visible(window, "session-local-plain") && !app.reads_sessions()
         });
-        let connecting = ui.fake().detailed_lists();
+        let connecting = ui.fake().session_list_reads();
         come_back(&mut ui);
         ui.wait_until("another read", |_, _, app| !app.reads_sessions());
-        let one = ui.fake().detailed_lists() - connecting;
+        let one = ui.fake().session_list_reads() - connecting;
         assert_eq!(connecting, one, "{held:?} held: the pages of one read");
     }
 }
@@ -393,17 +379,17 @@ fn a_lead_begun_while_the_list_is_read_is_listed_next() {
 fn a_list_under_way_outlasts_a_change_made_here() {
     let mut ui = at_rest("change-while-read");
     // Past the read's last request, the first page's again.
-    let before = ui.fake().detailed_lists();
+    let before = ui.fake().session_list_reads();
     come_back(&mut ui);
     ui.wait_until("one read", |_, _, app| !app.reads_sessions());
-    let pages = ui.fake().detailed_lists() - before;
+    let pages = ui.fake().session_list_reads() - before;
     ui.fake().retitle("newest", "Renamed elsewhere");
     ui.fake().hold(Answers::SessionLists);
-    let asked = ui.fake().detailed_lists();
+    let asked = ui.fake().session_list_reads();
     come_back(&mut ui);
     for page in 1..=pages {
         ui.wait_for_daemon("a page asked for", |fake| {
-            fake.detailed_lists() == asked + page
+            fake.session_list_reads() == asked + page
         });
         if page < pages {
             ui.fake().release(Answers::SessionLists);
@@ -629,7 +615,7 @@ fn reads_no_more(ui: &mut Harness, reads: usize) {
         let reading = ui.app.clone();
         assert!(!ui.cx.update(|cx| reading.read(cx).reads_sessions()));
     }
-    assert_eq!(ui.fake().detailed_lists(), reads);
+    assert_eq!(ui.fake().session_list_reads(), reads);
 }
 
 /// A name given elsewhere to a session at rest shows once the daemon says
@@ -638,7 +624,7 @@ fn reads_no_more(ui: &mut Harness, reads: usize) {
 #[test]
 fn sessions_the_daemon_says_changed_are_read_once() {
     let mut ui = at_rest_unseen("said-changed");
-    let reads = ui.fake().detailed_lists();
+    let reads = ui.fake().session_list_reads();
     ui.fake().retitle("older", "Renamed elsewhere");
     say_sessions_changed(&mut ui);
     let app = ui.app.clone();
@@ -649,7 +635,7 @@ fn sessions_the_daemon_says_changed_are_read_once() {
             }
         });
     });
-    assert_eq!(ui.fake().detailed_lists(), reads, "just read");
+    assert_eq!(ui.fake().session_list_reads(), reads, "just read");
     ui.cx.advance_clock(REREAD);
     ui.wait_for_label("session-local-older-title", "Renamed elsewhere");
     reads_no_more(&mut ui, reads + 1);
@@ -667,7 +653,7 @@ fn sessions_the_daemon_says_changed_are_read_once() {
 #[test]
 fn sessions_said_to_change_during_a_read_are_read_after_it() {
     let mut ui = at_rest_unseen("said-changed-late");
-    let reads = ui.fake().detailed_lists();
+    let reads = ui.fake().session_list_reads();
     ui.cx.advance_clock(REREAD);
     ui.fake().hold(Answers::SessionLists);
     ui.fake().say_sessions_changed();
@@ -678,7 +664,7 @@ fn sessions_said_to_change_during_a_read_are_read_after_it() {
     say_sessions_changed(&mut ui);
     ui.cx.advance_clock(REREAD);
     ui.frame();
-    assert_eq!(ui.fake().detailed_lists(), reads + 1, "one at a time");
+    assert_eq!(ui.fake().session_list_reads(), reads + 1, "one at a time");
     ui.fake().release(Answers::SessionLists);
     ui.wait_for_label("session-local-older-title", "Renamed late");
     reads_no_more(&mut ui, reads + 2);
@@ -704,9 +690,9 @@ fn work_has_the_list_read_only_for_what_it_lacks() {
             says(window, "session-local-older", "Done")
         });
     };
-    let mut reads = ui.fake().detailed_lists();
+    let mut reads = ui.fake().session_list_reads();
     turn(&mut ui, "Named by its turn");
-    assert_eq!(ui.fake().detailed_lists(), reads, "the list has it");
+    assert_eq!(ui.fake().session_list_reads(), reads, "the list has it");
 
     ui.fake()
         .save_unlisted_at_work("gone", Path::new("/w/gone"), "Its folder is gone");
@@ -714,7 +700,9 @@ fn work_has_the_list_read_only_for_what_it_lacks() {
     let mut one_read = |ui: &mut Harness, after: Duration| {
         ui.cx.advance_clock(after);
         reads += 1;
-        ui.wait_for_daemon("the list asked for", |fake| fake.detailed_lists() == reads);
+        ui.wait_for_daemon("the list asked for", |fake| {
+            fake.session_list_reads() == reads
+        });
         ui.wait_until("it read", |_, _, app| !app.reads_sessions());
         reads
     };
@@ -742,13 +730,13 @@ fn work_has_the_list_read_only_for_what_it_lacks() {
 #[test]
 fn an_opened_fork_goes_soon_after_its_end() {
     let mut ui = at_rest_unseen("opened-fork");
-    let reads = ui.fake().detailed_lists();
+    let reads = ui.fake().session_list_reads();
     ui.fake()
         .save_fork_at_work("fork", "older", Path::new("/w/plain"), "A fork");
     wait_for_work(&mut ui, "fork");
     for lists in 1..=2 {
         ui.wait_for_daemon("a list without it", |fake| {
-            fake.detailed_lists() == reads + lists
+            fake.session_list_reads() == reads + lists
         });
         ui.wait_until("it read", |_, _, app| !app.reads_sessions());
         ui.cx.advance_clock(REREAD);
@@ -768,7 +756,7 @@ fn an_opened_fork_goes_soon_after_its_end() {
     advance_until(&mut ui, REREAD, "its row gone", |ui| {
         !shows(ui, "session-local-fork")
     });
-    let reads = ui.fake().detailed_lists();
+    let reads = ui.fake().session_list_reads();
     reads_no_more(&mut ui, reads);
 }
 
@@ -849,12 +837,12 @@ fn a_session_saved_late_notifies_at_its_turns_end() {
 #[test]
 fn a_link_clicked_during_a_read_opens_with_the_next_list() {
     let mut ui = at_rest_unseen("link-during-read");
-    let reads = ui.fake().detailed_lists();
+    let reads = ui.fake().session_list_reads();
     ui.fake().take_folder("linked");
     ui.fake()
         .save_session("linked", Path::new("/w/linked"), "Linked");
     ui.wait_for_daemon("the list read as it began", |fake| {
-        fake.detailed_lists() > reads
+        fake.session_list_reads() > reads
     });
     ui.wait_until("a list without it", |_, _, app| !app.reads_sessions());
 
@@ -893,7 +881,7 @@ fn a_list_read_waits_for_the_mark_being_saved() {
 
     // Each of these has the app read the list: a word of its daemon's, the
     // window coming to the front, and time.
-    let asked = ui.fake().detailed_lists();
+    let asked = ui.fake().session_list_reads();
     ui.fake().say_sessions_changed();
     ui.wait_until("the word", |_, _, app| app.rereads_sessions());
     let app = ui.app.clone();
@@ -904,7 +892,11 @@ fn a_list_read_waits_for_the_mark_being_saved() {
     });
     ui.cx.advance_clock(RELIST);
     ui.frame();
-    assert_eq!(ui.fake().detailed_lists(), asked, "no list read meanwhile");
+    assert_eq!(
+        ui.fake().session_list_reads(),
+        asked,
+        "no list read meanwhile"
+    );
     assert!(is_above(
         &mut ui,
         "session-local-older",
@@ -1125,10 +1117,12 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
         ui.fake().waiting(Answers::SessionLists) > 0
     });
     // On to the second page, which has the session: the first is read twice.
-    let asked = ui.fake().detailed_lists();
+    let asked = ui.fake().session_list_reads();
     ui.fake().release(Answers::SessionLists);
     ui.fake().hold(Answers::SessionLists);
-    ui.wait_for_daemon("its page asked for", |fake| fake.detailed_lists() > asked);
+    ui.wait_for_daemon("its page asked for", |fake| {
+        fake.session_list_reads() > asked
+    });
     ui.fake().retitle("oldest", "Renamed elsewhere");
     ui.wait_for_label("session-local-oldest-title", "Renamed elsewhere");
     ui.fake().release(Answers::SessionLists);
@@ -1234,7 +1228,7 @@ fn a_change_made_during_the_first_list_shows_right_after_it() {
     ui.fake().hold(Answers::SessionLists);
     // The clock stands still, so no rest ends.
     ui.wait_for_daemon("the list asked for again", |fake| {
-        fake.detailed_lists() == 2
+        fake.session_list_reads() == 2
     });
     say_sessions_changed(&mut ui);
     ui.fake().release(Answers::SessionLists);
@@ -1243,7 +1237,11 @@ fn a_change_made_during_the_first_list_shows_right_after_it() {
             && !is_visible(window, "session-local-deleted")
             && !app.reads_sessions()
     });
-    assert_eq!(ui.fake().detailed_lists(), 2, "the next one rests first");
+    assert_eq!(
+        ui.fake().session_list_reads(),
+        2,
+        "the next one rests first"
+    );
 }
 
 /// A window in the background whose jobs come before its list tells nothing

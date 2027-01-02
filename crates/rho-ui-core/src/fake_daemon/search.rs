@@ -13,7 +13,7 @@ use rho_protocol::{
     SessionEvent, SessionSearchHit, SessionSearchParams, SessionSearchResponse,
 };
 
-use super::{service::detailed, FakeSession, State};
+use super::{service::summary, FakeSession, State};
 
 /// Sessions on a page, as rho's when the request doesn't say: rho-ui
 /// doesn't.
@@ -66,7 +66,7 @@ impl State {
 }
 
 /// Session `id` as a hit for `words`, if a message of it holds them all,
-/// listed as `rho/session/list_detailed` lists it.
+/// listed as `rho/session/list` lists it.
 fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearchHit> {
     let matching: Vec<Message> = messages(session)
         .into_iter()
@@ -81,11 +81,7 @@ fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearch
         .take(2)
         .map(|message| excerpt(message, words))
         .collect();
-    Some(SessionSearchHit::new(
-        detailed(id, session),
-        count,
-        excerpts,
-    ))
+    Some(SessionSearchHit::new(summary(id, session), count, excerpts))
 }
 
 /// The user and agent messages of `session`'s saved transcript, in order,

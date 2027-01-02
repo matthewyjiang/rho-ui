@@ -71,7 +71,7 @@ impl HooksPage<'_> {
     fn file_of(&self, scope: HooksFileScope) -> Option<HooksConfigScope> {
         match scope {
             HooksFileScope::User => Some(HooksConfigScope::User),
-            HooksFileScope::Project => self.workspace.map(|it| HooksConfigScope::Project {
+            HooksFileScope::Project { .. } => self.workspace.map(|it| HooksConfigScope::Project {
                 workspace: it.to_path_buf(),
             }),
             _ => None,
@@ -170,7 +170,8 @@ fn known(event: HookEvent) -> HookEvent {
 
 /// Whether a session runs without something of `file`.
 fn is_wrong(file: &HooksFile) -> bool {
-    matches!(file.status, HooksFileStatus::Invalid { .. }) || !file.missing.is_empty()
+    let invalid = matches!(file.status, HooksFileStatus::Invalid { .. });
+    file.scope.loads() && (invalid || !file.missing.is_empty())
 }
 
 /// The warning of a hooks file that doesn't load.
@@ -178,6 +179,7 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
     let file = list
         .files
         .iter()
+        .filter(|file| file.scope.loads())
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
     let path = tilde(&file.path, shown.home);
     let text = format!("Hooks in {path} on {} don't run.", shown.place());
@@ -192,7 +194,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>, cx: &App) -> SettingItem {
     let shown = page.shown;
     let scope = match file.scope {
         HooksFileScope::User => "user",
-        HooksFileScope::Project => "project",
+        HooksFileScope::Project { .. } => "project",
         _ => "other",
     };
     let title = tilde(&file.path, shown.home);
@@ -243,10 +245,12 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>, cx: &App) -> SettingItem {
 
 fn file_status(file: &HooksFile) -> (Mark, &'static str) {
     match file.status {
-        HooksFileStatus::Loaded if is_wrong(file) => (Mark::Warn, "Loaded"),
         HooksFileStatus::Absent => (Mark::Off, "No file"),
-        HooksFileStatus::Loaded => (Mark::On, "Loaded"),
-        HooksFileStatus::Untrusted { .. } => (Mark::Warn, "Untrusted"),
+        HooksFileStatus::Valid | HooksFileStatus::Invalid { .. } if !file.scope.loads() => {
+            (Mark::Warn, "Untrusted")
+        }
+        HooksFileStatus::Valid if is_wrong(file) => (Mark::Warn, "Loaded"),
+        HooksFileStatus::Valid => (Mark::On, "Loaded"),
         HooksFileStatus::Invalid { .. } => (Mark::Bad, "Invalid"),
         _ => (Mark::Off, "Unknown"),
     }
@@ -255,13 +259,11 @@ fn file_status(file: &HooksFile) -> (Mark, &'static str) {
 /// Why sessions skip a hooks file, when they do.
 fn file_lines(file: &HooksFile) -> Vec<String> {
     match &file.status {
-        HooksFileStatus::Untrusted { error } => std::iter::once("Sessions skip it.".to_owned())
-            .chain(
-                error
-                    .iter()
-                    .map(|error| format!("It can't be loaded: {error}")),
-            )
-            .collect(),
+        HooksFileStatus::Valid if !file.scope.loads() => vec!["Sessions skip it.".to_owned()],
+        HooksFileStatus::Invalid { error } if !file.scope.loads() => vec![
+            "Sessions skip it.".to_owned(),
+            format!("It can't be loaded: {error}"),
+        ],
         HooksFileStatus::Invalid { error } => vec![error.clone()],
         _ => Vec::new(),
     }

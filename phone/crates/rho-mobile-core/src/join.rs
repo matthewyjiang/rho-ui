@@ -242,9 +242,7 @@ impl Client {
     /// registered via [`Self::remember_daemon_id`].
     pub fn machine_daemon_id(&self, machine: &str) -> Option<String> {
         if let Ok(daemon) = self.daemon(machine) {
-            if let Some(identity) = daemon.info().identity() {
-                return Some(identity.id.as_str().to_owned());
-            }
+            return Some(daemon.info().identity().id.as_str().to_owned());
         }
         lock(&self.inner.machines)
             .known_daemons
@@ -298,10 +296,9 @@ impl Client {
                 });
             }
             let mut known = machines.known_daemon_ids();
-            if let Some(identity) = daemon.info().identity() {
-                if !known.contains(&identity.id) {
-                    known.push(identity.id.clone());
-                }
+            let id = &daemon.info().identity().id;
+            if !known.contains(id) {
+                known.push(id.clone());
             }
             let join = Join::new(&links, &known);
             if join.rows().is_empty() {

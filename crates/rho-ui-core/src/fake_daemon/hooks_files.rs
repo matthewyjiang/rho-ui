@@ -77,17 +77,14 @@ pub enum TakesHooks {
     All,
     /// This one started without such a hook.
     NotS1,
-    /// Rho is from before saves reached open sessions.
-    Unserved,
 }
 
 impl TakesHooks {
     /// Those a save names as keeping the hooks they run.
-    pub(super) fn needs_reopen(self) -> Option<Vec<SessionId>> {
+    pub(super) fn needs_reopen(self) -> Vec<SessionId> {
         match self {
-            Self::All => Some(Vec::new()),
-            Self::NotS1 => Some(vec![SessionId::new("s1")]),
-            Self::Unserved => None,
+            Self::All => Vec::new(),
+            Self::NotS1 => vec![SessionId::new("s1")],
         }
     }
 }

@@ -504,8 +504,8 @@ impl Bots {
 
     /// The daemon of each connected machine that names itself.
     pub(crate) fn reached(&self) -> Vec<DaemonId> {
-        let identities = (self.machines.iter()).filter_map(|on| on.daemon.info().identity());
-        identities.map(|identity| identity.id.clone()).collect()
+        let daemons = self.machines.iter().map(|on| &on.daemon);
+        daemons.map(|on| on.info().identity().id.clone()).collect()
     }
 
     /// The channels `key`'s bot answers in, while it is known.

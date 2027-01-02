@@ -276,8 +276,8 @@ impl Daemon {
         session: &SessionId,
         viewport: Option<BrowserViewport>,
     ) -> Result<(), DaemonError> {
-        let mut params = BrowserControlParams::new(session.to_wire(), BrowserControlDriver::User);
-        params.viewport = viewport;
+        let params =
+            BrowserControlParams::new(session.to_wire(), BrowserControlDriver::User { viewport });
         self.client
             .request::<methods::BrowserControl>(&params)
             .await?;

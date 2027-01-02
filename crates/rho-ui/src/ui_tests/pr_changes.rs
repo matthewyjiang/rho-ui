@@ -215,7 +215,12 @@ fn new_commits_wait_for_refresh_which_keeps_the_readers_place() {
         });
     };
     let shows = ui.fake().pull_request_shows(&key.id).len();
-    fail(&mut ui, Some(PullRequestTrouble::NotInstalled));
+    fail(
+        &mut ui,
+        Some(PullRequestTrouble::NotInstalled {
+            host: "github.com".to_owned(),
+        }),
+    );
     ui.wait_until("the trouble", |window, _, _| {
         is_visible(window, "pull-request-trouble")
     });

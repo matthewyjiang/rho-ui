@@ -172,7 +172,7 @@ pub enum UploadReceipt {
 /// uploaded them. Retain it for a receipt lookup, not for automatic retry.
 pub struct PreparedUpload {
     client: Weak<Client>,
-    identity: Option<DaemonId>,
+    identity: DaemonId,
     session: SessionId,
     request: Request,
 }
@@ -280,11 +280,7 @@ impl Daemon {
         };
         Ok(PreparedUpload {
             client: Arc::downgrade(&self.client),
-            identity: self
-                .info
-                .identity
-                .as_ref()
-                .map(|identity| identity.id.clone()),
+            identity: self.info.identity.id.clone(),
             session: id.clone(),
             request,
         })
@@ -333,11 +329,7 @@ impl Daemon {
         id: &SessionId,
         prepared: &PreparedUpload,
     ) -> Result<Option<Prompted>, RemoteSendError> {
-        if &prepared.session != id
-            || prepared.identity.is_none()
-            || prepared.identity.as_ref()
-                != self.info.identity.as_ref().map(|identity| &identity.id)
-        {
+        if &prepared.session != id || prepared.identity != self.info.identity.id {
             return Err(RemoteSendError::TargetChanged);
         }
         let Request::Prompt(request) = &prepared.request else {

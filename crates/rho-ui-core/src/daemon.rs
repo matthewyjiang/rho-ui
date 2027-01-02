@@ -42,16 +42,16 @@ use rho_protocol::{
     methods, BotState, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo,
     ConfigGetParams, ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams,
     ConfigSetParams, ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork,
-    DetachReason, ErrorCode, FrameError, HelloResponse, HolderRemoteSession, IdempotencyKey,
-    IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
-    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
-    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
-    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
-    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
+    DetachReason, ErrorCode, FrameError, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams,
+    ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter, ModelListParams,
+    Notifications, ParseError, RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress,
+    SessionAnswerParams, SessionAttachParams, SessionBackgroundEndedParams,
+    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
+    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
+    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
     SessionObserveParams, SessionOwnedParams, SessionPromptParams, SessionPromptQuery,
     SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
+    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn, Starter,
     StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
@@ -155,7 +155,7 @@ pub use history::HistoryError;
 pub use hook_trust::HookTrust;
 pub use hooks_config::{HookEditError, OpenSessions};
 use jobs::JobChanges;
-pub use jobs::{FeedWait, JobFeed};
+pub use jobs::JobFeed;
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
 pub use marks::SessionMark;
@@ -528,9 +528,8 @@ pub struct DaemonInfo {
     paths: crate::HostPathStyle,
     /// What it does that an earlier daemon may not, as its hello named.
     features: BTreeSet<DaemonFeature>,
-    /// Which daemon it is, as its hello named it; `None` from a rho before
-    /// 3.16, which names none.
-    identity: Option<DaemonIdentity>,
+    /// Which daemon it is, as its hello named it.
+    identity: DaemonIdentity,
 }
 
 impl DaemonInfo {
@@ -559,9 +558,9 @@ impl DaemonInfo {
     }
 
     /// Which daemon it is: its id, which outlasts restarts, upgrades and
-    /// renames, and its machine's name. `None` from a rho before 3.16.
-    pub fn identity(&self) -> Option<&DaemonIdentity> {
-        self.identity.as_ref()
+    /// renames, and its machine's name.
+    pub fn identity(&self) -> &DaemonIdentity {
+        &self.identity
     }
 
     /// Whether the daemon has a browser for its sessions: it serves the
@@ -617,14 +616,11 @@ const SESSIONS_PAGE: NonZeroU32 = NonZeroU32::new(1000).expect("not zero");
 pub struct SessionListing {
     /// The saved sessions, newest first.
     pub sessions: Vec<SessionSummary>,
-    /// The sessions its sessions started on linked machines, as the daemon
-    /// last heard of them, whether or not those machines are reachable.
-    /// Empty from a rho before 3.16.
+    /// The sessions its sessions and its outside agents, such as an MCP
+    /// client of its `rho mcp serve`, started on linked machines, as the
+    /// daemon last heard of them, whether or not those machines are
+    /// reachable.
     pub remote: Vec<RemoteSessionSummary>,
-    /// The sessions its outside agents, such as an MCP client of its
-    /// `rho mcp serve`, started on linked machines, as the daemon last
-    /// heard of them. Empty from a rho before 3.18.
-    pub by_holder: Vec<HolderRemoteSession>,
 }
 
 /// A saved session, as [`Daemon::list_sessions`] lists it.
@@ -637,33 +633,31 @@ pub struct SessionSummary {
     updated_at: u64,
     agent: Option<String>,
     parent: Option<SessionId>,
-    parent_address: Option<SessionAddress>,
-    started_by_machine: Option<MachineStarter>,
+    started_by: Option<Starter>,
     mark: Option<SessionMark>,
     place: Option<RowPlace>,
-    created: Option<u64>,
+    created: u64,
     runtime: Option<Runtime>,
     bot_channel: Option<String>,
     last_turn: LastTurn,
 }
 
 impl SessionSummary {
-    fn from_wire(session: rho_protocol::DetailedSessionSummary) -> Self {
-        let summary = session.summary;
+    fn from_wire(session: rho_protocol::SessionSummary) -> Self {
+        let parent = session.started_by.as_ref().and_then(Starter::session);
         Self {
-            id: summary.session.into(),
-            cwd: summary.cwd,
-            added_dirs: summary.added_dirs,
-            title: summary.title.or(summary.first_user_message),
-            updated_at: summary.updated_at,
+            parent: parent.cloned().map(SessionId::from),
+            id: session.session.into(),
+            cwd: session.cwd,
+            added_dirs: session.added_dirs,
+            title: session.title.or(session.first_user_message),
+            updated_at: session.updated_at,
             agent: session.agent,
-            parent: session.parent.map(SessionId::from),
-            parent_address: session.parent_address,
-            started_by_machine: session.started_by_machine,
+            started_by: session.started_by,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
             place: session.place,
             created: session.created_at,
-            runtime: session.engine.and_then(Runtime::from_wire),
+            runtime: Runtime::from_wire(session.engine),
             bot_channel: session.bot_channel,
             last_turn: LastTurn {
                 seen: session.seen,
@@ -721,21 +715,20 @@ impl SessionSummary {
 
     /// The session of another machine that started this one through
     /// session control, while the daemon's job for it says; [`Self::parent`]
-    /// is then `None`. `None` from a rho before 3.16.
-    pub fn parent_address(&self) -> Option<&SessionAddress> {
-        self.parent_address.as_ref()
+    /// is then `None`.
+    pub fn parent_address(&self) -> Option<SessionAddress> {
+        self.started_by.as_ref()?.linked_session()
     }
 
     /// The linked machine that started this one for an outside agent there,
     /// with no session of its own, while the daemon's job for it says;
     /// [`Self::parent`] and [`Self::parent_address`] are then `None`.
-    /// `None` from a rho before 3.18.
-    pub fn started_by_machine(&self) -> Option<&MachineStarter> {
-        self.started_by_machine.as_ref()
+    pub fn started_by_machine(&self) -> Option<MachineStarter> {
+        crate::jobs::machine_starter(self.started_by.as_ref()?)
     }
 
-    /// What runs the session's turns; `None` from a rho before 3.10, which
-    /// runs every session on its own loop.
+    /// What runs the session's turns; `None` for one this rho-ui doesn't
+    /// know.
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
     }
@@ -867,10 +860,9 @@ pub enum DaemonEvent {
     LoginFinished {
         /// The login, as [`Daemon::login`] returned it.
         login: LoginId,
-        /// Whether it succeeded, failed (and why) or was cancelled.
+        /// Whether it succeeded, with the provider's model lists the daemon
+        /// then fetched, failed (and why) or was cancelled.
         outcome: LoginOutcome,
-        /// The provider's model lists the daemon then fetched.
-        refreshed: Vec<ModelListRefresh>,
     },
     /// The machine's triggers, by name, after any of them changed: sent
     /// once [`Daemon::triggers`] has read them.
@@ -1002,7 +994,6 @@ impl DaemonEvents {
                     return Some(DaemonEvent::LoginFinished {
                         login: finished.login,
                         outcome: finished.outcome,
-                        refreshed: finished.refreshed,
                     });
                 }
                 DaemonNotification::TriggersChanged(list) => {
@@ -1589,7 +1580,7 @@ impl Daemon {
 
     /// Saved sessions in every workspace, newest first, each with the agent
     /// it runs as, the session that started it and its mark, and the
-    /// sessions they started on linked machines.
+    /// sessions they and its outside agents started on linked machines.
     ///
     /// # Errors
     ///
@@ -1620,18 +1611,14 @@ impl Daemon {
                 cursor,
                 limit,
             };
-            let page = self
-                .client
-                .request::<methods::SessionListDetailed>(&params)
-                .await?;
-            let rows = |rows: Vec<rho_protocol::DetailedSessionSummary>| -> Vec<_> {
+            let page = self.client.request::<methods::SessionList>(&params).await?;
+            let rows = |rows: Vec<rho_protocol::SessionSummary>| -> Vec<_> {
                 rows.into_iter().map(SessionSummary::from_wire).collect()
             };
             // The first page alone lists the sessions started elsewhere.
             let listing = SessionListing {
                 sessions: rows(page.sessions),
                 remote: page.remote,
-                by_holder: page.remote_by_holder,
             };
             Ok::<_, DaemonError>((listing, page.next_cursor, rows(page.top)))
         };
@@ -2588,7 +2575,7 @@ impl Daemon {
     pub async fn agent_settings(&self) -> Result<AgentSettings, DaemonError> {
         let schema = self
             .client
-            .request::<methods::ConfigSchemaAnswered>(&ConfigSchemaParams {})
+            .request::<methods::ConfigSchemaMethod>(&ConfigSchemaParams {})
             .await?;
         let params = ConfigGetParams {
             namespace: ConfigNamespace::Agent,

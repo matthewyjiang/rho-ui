@@ -159,8 +159,8 @@ impl FakeWatch {
 /// A person's call to a session's browser, as the fake got it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserCall {
-    /// `rho/browser/control`, with the take-over's viewport.
-    Control(BrowserControlDriver, Option<BrowserViewport>),
+    /// `rho/browser/control`.
+    Control(BrowserControlDriver),
     /// `rho/browser/viewport`.
     Viewport(BrowserViewport),
     /// `rho/browser/input` to a tab.
@@ -370,7 +370,7 @@ impl State {
         let driving = call.needs_driver();
         // rho hands over a browser that unloaded or crashed too, and sizes
         // its tabs for the person whatever its state.
-        let any_state = matches!(call, BrowserCall::Control(..) | BrowserCall::Viewport(_));
+        let any_state = matches!(call, BrowserCall::Control(_) | BrowserCall::Viewport(_));
         self.browsers.calls.push(call);
         let mut browser = self
             .session(session)?

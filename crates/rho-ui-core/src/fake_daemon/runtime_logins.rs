@@ -135,7 +135,9 @@ impl FakeAgentLogins {
             .ok_or_else(|| RpcError::new(ErrorCode::LoginNotFound, "no such login"))?;
         if params.code == AGENT_CODE {
             self.agent(runtime)?.state = RuntimeSignInState::SignedIn;
-            relay.finish(LoginOutcome::Succeeded);
+            relay.finish(LoginOutcome::Succeeded {
+                refreshed: Vec::new(),
+            });
         } else if params.code.contains('#') {
             relay.finish(LoginOutcome::Failed {
                 message: format!(

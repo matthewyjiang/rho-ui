@@ -108,7 +108,7 @@ impl From<Result<Vec<PairedDevice>, DeviceError>> for Read {
             Ok(devices) => Self::Listed(
                 devices
                     .into_iter()
-                    .filter(|paired| paired.device.kind != Some(DeviceKind::Peer))
+                    .filter(|paired| paired.device.kind != DeviceKind::Peer)
                     .collect(),
             ),
             Err(error) => Self::Failed(error.into()),
@@ -796,7 +796,7 @@ mod tests {
             machine: MachineId::local(),
             machine_label: "box".into(),
             device: PairedDevice {
-                device: Device::new("Pixel-7"),
+                device: Device::new("Pixel-7", rho_ui_core::DeviceKind::App),
                 this_device,
             },
         };

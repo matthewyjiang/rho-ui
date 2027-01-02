@@ -23,9 +23,7 @@ pub use rho_protocol::{
     ModelRuntime, ModelSelection, SettingChange, SettingChoice, SettingKey, SettingKind,
     SettingSpec, SettingValue, ValueSource,
 };
-use rho_protocol::{
-    ConfigChangedParams, ConfigGetResponse, ConfigSchema, ConfigSchemaAnswer, SettingEntry,
-};
+use rho_protocol::{ConfigChangedParams, ConfigGetResponse, ConfigSchema, SettingEntry};
 
 /// One daemon's agent settings: what each one is, its value and where that
 /// comes from, what keeps the file from loading, and the models a model
@@ -33,12 +31,7 @@ use rho_protocol::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentSettings {
     schema: ConfigSchema,
-    /// The number settings that also take no cap.
-    unlimited: Vec<SettingKey>,
-    /// The settings Rho chooses the value of while they are all unset. They
-    /// go together: it has named only the two compaction percentages.
-    automatic: Vec<SettingKey>,
-    /// Whether what Rho leaves the unset ones of `automatic` at isn't known:
+    /// Whether what Rho leaves the unset automatic ones at isn't known:
     /// one was changed here since it said so, or these are several machines'.
     guesses: bool,
     revision: ConfigRevision,
@@ -84,15 +77,9 @@ pub(crate) enum Changed {
 }
 
 impl AgentSettings {
-    pub(crate) fn new(
-        answer: ConfigSchemaAnswer,
-        read: ConfigGetResponse,
-        models: ListedModels,
-    ) -> Self {
+    pub(crate) fn new(schema: ConfigSchema, read: ConfigGetResponse, models: ListedModels) -> Self {
         Self {
-            schema: answer.schema,
-            unlimited: answer.unlimited,
-            automatic: answer.automatic,
+            schema,
             guesses: false,
             revision: read.revision,
             values: read.values,
@@ -268,12 +255,6 @@ impl AgentSettings {
             let entry = other.values.get(&spec.key).cloned();
             self.values
                 .extend(entry.map(|entry| (spec.key.clone(), entry)));
-            if other.takes_no_cap(&spec.key) {
-                self.unlimited.push(spec.key.clone());
-            }
-            if other.can_be_automatic(&spec.key) {
-                self.automatic.push(spec.key.clone());
-            }
             let has = |category: &&ConfigCategory| category.id == spec.category;
             if !self.schema.categories.iter().any(|known| has(&known)) {
                 let category = other.schema.categories.iter().find(has).cloned();
@@ -293,22 +274,27 @@ impl AgentSettings {
         self.schema.settings.iter().find(|spec| spec.key == *key)
     }
 
-    /// Whether number setting `key` also takes [`no_cap`]. A rho before
-    /// 3.29 has none that do.
+    /// Whether number setting `key` also takes [`no_cap`].
     pub fn takes_no_cap(&self, key: &SettingKey) -> bool {
-        self.unlimited.contains(key)
+        let kind = self.spec(key).map(|spec| &spec.kind);
+        matches!(
+            kind,
+            Some(SettingKind::Integer {
+                unlimited: true,
+                ..
+            })
+        )
     }
 
-    /// Whether Rho chooses a value for setting `key` while it is unset. A rho
-    /// before 3.34 says so of none.
+    /// Whether Rho chooses a value for setting `key` while it is unset.
     pub fn can_be_automatic(&self, key: &SettingKey) -> bool {
-        self.automatic.contains(key)
+        self.spec(key).is_some_and(|spec| spec.automatic)
     }
 
     /// How setting `key` reads with nothing in its box: while it has no
     /// [`Self::value`], or once a person emptied it, which resets it.
     pub fn unset_text(&self, key: &SettingKey) -> &'static str {
-        unset_text(key, &self.automatic, |other| {
+        unset_text(key, &self.schema.settings, |other| {
             other != key && self.is_set(other)
         })
     }
@@ -316,7 +302,7 @@ impl AgentSettings {
     /// How setting `key` read when Rho had no value for it, whatever is set
     /// now: Rho names a number once one that goes with it is set.
     pub(crate) fn no_value_text(&self, key: &SettingKey) -> &'static str {
-        unset_text(key, &self.automatic, |_| false)
+        unset_text(key, &self.schema.settings, |_| false)
     }
 
     /// Whether number setting `key` has no cap now, so no number either.
@@ -391,6 +377,7 @@ mod tests {
             overridable_per_project: false,
             per_machine: false,
             read_only: false,
+            automatic: false,
         };
         let schema = ConfigSchema {
             categories: Vec::new(),
@@ -402,8 +389,7 @@ mod tests {
             values: BTreeMap::new(),
             errors: Vec::new(),
         };
-        let answer = ConfigSchemaAnswer::new(schema, Vec::new());
-        AgentSettings::new(answer, read, ListedModels::Failed("offline".to_owned()))
+        AgentSettings::new(schema, read, ListedModels::Failed("offline".to_owned()))
     }
 
     /// Another machine can't rename a setting or its choices, or a person
@@ -439,7 +425,9 @@ mod tests {
         };
         let reset = |key: &SettingKey| SettingChange::Reset { key: key.clone() };
         let mut settings = settings(&[("threshold", "Threshold"), ("target", "Target")]);
-        settings.automatic = keys.to_vec();
+        for spec in &mut settings.schema.settings {
+            spec.automatic = true;
+        }
         assert_eq!(reads(&settings), ["Automatic", "Automatic"]);
 
         settings.change(&set(threshold, 40));

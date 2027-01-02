@@ -1,8 +1,8 @@
 //! What a child job is to the session that started it, from the job list's
-//! `child` (rho 3.10): every child is drawn from this, whichever tool
+//! `role`: every child is drawn from this, whichever tool
 //! started it, never from its job's kind.
 
-use rho_protocol::{methods::JobKind, ChildInfo, ChildRole as WireRole, JobSummary};
+use rho_protocol::{methods::JobKind, ChildRole as WireRole, JobSummary};
 
 use crate::{runtime::Runtime, Kind};
 
@@ -53,7 +53,7 @@ impl Listed {
             Role::Session => Self::Session,
             Role::Child(role) => Self::Child(Child {
                 role,
-                agent: job.child.as_ref().and_then(|child| child.agent.clone()),
+                agent: job.agent.clone(),
                 starter: None,
                 title: None,
                 own_turn: Listed::is_own_turn(job),
@@ -103,7 +103,7 @@ enum Role {
 /// [`Listed::of`].
 fn role(job: &JobSummary) -> Option<Role> {
     let session = (job.kind == JobKind::Session).then_some(Role::Session);
-    let Some(ChildInfo { role, .. }) = job.child.as_ref() else {
+    let Some(role) = job.role else {
         return session;
     };
     match role {

@@ -684,7 +684,7 @@ fn keep(
             token,
             claim: Some(std::sync::Arc::default()),
         }),
-        daemon: Some(machine.id),
+        daemon: machine.id,
     };
     verified.save(None, cx)
 }

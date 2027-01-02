@@ -248,8 +248,8 @@ impl Setups {
         cx: &App,
     ) -> Option<Daemon> {
         let daemon = self.rho_settings.read(cx).daemon(machine)?;
-        let is = daemon.info().identity().map(|identity| &identity.id);
-        (expected.is_none() || is == expected).then_some(daemon)
+        let is = &daemon.info().identity().id;
+        (expected.is_none_or(|expected| expected == is)).then_some(daemon)
     }
 
     /// The other connected machines, this one first.
@@ -473,11 +473,8 @@ impl Setups {
             let Some(daemon) = rho_settings.daemon(&setup.machine) else {
                 return true;
             };
-            let is = daemon.info().identity().map(|identity| &identity.id);
-            if setup.daemon.is_none() {
-                setup.daemon = is.cloned();
-            }
-            setup.daemon.as_ref() == is
+            let is = &daemon.info().identity().id;
+            setup.daemon.get_or_insert_with(|| is.clone()) == is
         });
         let copies: Vec<_> = (self.list.iter())
             .filter_map(|setup| setup.sync().cloned())

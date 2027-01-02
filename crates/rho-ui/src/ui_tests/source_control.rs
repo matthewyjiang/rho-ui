@@ -55,7 +55,7 @@ fn a_pr_shows_only_what_its_forge_told() {
         fake.edit_pull_request_details(|detail| {
             detail.author.clear();
             detail.head.clear();
-            detail.counts_incomplete = true;
+            detail.changed_files = None;
         });
     });
     ui.act(|window, _| {
@@ -73,7 +73,7 @@ fn a_pr_shows_only_what_its_forge_told() {
     ui.fake().edit_pull_request_details(|detail| {
         detail.author = "ana".to_owned();
         detail.head = "fix/login".to_owned();
-        detail.counts_incomplete = false;
+        detail.changed_files = Some(3);
     });
     click_menu_item(&mut ui, "Refresh");
     ui.wait_until("all of it", |window, _, _| {

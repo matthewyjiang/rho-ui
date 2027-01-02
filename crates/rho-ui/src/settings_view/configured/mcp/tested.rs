@@ -8,7 +8,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _,
 };
 use gpui_kit::{div, App, IntoElement, ParentElement as _, SharedString, Styled as _};
-use rho_ui_core::{McpProbeError, McpProbeOutcome};
+use rho_ui_core::{McpProbeError, McpProbeOutcome, McpToolInfo};
 
 use crate::{design, failure, settings_view::configured::form::alerted};
 
@@ -198,11 +198,15 @@ fn seconds(ms: u64) -> String {
 }
 
 /// How many tools, naming the first few.
-fn tool_list(tools: &[String]) -> String {
+fn tool_list(tools: &[McpToolInfo]) -> String {
     match tools.len() {
         0 => "no tools".to_owned(),
         count => {
-            let named = tools[..count.min(TOOLS_NAMED)].join(", ");
+            let named = tools
+                .iter()
+                .take(TOOLS_NAMED)
+                .map(|tool| tool.name.as_str());
+            let named = named.collect::<Vec<_>>().join(", ");
             let more = if count > TOOLS_NAMED { ", …" } else { "" };
             let noun = if count == 1 { "tool" } else { "tools" };
             format!("{count} {noun}: {named}{more}")

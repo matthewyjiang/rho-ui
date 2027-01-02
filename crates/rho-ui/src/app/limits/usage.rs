@@ -83,14 +83,11 @@ impl Usage {
             let Some(reading) = bindings.get(id) else {
                 continue;
             };
-            let Some(identity) = reading.binding.daemon.info().identity() else {
-                continue;
-            };
             // A denial or outage on the chosen route never triggers a read on
             // another connection to that home.
             let route = batch
                 .routes
-                .entry(identity.id.clone())
+                .entry(reading.binding.daemon.info().identity().id.clone())
                 .or_insert_with(|| id.clone());
             if route == id && self.machine.as_ref().is_none_or(|selected| selected == id) {
                 batch.reads.entry(id.clone()).or_insert_with(|| {
@@ -112,7 +109,7 @@ impl Batch {
     fn alias_of(&self, id: &MachineId, app: &RhoApp, cx: &App) -> Option<&MachineId> {
         let (daemon, _) = app.limits_connection(id, cx)?;
         self.routes
-            .get(&daemon.info().identity()?.id)
+            .get(&daemon.info().identity().id)
             .filter(|route| *route != id)
     }
 
@@ -128,7 +125,7 @@ impl Batch {
         let route = self.alias_of(id, app, cx)?;
         let (original, _) = app.limits_connection(route, cx)?;
         let (daemon, _) = app.limits_connection(id, cx)?;
-        if original.info().identity()?.id != daemon.info().identity()?.id {
+        if original.info().identity().id != daemon.info().identity().id {
             return None;
         }
         machines
@@ -152,26 +149,18 @@ impl Batch {
             .iter()
             .filter(|(id, _)| choice.is_none_or(|selected| selected == id))
         {
-            let (kind, status) = match self
-                .reads
-                .get(id)
-                .filter(|read| app.current_binding(&read.binding, cx))
-            {
-                None => match app.limits_connection(id, cx) {
-                    None => ("offline", "Offline"),
-                    Some((daemon, _)) if daemon.info().identity().is_none() => {
-                        ("identity", "Identity unavailable")
+            let read = (self.reads.get(id)).filter(|read| app.current_binding(&read.binding, cx));
+            let (kind, status) = match read {
+                None if app.limits_connection(id, cx).is_none() => ("offline", "Offline"),
+                None => match self.duplicate(id, machines, app, cx) {
+                    Some(original) => {
+                        notices.push((
+                            format!("usage-alias-{id}"),
+                            format!("{label}: Same home as {original}"),
+                        ));
+                        continue;
                     }
-                    Some(_) => {
-                        if let Some(original) = self.duplicate(id, machines, app, cx) {
-                            notices.push((
-                                format!("usage-alias-{id}"),
-                                format!("{label}: Same home as {original}"),
-                            ));
-                            continue;
-                        }
-                        ("unavailable", "Original connection unavailable")
-                    }
+                    None => ("unavailable", "Original connection unavailable"),
                 },
                 Some(read) => match &read.result {
                     None => ("loading", "Loading…"),

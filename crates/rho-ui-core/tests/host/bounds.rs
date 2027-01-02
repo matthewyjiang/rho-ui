@@ -32,6 +32,7 @@ impl Peer {
             peer.reply(methods::HELLO, json!({
                 "protocol": PROTOCOL_VERSION, "daemon": {"version":"test", "pid":1, "build":"test"},
                 "features":[],
+                "identity":{"id":"00000000-0000-4000-8000-000000000001", "name":"test"},
                 "host_info":info,
             })).await;
             peer

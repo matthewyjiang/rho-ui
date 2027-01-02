@@ -474,14 +474,8 @@ async fn link(
     mut report: impl FnMut(LinkSide, Result<MeshListenResponse, ListenRefusal>),
 ) -> Result<MachineLink, LinkError> {
     let on = |side| move |error| LinkError { side, error };
-    // A Rho that links machines names its daemon in its hello.
-    let id_of = |daemon: &Daemon, side| match daemon.info().identity() {
-        Some(identity) => Ok(identity.id.clone()),
-        None => Err(on(side)(MeshError::NeedsUpdate(
-            "its Rho can't link machines".to_owned(),
-        ))),
-    };
-    let (from_id, to_id) = (id_of(from, LinkSide::From)?, id_of(to, LinkSide::To)?);
+    let id_of = |daemon: &Daemon| daemon.info().identity().id.clone();
+    let (from_id, to_id) = (id_of(from), id_of(to));
     if from_id == to_id {
         return Err(on(LinkSide::To)(MeshError::SameMachine));
     }

@@ -103,12 +103,9 @@ impl Daemon {
         look: BotLook,
         picture: Option<BotPicture>,
     ) -> Result<(), DaemonError> {
-        let mut params = BotAddParams::new(name, look.face());
-        params.look = Some(look);
+        let mut params = BotAddParams::new(name, look);
         params.picture = picture;
-        self.client
-            .request::<methods::BotAdd>(&params.additional())
-            .await?;
+        self.client.request::<methods::BotAdd>(&params).await?;
         Ok(())
     }
 
@@ -149,13 +146,13 @@ impl BotClient {
         let picture = picture.map(|choice| match choice {
             DiscordPicture::Save(png) | DiscordPicture::Replace(png) => png,
         });
-        let mut params = BotSetParams::new(name, None);
+        let mut params = BotSetParams::new(self.id.clone(), name, None);
         params.look = look;
         params.picture = picture;
         params.on_discord = on_discord;
         self.daemon
             .client
-            .request::<methods::BotSet>(&params.for_bot(self.id.clone()))
+            .request::<methods::BotSet>(&params)
             .await?;
         Ok(())
     }
@@ -169,7 +166,7 @@ impl BotClient {
     pub async fn place_bot(&self, place: Place) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotSet>(&BotSetParams::at_place(place).for_bot(self.id.clone()))
+            .request::<methods::BotSet>(&BotSetParams::at_place(self.id.clone(), place))
             .await?;
         Ok(())
     }
@@ -184,9 +181,7 @@ impl BotClient {
     pub async fn add_bot_to_discord(&self, token: SecretValue) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotDiscordAdd>(
-                &BotDiscordAddParams::new(token).for_bot(self.id.clone()),
-            )
+            .request::<methods::BotDiscordAdd>(&BotDiscordAddParams::new(self.id.clone(), token))
             .await?;
         Ok(())
     }
@@ -198,7 +193,7 @@ impl BotClient {
     ///
     /// Fails if it isn't on Discord, or the connection is gone.
     pub async fn remove_bot_from_discord(&self) -> Result<(), DaemonError> {
-        let params = BotDiscordRemoveParams::default().for_bot(self.id.clone());
+        let params = BotDiscordRemoveParams::new(self.id.clone());
         self.daemon
             .client
             .request::<methods::BotDiscordRemove>(&params)
@@ -216,7 +211,7 @@ impl BotClient {
         let opened = self
             .daemon
             .client
-            .request::<methods::BotOpen>(&BotOpenParams::default().for_bot(self.id.clone()))
+            .request::<methods::BotOpen>(&BotOpenParams::new(self.id.clone()))
             .await?;
         Ok((opened.session.into(), opened.folder))
     }
@@ -230,7 +225,7 @@ impl BotClient {
     ///
     /// Fails if there is no bot, or the connection is gone.
     pub async fn bot_removal(&self, part: BotPart) -> Result<BotRemoval, DaemonError> {
-        let params = BotRemovalParams::new(part).for_bot(self.id.clone());
+        let params = BotRemovalParams::new(self.id.clone(), part);
         Ok(self
             .daemon
             .client
@@ -247,7 +242,7 @@ impl BotClient {
     pub async fn remove_bot(&self) -> Result<(), DaemonError> {
         self.daemon
             .client
-            .request::<methods::BotRemove>(&BotRemoveParams::default().for_bot(self.id.clone()))
+            .request::<methods::BotRemove>(&BotRemoveParams::new(self.id.clone()))
             .await?;
         Ok(())
     }
@@ -263,7 +258,7 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannels>(&BotChannelsParams::default().for_bot(self.id.clone()))
+            .request::<methods::BotChannels>(&BotChannelsParams::new(self.id.clone()))
             .await?;
         Ok(answer.channels)
     }
@@ -279,9 +274,7 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannelWriters>(
-                &BotChannelParams::new(channel).for_bot(self.id.clone()),
-            )
+            .request::<methods::BotChannelWriters>(&BotChannelParams::new(self.id.clone(), channel))
             .await?;
         Ok(answer.accounts)
     }
@@ -296,9 +289,7 @@ impl BotClient {
         let answer = self
             .daemon
             .client
-            .request::<methods::BotChannelOpen>(
-                &BotChannelParams::new(channel).for_bot(self.id.clone()),
-            )
+            .request::<methods::BotChannelOpen>(&BotChannelParams::new(self.id.clone(), channel))
             .await?;
         Ok(answer.session.into())
     }
@@ -334,16 +325,15 @@ impl BotClient {
         let client = &self.daemon.client;
         match change {
             BotChannelChange::Add => {
-                let params = BotChannelParams::new(channel).for_bot(self.id.clone());
+                let params = BotChannelParams::new(self.id.clone(), channel);
                 client.request::<methods::BotChannelAdd>(&params).await?
             }
             BotChannelChange::Remove => {
-                let params = BotChannelParams::new(channel).for_bot(self.id.clone());
+                let params = BotChannelParams::new(self.id.clone(), channel);
                 client.request::<methods::BotChannelRemove>(&params).await?
             }
             BotChannelChange::Level { account, level } => {
-                let params =
-                    BotChannelLevelParams::new(channel, account, level).for_bot(self.id.clone());
+                let params = BotChannelLevelParams::new(self.id.clone(), channel, account, level);
                 client
                     .request::<methods::BotChannelSetLevel>(&params)
                     .await?
@@ -404,8 +394,7 @@ impl BotClient {
                 path,
                 allowed,
             } => {
-                let params =
-                    BotChannelCanReadParams::new(channel, path, allowed).for_bot(self.id.clone());
+                let params = BotChannelCanReadParams::new(self.id.clone(), channel, path, allowed);
                 let params = match machine {
                     Some(machine) => params.on(machine),
                     None => params,

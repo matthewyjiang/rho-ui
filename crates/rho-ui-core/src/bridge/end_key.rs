@@ -50,9 +50,9 @@ pub async fn end_replaced_key(
     let answers = exec::on_io(async move {
         let connecting = Box::pin(Daemon::connect(DaemonTarget::Bridge(target)));
         let (daemon, _events) = exec::within(CONNECT_TIMEOUT, connecting).await.ok()?.ok()?;
-        let answers = daemon.info().identity().map(|identity| identity.id.clone());
+        let answers = daemon.info().identity().id.clone();
         daemon.close();
-        answers
+        Some(answers)
     });
     if !matches!(answers.await, Ok(Some(daemon)) if daemon == known) {
         return KeyThere::Stays;
@@ -74,8 +74,8 @@ async fn end(
         Err(DaemonError::Bridge(BridgeRefusal::Token)) => return KeyThere::Gone,
         Err(_) => return KeyThere::Stays,
     };
-    let answers = daemon.info().identity().map(|identity| &identity.id);
-    let ended = if expected.is_none() || expected == answers {
+    let answers = &daemon.info().identity().id;
+    let ended = if expected.is_none_or(|expected| expected == answers) {
         end_own(&daemon, client).await
     } else {
         Some(KeyThere::Stays)

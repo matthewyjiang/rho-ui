@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use rho_protocol::{
-    AgentRuntime, RpcError, RuntimeListResponse, SessionCapability, SessionCapabilityStatus,
+    AgentRuntime, RpcError, RuntimeListResponse, RuntimeUnavailable, SessionCapability,
+    SessionCapabilityStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -152,8 +153,7 @@ pub struct RuntimeInfo {
     pub defaults: bool,
     /// Whether this runtime supports identifying an account for sign-out.
     pub account: bool,
-    unavailable: Option<String>,
-    install: Option<String>,
+    unavailable: Option<RuntimeUnavailable>,
     models: RuntimeModels,
     preview: bool,
     permission_modes: Option<Vec<PermissionMode>>,
@@ -169,14 +169,15 @@ impl RuntimeInfo {
     /// Why this machine can't run a session on it, in the daemon's words;
     /// `None` when it can.
     pub fn unavailable(&self) -> Option<&str> {
-        self.unavailable.as_deref()
+        Some(&self.unavailable.as_ref()?.reason)
     }
 
     /// The command that installs its program by hand, while the program is
     /// missing and [`crate::Daemon::install_runtime`] can install it; never
     /// from a daemon that can't.
     pub fn install(&self) -> Option<&str> {
-        self.install.as_deref()
+        let install = self.unavailable.as_ref()?.install.as_ref()?;
+        Some(&install.command)
     }
 
     /// The models a session on it may run.
@@ -236,7 +237,6 @@ impl RuntimeInfo {
             defaults: info.defaults,
             account: info.account,
             unavailable: info.unavailable.clone(),
-            install: info.install.as_ref().map(|install| install.command.clone()),
             models,
             preview: info.preview,
             permission_modes: info.permission_modes.as_ref().map(|modes| {

@@ -1550,7 +1550,11 @@ mod tests {
         let found = |state| BranchLookup::Found {
             pull_request: Box::new(pr(2, state)),
         };
-        let trouble = || Some(PullRequestTrouble::NotInstalled);
+        let trouble = || {
+            Some(PullRequestTrouble::NotInstalled {
+                host: "github.com".to_owned(),
+            })
+        };
         // What a repository's lookup says, and whether the daemon still
         // looks and whether all of it ended.
         let cases = [

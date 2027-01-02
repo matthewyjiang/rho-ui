@@ -202,7 +202,7 @@ fn a_change_open_sessions_do_not_take_says_so() {
     }
     assert!(!says(&mut ui, file));
 
-    ui.fake().open_sessions_take_hooks(TakesHooks::Unserved);
+    ui.fake().open_sessions_take_hooks(TakesHooks::NotS1);
     ui.click("hook-menu-user:notify");
     click_menu_item(&mut ui, "Remove…");
     click_label(&mut ui, "Remove");

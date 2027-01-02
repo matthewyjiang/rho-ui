@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use rho_protocol::{
-    check_push_key, Caller, ConnectionId, Device, DeviceListParams, DeviceListResponse,
+    check_push_key, Caller, ConnectionId, Device, DeviceKind, DeviceListParams, DeviceListResponse,
     DevicePairParams, DevicePairResponse, DevicePushRegisterParams, DevicePushRegisterResponse,
     DevicePushUnregisterParams, DevicePushUnregisterResponse, DeviceRevokeParams,
     DeviceRevokeResponse, DeviceService, DeviceVouchParams, ErrorCode, PushEnvironment, RpcError,
@@ -134,7 +134,7 @@ impl FakeDevices {
             .devices()
             .into_iter()
             .map(|token| {
-                let device = Device::new(token.name.clone())
+                let device = Device::new(token.name.clone(), DeviceKind::App)
                     .with_platform(token.platform.clone())
                     .with_client_id(token.client_id.clone())
                     .with_vouched_by(token.vouched_by.clone())

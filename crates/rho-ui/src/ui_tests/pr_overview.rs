@@ -155,7 +155,9 @@ fn add_links(ui: &Harness, key: &SessionKey) -> PullRequestId {
         merged.summary.as_mut().unwrap().state = PullRequestState::Merged;
         let mut unread = linked_pr("github.com", 20, "", PullRequestLinkOrigin::Agent);
         unread.summary = None;
-        unread.trouble = Some(PullRequestTrouble::NotInstalled);
+        unread.trouble = Some(PullRequestTrouble::NotInstalled {
+            host: "github.com".to_owned(),
+        });
         set.linked = vec![
             linked_pr("github.com", 12, "Add widgets", PullRequestLinkOrigin::User),
             other,

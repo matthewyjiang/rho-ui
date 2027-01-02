@@ -232,7 +232,10 @@ impl<'tree> TreeRow<'tree> {
     /// before and after it, if it is a handoff.
     pub fn handoff(&self) -> Option<(HandoffMove, Compaction)> {
         match &self.node().row.content {
-            TreeRowContent::Handoff { counts, handoff } => Some((
+            TreeRowContent::Compaction {
+                counts,
+                handoff: Some(handoff),
+            } => Some((
                 HandoffMove::from_wire(handoff),
                 Compaction::from_wire(counts),
             )),

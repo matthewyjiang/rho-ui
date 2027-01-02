@@ -140,7 +140,7 @@ struct Form {
     view: WeakEntity<SessionView>,
     daemon: Daemon,
     session: SessionId,
-    host: Option<Host>,
+    host: Host,
     origin: Entity<InputState>,
     access: Access,
     panel: Panel,
@@ -156,13 +156,12 @@ impl SessionView {
             .machines
             .read(cx)
             .control_name("Share", &self.cwd.machine);
-        let host = self.daemon.info().identity().map(|identity| Host {
+        let host = Host {
             machine: self.cwd.machine.to_string(),
-            daemon: identity.id.to_string(),
-        });
+            daemon: self.daemon.info().identity().id.to_string(),
+        };
         let saved = host
-            .as_ref()
-            .and_then(|host| host.origin(&cx.global::<GuestOrigins>().0))
+            .origin(&cx.global::<GuestOrigins>().0)
             .unwrap_or_default();
         let origin = cx.new(|cx| {
             InputState::new(window, cx)
@@ -280,9 +279,8 @@ impl Form {
                 }
                 this.panel = match result {
                     Ok(Reply::Created(created)) => {
-                        if let Some(host) = &this.host {
-                            host.remember(&cx.global::<GuestOrigins>().0, &created.grant.origin);
-                        }
+                        this.host
+                            .remember(&cx.global::<GuestOrigins>().0, &created.grant.origin);
                         Panel::Active(created.grant, LinkCopy::Available(created.url))
                     }
                     Ok(Reply::Copy(grant)) => {

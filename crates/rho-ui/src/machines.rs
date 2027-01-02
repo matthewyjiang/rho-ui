@@ -398,8 +398,7 @@ pub(crate) const THIS_MACHINE_TAG: Option<&str> = if cfg!(target_family = "wasm"
     Some("This machine")
 };
 
-/// What a page calls its server's machine until its Rho names it, as one
-/// before 3.16 never does.
+/// What a page calls its server's machine until its Rho names it.
 const THE_SERVER: &str = "the server";
 
 /// What the Rho of a page's server calls its machine, once connected. Only

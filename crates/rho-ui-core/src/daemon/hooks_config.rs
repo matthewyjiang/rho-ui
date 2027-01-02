@@ -23,18 +23,18 @@ pub enum OpenSessions {
     /// Each takes it, once its turn has ended.
     Take,
     /// Some keep the hooks they run until rho restarts: those that started
-    /// without this kind of hook, or all of them on a rho from before
-    /// changes reached open sessions.
+    /// without this kind of hook.
     Keep,
 }
 
 impl OpenSessions {
     /// As a daemon answered a change, with the sessions that keep their
-    /// hooks. An older one doesn't say.
-    pub(super) fn answered(needs_reopen: Option<&[SessionId]>) -> Self {
-        match needs_reopen {
-            Some([]) => Self::Take,
-            Some(_) | None => Self::Keep,
+    /// hooks.
+    pub(super) fn answered(needs_reopen: &[SessionId]) -> Self {
+        if needs_reopen.is_empty() {
+            Self::Take
+        } else {
+            Self::Keep
         }
     }
 }
@@ -235,6 +235,6 @@ impl Daemon {
             .request::<methods::HooksConfigSet>(&params)
             .await
             .map_err(DaemonError::from)?;
-        Ok(OpenSessions::answered(saved.needs_reopen.as_deref()))
+        Ok(OpenSessions::answered(&saved.needs_reopen))
     }
 }

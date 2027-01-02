@@ -333,8 +333,8 @@ pub enum BotListing {
 pub struct MachineBotEntry {
     /// The machine id as the app named it in [`crate::Machine::id`].
     pub machine: String,
-    /// The machine's daemon id, when known.
-    pub daemon_id: Option<String>,
+    /// The machine's daemon id.
+    pub daemon_id: String,
     /// What is known of its bot.
     pub listing: BotListing,
     /// The bot's id, once the machine's bots are read and it has one.
@@ -483,7 +483,7 @@ pub(crate) struct Bots {
 #[derive(Debug)]
 pub(crate) struct MachineBotState {
     pub(crate) generation: u64,
-    daemon_id: Option<DaemonId>,
+    daemon_id: DaemonId,
     /// True once `DaemonEvent::BotChanged` arrived on this connection: an
     /// in-flight `bot()` answer that finishes later is stale and ignored.
     received_event: bool,
@@ -502,7 +502,7 @@ impl Bots {
     pub(crate) fn connected(&mut self, machine: &str, generation: u64, info: &DaemonInfo) -> bool {
         let state = MachineBotState {
             generation,
-            daemon_id: info.identity().map(|id| id.id.clone()),
+            daemon_id: info.identity().id.clone(),
             received_event: false,
             roster: Roster::Reading,
         };
@@ -608,7 +608,7 @@ impl Bots {
                     machine: machine.clone(),
                     id,
                     listing,
-                    daemon_id: state.daemon_id.as_ref().map(|id| id.as_str().to_owned()),
+                    daemon_id: state.daemon_id.as_str().to_owned(),
                 });
             };
             match &state.roster {
@@ -834,7 +834,7 @@ mod tests {
             "devbox".to_owned(),
             MachineBotState {
                 generation: 1,
-                daemon_id: None,
+                daemon_id: DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID"),
                 received_event: false,
                 roster: Roster::Reading,
             },
@@ -884,7 +884,7 @@ mod tests {
         assert!(bots.asked().is_empty());
 
         // A late `bot()` response from before the push must not overwrite it.
-        let stale = BotState::new(None, None);
+        let stale = BotState::new(Vec::new());
         assert!(!bots.read("devbox", 1, Ok(stale)));
 
         let snap = bots.snapshot();

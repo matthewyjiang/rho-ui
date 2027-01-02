@@ -81,7 +81,7 @@ impl FakeBot {
             methods: script.bot,
             last_picture: None,
             on_discord: false,
-            state: watch::Sender::new(Arc::new(BotState::new(None, None))),
+            state: watch::Sender::new(Arc::new(BotState::new(Vec::new()))),
             next_id: 1,
             leads: BTreeMap::new(),
             work_fails: None,
@@ -210,11 +210,6 @@ impl FakeBot {
             change(channel.ok_or_else(|| failed("The bot doesn't answer in this channel."))?)
         })
     }
-}
-
-/// The bot a request names.
-fn chosen(id: Option<&BotId>) -> Result<&BotId, RpcError> {
-    id.ok_or_else(|| failed("Choose a bot by id."))
 }
 
 fn server() -> BotServer {
@@ -367,28 +362,20 @@ impl BotService for Fake {
         }
     }
 
-    async fn add(&self, params: BotAddParams) -> Result<BotState, RpcError> {
+    async fn add(&self, params: BotAddParams) -> Result<BotEntry, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
         state.bot.last_picture = params.picture;
         state.bot.on_discord = false;
-        let mut bot = Bot::new(params.name, params.face, None, None);
-        if let Some(look) = params.look {
-            bot.face = look.face();
-            bot.look = Some(look);
-        }
-        if !params.additional && state.bot.next_id != 1 {
-            return Err(failed("This machine has a bot."));
-        }
-        let mut response = BotState::new(None, None);
-        response.bots.push(state.bot.insert(bot));
-        Ok(response)
+        let mut bot = Bot::new(params.name, params.drawing.face(), None, None);
+        bot.look = params.drawing.look().cloned();
+        Ok(state.bot.insert(bot))
     }
 
     async fn set(&self, params: BotSetParams) -> Result<BotSetResponse, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         let mut bot = state.bot.bot(id)?;
         state.bot.last_picture = params.picture;
         state.bot.on_discord = params.on_discord;
@@ -410,16 +397,16 @@ impl BotService for Fake {
 
     async fn open(&self, params: BotOpenParams) -> Result<BotOpenResponse, RpcError> {
         self.bot_call().await?;
-        self.lock().open_chat(chosen(params.bot_id.as_ref())?)
+        self.lock().open_chat(&params.bot_id)
     }
 
-    async fn add_discord(&self, params: BotDiscordAddParams) -> Result<BotState, RpcError> {
+    async fn add_discord(&self, params: BotDiscordAddParams) -> Result<BotEntry, RpcError> {
         self.bot_call().await?;
         if params.token.expose() == REFUSED_BOT_TOKEN {
             return Err(failed("Discord refused this token."));
         }
         let state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         let mut bot = state.bot.bot(id)?;
         let discord = bot.discord.get_or_insert_with(|| {
             let app = format!("app-{}", id.as_str());
@@ -430,18 +417,15 @@ impl BotService for Fake {
         });
         discord.connection = BotConnection::Connected;
         state.bot.set(id, Some(bot));
-        let snapshot = state.bot.state.borrow();
-        let mut response = BotState::new(None, None);
-        response
-            .bots
-            .extend(snapshot.bots.iter().find(|entry| entry.id == *id).cloned());
-        Ok(response)
+        let now = state.bot.state.borrow();
+        let entry = now.bots.iter().find(|entry| entry.id == *id);
+        entry.cloned().ok_or_else(|| failed("There is no bot."))
     }
 
     async fn removal(&self, params: BotRemovalParams) -> Result<BotRemoval, RpcError> {
         self.bot_call().await?;
         let state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         let bot = state.bot.bot(id)?;
         let goes = |channel: &&BotChannel| match &params.part {
             BotPart::Channel { channel: id } => channel.id == *id,
@@ -465,7 +449,7 @@ impl BotService for Fake {
     async fn remove(&self, params: BotRemoveParams) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         state.bot.bot(id)?;
         state.delete_bot_conversations(id, &BotPart::Whole);
         state.bot.set(id, None);
@@ -478,7 +462,7 @@ impl BotService for Fake {
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         let mut bot = state.bot.bot(id)?;
         bot.discord = None;
         state.delete_bot_conversations(id, &BotPart::Discord);
@@ -488,9 +472,7 @@ impl BotService for Fake {
 
     async fn channels(&self, params: BotChannelsParams) -> Result<BotChannelsResponse, RpcError> {
         self.bot_call().await?;
-        self.lock()
-            .bot
-            .change_discord(chosen(params.bot_id.as_ref())?, |_| Ok(()))?;
+        self.lock().bot.change_discord(&params.bot_id, |_| Ok(()))?;
         let visible = CHANNELS.map(|(id, name)| BotVisibleChannel::new(id, name, server()));
         Ok(BotChannelsResponse::new(visible.into()))
     }
@@ -502,7 +484,7 @@ impl BotService for Fake {
             .into_iter()
             .find(|(id, _)| *id == params.channel)
             .ok_or_else(|| failed("The bot can't see this channel."))?;
-        let bot = chosen(params.bot_id.as_ref())?;
+        let bot = &params.bot_id;
         let folder = state.bot_folder(bot)?.join(name);
         state.bot.change_discord(bot, |discord| {
             if discord.channels.iter().all(|channel| channel.id != id) {
@@ -525,7 +507,7 @@ impl BotService for Fake {
         if let Some(why) = state.bot.open_fails {
             return Err(failed(why));
         }
-        let session = state.open_bot_channel(chosen(params.bot_id.as_ref())?, &params.channel)?;
+        let session = state.open_bot_channel(&params.bot_id, &params.channel)?;
         Ok(BotChannelOpenResponse::new(session))
     }
 
@@ -535,7 +517,7 @@ impl BotService for Fake {
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         let mut state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         state.bot.change_discord(id, |discord| {
             let channels = &mut discord.channels;
             channels.retain(|channel| channel.id != params.channel);
@@ -651,7 +633,7 @@ impl BotService for Fake {
         params: BotChannelParams,
     ) -> Result<BotChannelWritersResponse, RpcError> {
         self.bot_call().await?;
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         let mut accounts = (self.lock().bot)
             .change(id, &params.channel, |channel| Ok(channel.accounts.clone()))?;
         for writer in writers() {
@@ -670,7 +652,7 @@ impl BotService for Fake {
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         let state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         state.bot.change(id, &params.channel, |channel| {
             let accounts = &mut channel.accounts;
             let known = accounts.iter().position(|has| has.id == params.account);
@@ -703,7 +685,7 @@ impl BotService for Fake {
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         let state = self.lock();
-        let id = chosen(params.bot_id.as_ref())?;
+        let id = &params.bot_id;
         state.bot.change(id, &params.channel, |channel| {
             channel.can_read.retain(|folder| {
                 let on = folder.machine.as_ref().map(|machine| &machine.id);

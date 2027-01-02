@@ -191,7 +191,9 @@ impl State {
         };
         self.mcp.logins.signed_in.insert(under_way.identity.clone());
         self.secrets.forget_seen(&under_way.identity);
-        under_way.relay.finish(LoginOutcome::Succeeded);
+        under_way.relay.finish(LoginOutcome::Succeeded {
+            refreshed: Vec::new(),
+        });
     }
 }
 

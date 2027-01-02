@@ -3,7 +3,7 @@
 
 use crate::words::counted;
 use chrono::{DateTime, Local, NaiveDate};
-use rho_ui_core::{SessionTree, TreeNodeId, TreePromptSource, TreeRow, TreeRowContent};
+use rho_ui_core::{SessionTree, TreeNodeId, TreePromptSource, TreeRow};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -92,7 +92,7 @@ fn paths(tree: &SessionTree) -> Vec<Path<'_>> {
             at.push(next);
         }
         let row = item.row;
-        if row.is_turn() || matches!(row.wire().content, TreeRowContent::Handoff { .. }) {
+        if row.is_turn() || row.handoff().is_some() {
             paths[at[item.indent]].entries.push(Entry {
                 row,
                 indent: item.indent,

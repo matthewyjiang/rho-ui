@@ -597,7 +597,7 @@ impl OpenSession {
     fn accepts(&self, daemon: &Daemon) -> bool {
         self.restored_from
             .as_ref()
-            .is_none_or(|saved| daemon.info().identity().is_some_and(|now| &now.id == saved))
+            .is_none_or(|saved| daemon.info().identity().id == *saved)
     }
 }
 
@@ -1027,7 +1027,7 @@ impl RhoApp {
     }
 
     /// Records that `machine` runs `daemon`, as its hello named it, or
-    /// (`None`) that it names none or is gone: kept across runs for the
+    /// (`None`) that it is gone: kept across runs for the
     /// machine's presence, and in the sidebar's list, which folds the
     /// sessions other machines' sessions started under them by address
     /// and names the daemon as it named itself.
@@ -1265,15 +1265,14 @@ impl RhoApp {
         if machine.is_local() {
             crate::panels::set_path(daemon.session_path(), cx);
         }
-        let identity = info.identity().map(|daemon| &daemon.id);
-        self.bring_unsent_back(machine, identity, window, cx);
+        self.bring_unsent_back(machine, &info.identity().id, window, cx);
         self.reattach_all(machine, window, cx);
         // Its forges may have changed while it was away; list them afresh
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
         if machine.is_local() && self.machines.read(cx).in_page() {
-            ServerName::set(daemon.info().identity(), cx);
+            ServerName::set(Some(daemon.info().identity()), cx);
             self.sync_machines(window, cx);
         }
         self.workspaces.update(cx, |workspaces, cx| {
@@ -1317,7 +1316,7 @@ impl RhoApp {
         });
         // Which daemon it is, so the sessions other machines name by
         // address are this machine's.
-        self.set_daemon(machine, info.identity(), cx);
+        self.set_daemon(machine, Some(info.identity()), cx);
         let jobs_task = Self::follow_jobs(machine, daemon, cx);
         let links_task = Self::follow_links(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {
@@ -1802,13 +1801,9 @@ impl RhoApp {
                     auths.login_prompt(machine, login, prompt, cx);
                 });
             }
-            DaemonEvent::LoginFinished {
-                login,
-                outcome,
-                refreshed,
-            } => {
+            DaemonEvent::LoginFinished { login, outcome } => {
                 self.auths.update(cx, |auths, cx| {
-                    auths.login_finished(machine, &login, outcome, &refreshed, cx);
+                    auths.login_finished(machine, &login, outcome, cx);
                 });
             }
             DaemonEvent::TriggersChanged(list) => self
@@ -4171,7 +4166,7 @@ impl RhoApp {
         });
         let fresh = carried.is_none();
         let origin = if selection == Selection::Replay {
-            daemon.info().identity().map(|identity| identity.id.clone())
+            Some(daemon.info().identity().id.clone())
         } else {
             if let Some(typed) = carried {
                 view.update(cx, |view, cx| view.carry_message(typed, window, cx));

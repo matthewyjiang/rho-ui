@@ -41,7 +41,9 @@ pub(super) fn passed(
 fn unread(number: u32) -> LinkedPullRequest {
     let mut link = linked_pr("github.com", number, "", PullRequestLinkOrigin::Agent);
     link.summary = None;
-    link.trouble = Some(PullRequestTrouble::NotInstalled);
+    link.trouble = Some(PullRequestTrouble::NotInstalled {
+        host: "github.com".to_owned(),
+    });
     link
 }
 

@@ -377,14 +377,10 @@ impl RhoApp {
         if !view.can_remember() {
             return;
         }
-        let Some(identity) = view.daemon().info().identity() else {
-            self.own.remove(Key::LastSession);
-            return;
-        };
         let id = view.key();
         let saved = Saved {
             machine: id.machine.to_string(),
-            daemon: identity.id.clone(),
+            daemon: view.daemon().info().identity().id.clone(),
             session: id.id.to_string(),
             cwd: (self.launch.tab.is_some()).then(|| view.cwd().path.clone()),
         };
@@ -434,7 +430,7 @@ impl RhoApp {
             .last
             .take_if(|pending| pending.key.machine == *machine)?;
         let connection = self.connection(machine)?;
-        let identity = connection.daemon.as_ref()?.info().identity()?;
+        let identity = connection.daemon.as_ref()?.info().identity();
         (pending.epoch == connection.epoch
             && pending.daemon == identity.id
             && connection.redial.is_none())
@@ -498,15 +494,11 @@ impl RhoApp {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(&key, cx));
         let machine = key.machine.clone();
-        if let Some(identity) = daemon
-            .info()
-            .identity()
-            .filter(|_| shown && !matches!(error, super::DaemonError::SessionMissing(_)))
-        {
+        if shown && !matches!(error, super::DaemonError::SessionMissing(_)) {
             self.restore.last = Some(Pending {
                 window: window.window_handle(),
                 key,
-                daemon: identity.id.clone(),
+                daemon: daemon.info().identity().id.clone(),
                 epoch: attempt.epoch,
                 cwd: None,
             });

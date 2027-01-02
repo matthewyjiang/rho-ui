@@ -378,71 +378,58 @@ async fn asked(client: &Client) -> rho_mobile_core::InputPrompt {
     .await
 }
 
-/// A daemon's refusal of the background list or the saved-session list
-/// leaves the jobs it answered on screen, says the list is stale once, and
-/// says current once the next read answers. Covers the connection owner's
-/// whole read loop rather than `Freshness` alone: the rows are what the
-/// failure must not lose.
+/// A daemon's refusal of the saved-session list leaves the jobs it answered
+/// on screen, says the list is stale once, and says current once the next
+/// read answers. Covers the connection owner's whole read loop rather than
+/// `Freshness` alone: the rows are what the failure must not lose.
 #[test]
 fn a_failed_list_keeps_rows_then_turns_current() {
-    for script in [
-        Script {
-            tui_job: TuiJob::Running,
-            failed_session_lists: 1,
-            ..Script::default()
-        },
-        Script {
-            tui_job: TuiJob::Running,
-            failed_job_reads: 1,
-            ..Script::default()
-        },
-    ] {
-        let machine = Machine1::start(script);
-        // At rest with a worker at work, s1 has its background work read.
-        machine
-            .fake
-            .start_session("s1", "w1", "Worker", Started::Working);
-        let client = Client::new();
-        client
-            .connect(&machine.machine(TOKEN))
-            .expect("a valid machine");
-        block_on(async {
-            let mut rows = false;
-            let mut stale = false;
-            until(&client, "rows through the stale read", |event| {
-                match event {
-                    ClientEvent::SessionsChanged { list } => {
-                        rows |= list.rows.iter().any(|row| row.id == TUI_SESSION);
-                    }
-                    ClientEvent::SessionListState {
-                        state: ListState::Stale { .. },
-                        ..
-                    } => {
-                        stale = true;
-                    }
-                    _ => {}
+    let script = Script {
+        tui_job: TuiJob::Running,
+        failed_session_lists: 1,
+        ..Script::default()
+    };
+    let machine = Machine1::start(script);
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        let mut rows = false;
+        let mut stale = false;
+        until(&client, "rows through the stale read", |event| {
+            match event {
+                ClientEvent::SessionsChanged { list } => {
+                    rows |= list.rows.iter().any(|row| row.id == TUI_SESSION);
                 }
-                (rows && stale).then_some(())
-            })
-            .await;
-            until(&client, "the list current again", |event| match event {
                 ClientEvent::SessionListState {
-                    state: ListState::Current,
+                    state: ListState::Stale { .. },
                     ..
-                } => Some(()),
-                _ => None,
-            })
-            .await;
-            assert!(
-                client
-                    .sessions()
-                    .rows
-                    .iter()
-                    .any(|row| row.id == TUI_SESSION),
-                "the rows stay through the recovery"
-            );
-        });
-    }
+                } => {
+                    stale = true;
+                }
+                _ => {}
+            }
+            (rows && stale).then_some(())
+        })
+        .await;
+        until(&client, "the list current again", |event| match event {
+            ClientEvent::SessionListState {
+                state: ListState::Current,
+                ..
+            } => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(
+            client
+                .sessions()
+                .rows
+                .iter()
+                .any(|row| row.id == TUI_SESSION),
+            "the rows stay through the recovery"
+        );
+    });
 }
 
 /// The client connects through the bridge with the token handed in, and
@@ -4123,7 +4110,7 @@ fn a_removed_machine_lists_nothing_more() {
         listed(&client, "the list without the laptop", |list| !laptop(list)).await;
         // A read already sent may still land.
         smol::Timer::after(Duration::from_millis(200)).await;
-        let lists = second.fake.detailed_lists();
+        let lists = second.fake.session_list_reads();
         second
             .fake
             .start_session("s1", "w1", "Worker", Started::Working);
@@ -4143,7 +4130,7 @@ fn a_removed_machine_lists_nothing_more() {
         let listed = smol::future::or(listed, after).await;
         assert_eq!(listed, None, "rows of a removed machine");
         assert_eq!(
-            second.fake.detailed_lists(),
+            second.fake.session_list_reads(),
             lists,
             "it isn't read any more"
         );
@@ -4460,15 +4447,15 @@ fn sessions_changed_with_no_job_are_listed_again() {
             .fake
             .save_session("theirs", Path::new("/w/b"), "Theirs");
         // A busy daemon says it many times a second.
-        let lists = machine.fake.detailed_lists();
+        let lists = machine.fake.session_list_reads();
         for _ in 0..5 {
             machine.fake.say_sessions_changed();
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert_eq!(machine.fake.detailed_lists(), lists, "it rests first");
+        assert_eq!(machine.fake.session_list_reads(), lists, "it rests first");
         listed(&client, "the other machine's session", has("theirs")).await;
         std::thread::sleep(REREAD + Duration::from_secs(1));
-        assert_eq!(machine.fake.detailed_lists(), lists + 1, "one for all");
+        assert_eq!(machine.fake.session_list_reads(), lists + 1, "one for all");
     });
 }
 

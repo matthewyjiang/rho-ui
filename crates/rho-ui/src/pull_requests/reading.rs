@@ -222,8 +222,8 @@ fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
 fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedString {
     let on = on(machine);
     match trouble {
-        PullRequestTrouble::NotInstalled => format!(
-            "gh isn't installed where Rho runs on {on}: install it on Rho's PATH there, or \
+        PullRequestTrouble::NotInstalled { host } => format!(
+            "The program for {host} isn't installed where Rho runs on {on}: install it on Rho's PATH there, or \
                  correct its path if Settings → Git → Source control sets one."
         )
         .into(),

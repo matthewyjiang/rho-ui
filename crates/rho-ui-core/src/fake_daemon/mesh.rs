@@ -25,7 +25,7 @@
 //! and lets the vouching machine do all a new link may. Its links report
 //! whether each accepts a vouch, as rho's do.
 //!
-//! The first page of `rho/session/list_detailed` lists the sessions its
+//! The first page of `rho/session/list` lists the sessions its
 //! own started on linked machines ([`FakeDaemon::hear_of`]), and a session
 //! another machine's started here ([`FakeDaemon::start_from`]) is listed,
 //! and its job, with that one as its parent.
@@ -40,13 +40,13 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, DaemonId, DaemonIdentity, DeviceVouchParams, ErrorCode, HolderRemoteSession, LinkGrant,
-    LinkGrantFolders, LinkPath, LinkState, LinkedMachine, ListenRefusal, MachineStarter,
-    MeshAcceptVouchedParams, MeshAcceptVouchedResponse, MeshGrantGetParams, MeshGrantResponse,
-    MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkCodeResponse, MeshLinkParams,
-    MeshLinkResponse, MeshListParams, MeshListResponse, MeshListenParams, MeshListenResponse,
-    MeshRenameParams, MeshRenameResponse, MeshService, MeshUnlinkParams, MeshUnlinkResponse,
-    RemoteSessionSummary, RpcError, SessionAddress, SessionId, VouchRefusal, VouchedPairing,
+    Caller, DaemonId, DaemonIdentity, DeviceVouchParams, ErrorCode, LinkGrant, LinkGrantFolders,
+    LinkPath, LinkState, LinkedMachine, ListenRefusal, MachineStarter, MeshAcceptVouchedParams,
+    MeshAcceptVouchedResponse, MeshGrantGetParams, MeshGrantResponse, MeshGrantUpdateParams,
+    MeshLinkCodeParams, MeshLinkCodeResponse, MeshLinkParams, MeshLinkResponse, MeshListParams,
+    MeshListResponse, MeshListenParams, MeshListenResponse, MeshRenameParams, MeshRenameResponse,
+    MeshService, MeshUnlinkParams, MeshUnlinkResponse, RemoteSessionSummary, RpcError,
+    SessionAddress, SessionId, Starter, VouchRefusal, VouchedPairing,
 };
 
 use super::{
@@ -83,14 +83,9 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug)]
 pub(super) struct FakeMesh {
     machine: Shared,
-    /// The sessions its own started on linked machines.
+    /// The sessions its own and its outside agents started on linked
+    /// machines.
     pub(super) remote: Vec<RemoteSessionSummary>,
-    /// The sessions its outside agents started on linked machines.
-    pub(super) by_holder: Vec<HolderRemoteSession>,
-    /// It is from before rho 3.18, so it neither names the machine that
-    /// started a session for an outside agent nor lists
-    /// [`Self::by_holder`] ([`FakeDaemon::predate_machine_starters`]).
-    pub(super) before_machine_starters: bool,
     /// Each grant change it took, in order.
     grant_calls: Vec<GrantCall>,
 }
@@ -216,8 +211,6 @@ impl FakeMesh {
         Self {
             machine: Arc::new(Mutex::new(machine)),
             remote: Vec::new(),
-            by_holder: Vec::new(),
-            before_machine_starters: false,
             grant_calls: Vec::new(),
         }
     }
@@ -646,7 +639,7 @@ impl FakeDaemon {
             .collect();
     }
 
-    /// Has the first page of `rho/session/list_detailed` list that this
+    /// Has the first page of `rho/session/list` list that this
     /// daemon's session `parent` started session `id` on `machine`, in its
     /// home, titled `title`, last heard of at `heard_at`, and hears no more
     /// of it since `detached_since`, if set.
@@ -661,7 +654,10 @@ impl FakeDaemon {
         let summary = RemoteSessionSummary::new(
             SessionAddress::new(machine.id.clone(), SessionId::new(id)),
             machine.name.clone(),
-            SessionId::new(parent),
+            Starter::Session {
+                machine: None,
+                session: SessionId::new(parent),
+            },
             "~".into(),
             heard_at,
         )
@@ -683,10 +679,11 @@ impl FakeDaemon {
     ) {
         let mut state = self.service.lock();
         let session = state.start_session(None, id, title, started);
-        session.parent_address = Some(SessionAddress::new(machine.clone(), SessionId::new(parent)));
+        session.started_elsewhere =
+            Some(SessionAddress::new(machine.clone(), SessionId::new(parent)).into());
     }
 
-    /// Has the first page of `rho/session/list_detailed` list that an
+    /// Has the first page of `rho/session/list` list that an
     /// outside agent of this daemon's, calling with MCP server token
     /// `holder`, started session `id` on `machine`, in its home, titled
     /// `title`, last heard of at `heard_at`.
@@ -697,15 +694,18 @@ impl FakeDaemon {
         title: &str,
         heard_at: u64,
     ) {
-        let summary = HolderRemoteSession::new(
+        let summary = RemoteSessionSummary::new(
             SessionAddress::new(machine.id.clone(), SessionId::new(id)),
             machine.name.clone(),
-            holder,
+            Starter::OutsideAgent {
+                machine: None,
+                via: Some(holder.to_owned()),
+            },
             "~".into(),
             heard_at,
         )
         .heard(Some(title.to_owned()), None);
-        self.service.lock().mesh.by_holder.push(summary);
+        self.service.lock().mesh.remote.push(summary);
     }
 
     /// Has daemon `machine` start session `id` here through session
@@ -716,15 +716,7 @@ impl FakeDaemon {
     pub fn start_for(&self, machine: MachineStarter, id: &str, title: &str, started: Started) {
         let mut state = self.service.lock();
         let session = state.start_session(None, id, title, started);
-        session.started_by_machine = Some(machine);
-    }
-
-    /// Answers from now on as a daemon from before rho 3.18 does: what
-    /// [`Self::start_for`] and [`Self::hear_of_held`] set up runs and is
-    /// saved, but nothing on the wire names a machine as a session's
-    /// starter, and the session list lists no holder's sessions.
-    pub fn predate_machine_starters(&self) {
-        self.service.lock().mesh.before_machine_starters = true;
+        session.started_elsewhere = Some(machine.into());
     }
 
     /// Names this daemon's machine `name`, as rho takes its host's name.

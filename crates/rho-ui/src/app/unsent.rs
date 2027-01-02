@@ -50,7 +50,7 @@ struct Left {
 
 /// The Rho a machine runs, told from another under the same ID.
 struct Rho {
-    /// `None` before rho 3.16, which names none.
+    /// `None` while no hello from there named it.
     daemon: Option<DaemonId>,
     address: String,
 }
@@ -164,10 +164,9 @@ impl RhoApp {
                     kept.remove(&Owner::Session(open.id.clone()));
                 }
                 (message, None) => {
-                    let daemon = view.daemon().info().identity();
                     let whose = Whose::Session {
                         key: open.id.clone(),
-                        daemon: daemon.map(|daemon| daemon.id.clone()),
+                        daemon: Some(view.daemon().info().identity().id.clone()),
                         inputs,
                     };
                     kept.put(whose, message.unwrap_or_default());
@@ -376,7 +375,7 @@ impl RhoApp {
     pub(super) fn bring_unsent_back(
         &mut self,
         machine: &MachineId,
-        daemon: Option<&DaemonId>,
+        daemon: &DaemonId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -384,7 +383,7 @@ impl RhoApp {
             return;
         };
         let now = Rho {
-            daemon: daemon.cloned(),
+            daemon: Some(daemon.clone()),
             address: reached.reach.address().to_owned(),
         };
         let is_back = |left: &mut Left| left.machine == *machine && left.rho.is(&now);
@@ -443,10 +442,8 @@ impl RhoApp {
         let Some(daemon) = self.daemon(machine).cloned() else {
             return;
         };
-        let Some(identity) = daemon.info().identity() else {
-            return;
-        };
-        let unlisted = self.unsent.kept.unlisted(machine, &identity.id, listing);
+        let id = &daemon.info().identity().id;
+        let unlisted = self.unsent.kept.unlisted(machine, id, listing);
         if unlisted.is_empty() {
             return;
         }

@@ -28,6 +28,7 @@ fn percent(key: &str, label: &str, default: u64) -> SettingSpec {
             min: 1,
             max: Some(100),
             unit: Some(IntegerUnit::Percent),
+            unlimited: false,
         },
         default: Some(SettingValue::Integer(default)),
         category: "agent".to_owned(),
@@ -38,6 +39,7 @@ fn percent(key: &str, label: &str, default: u64) -> SettingSpec {
         overridable_per_project: false,
         per_machine: false,
         read_only: false,
+        automatic: false,
     }
 }
 
@@ -69,21 +71,17 @@ fn change(by: u32, counts: &[(u32, u64)], value: SharedValue) -> SharedRecord {
     SharedRecord::new(SettingKey::new(THRESHOLD), value, writer(by), counts)
 }
 
-/// What a Rho says of its settings `settings`, none of them automatic.
+/// What a Rho says of its settings `settings`.
 fn specs(settings: Vec<SettingSpec>) -> Specs {
-    Specs {
-        settings,
-        automatic: Vec::new(),
-    }
+    Specs { settings }
 }
 
-fn answer(settings: Vec<SettingSpec>) -> ConfigSchemaAnswer {
-    let schema = ConfigSchema {
+fn answer(settings: Vec<SettingSpec>) -> ConfigSchema {
+    ConfigSchema {
         categories: Vec::new(),
         settings,
         file_only: Vec::new(),
-    };
-    ConfigSchemaAnswer::new(schema, Vec::new())
+    }
 }
 
 fn reading(
@@ -99,7 +97,7 @@ fn reading(
         percent(TARGET, "Compact target", 50),
     ];
     let setup = SharedSetup::new(Some(writer(n)), vec![item]);
-    Reading::new(setup, answer(specs), Some(daemon(n)), Vec::new())
+    Reading::new(setup, answer(specs), daemon(n), Vec::new())
 }
 
 fn machine(name: &str, reach: Reach) -> Machine {
@@ -647,7 +645,9 @@ fn half_a_pair_is_not_automatic() {
     };
     let own = value(Some(40), Some(6));
     let mut words = |automatic: &[&str], reset: &SharedValue| {
-        specs.automatic = automatic.iter().copied().map(SettingKey::new).collect();
+        for spec in &mut specs.settings {
+            spec.automatic = automatic.contains(&spec.key.as_str());
+        }
         let alone = specs.text_of(&SettingKey::new(TARGET), &target(reset), reset, &[&own]);
         (specs.text(&item, reset, &[&own]), alone)
     };
@@ -800,7 +800,7 @@ fn bypass_is_told_of_also_as_a_default() {
             ..percent(THRESHOLD, "Permission mode", 0)
         }];
         let setup = SharedSetup::new(Some(writer(n)), vec![item]);
-        Reading::new(setup, answer(specs), Some(daemon(n)), Vec::new())
+        Reading::new(setup, answer(specs), daemon(n), Vec::new())
     };
     let both = |first, second| Comparison::new(&overview(vec![mode(1, first), mode(2, second)]));
 

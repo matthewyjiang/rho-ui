@@ -28,31 +28,21 @@ use rho_ui_core::{
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    machines::{MachineId, Machines, Reach},
+    machines::{MachineId, Machines},
     rho_settings::RhoSettings,
-    settings::Settings,
     store::StateDb,
     time,
 };
 
 /// The computer a machine reaches, which a sync wrote to: its daemon's ID,
-/// the same at any address, or the address for a daemon that names none (rho
-/// before 3.16).
+/// the same at any address.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Computer(String);
 
 impl Computer {
-    /// The one `machine` reaches through `daemon`.
-    fn of(machine: &MachineId, daemon: &Daemon, cx: &App) -> Self {
-        if let Some(identity) = daemon.info().identity() {
-            return Self(identity.id.to_string());
-        }
-        let remote = cx.global::<Settings>().machine(machine.as_str());
-        Self(match remote.map(|remote| &remote.reach) {
-            Some(Reach::Ssh { host, .. }) => format!("ssh {host}"),
-            Some(Reach::Bridge { address, .. }) => format!("bridge {address}"),
-            None => machine.to_string(),
-        })
+    /// The one `daemon` runs on.
+    fn of(daemon: &Daemon) -> Self {
+        Self(daemon.info().identity().id.to_string())
     }
 }
 
@@ -493,7 +483,7 @@ impl SettingsSync {
 
     /// The computer `machine` reaches now, while it is connected.
     fn reached(&self, machine: &MachineId, cx: &App) -> Option<Computer> {
-        Some(Computer::of(machine, &self.daemon(machine, cx)?, cx))
+        Some(Computer::of(&self.daemon(machine, cx)?))
     }
 
     /// Takes in which computers the two machines reach now; whether either
@@ -553,7 +543,7 @@ impl SettingsSync {
             cx.notify();
             return None;
         };
-        let computer = Computer::of(target, &daemon, cx);
+        let computer = Computer::of(&daemon);
         self.busy = Some(busy);
         cx.notify();
         Some((computer, daemon))

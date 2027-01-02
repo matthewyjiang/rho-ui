@@ -638,7 +638,7 @@ fn title<'a>(pr: &TreePr<'a>) -> &'a str {
 pub(super) fn retry_helps(trouble: &PullRequestTrouble) -> bool {
     matches!(
         trouble,
-        PullRequestTrouble::NotInstalled
+        PullRequestTrouble::NotInstalled { .. }
             | PullRequestTrouble::NoForge { .. }
             | PullRequestTrouble::SignedOut { .. }
             | PullRequestTrouble::NotFound { .. }

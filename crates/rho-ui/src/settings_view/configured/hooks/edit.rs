@@ -23,8 +23,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     suggested_hook_id, Became, HookConfigEntry, HookDraft, HookEditError, HookEvent, HookProblem,
-    HooksConfigScope, HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust,
-    TimeUnit,
+    HooksConfigScope, HooksFileScope, HooksListResponse, TimeUnit,
 };
 
 use super::{HooksPage, EVENTS};
@@ -73,14 +72,11 @@ impl Where {
             let entries = page.entries(&file)?;
             let listed = list.files.iter().find(|it| match file {
                 HooksConfigScope::User => it.scope == HooksFileScope::User,
-                HooksConfigScope::Project { .. } => it.scope == HooksFileScope::Project,
+                HooksConfigScope::Project { .. } => {
+                    matches!(it.scope, HooksFileScope::Project { .. })
+                }
             });
-            // rho gives `trust` for a project's file only, from 3.10; an
-            // older rho says so in the file's status.
-            let untrusted = listed.is_some_and(|it| {
-                it.trust == Some(HooksProjectTrust::Untrusted)
-                    || matches!(it.status, HooksFileStatus::Untrusted { .. })
-            });
+            let untrusted = listed.is_some_and(|it| !it.scope.loads());
             Some(FileSpot {
                 path: tilde(&entries.path, page.shown.home),
                 taken: entries.hooks.iter().map(|it| it.id.clone()).collect(),
