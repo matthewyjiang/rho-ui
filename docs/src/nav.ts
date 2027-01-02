@@ -165,9 +165,7 @@ export const sidebar = [
       topic('Keyboard shortcuts', 'guide/keys', [
         { label: 'Terminal shortcuts', slug: 'guide/terminal-keys' },
       ]),
-      topic('Rho versions', 'guide/versions', [
-        { label: 'Older Rho versions', slug: 'guide/versions-older' },
-      ]),
+      { label: 'Rho versions', slug: 'guide/versions' },
       { label: 'Where things are kept', slug: 'guide/files' },
       { label: 'Troubleshooting', slug: 'guide/troubleshooting' },
     ],

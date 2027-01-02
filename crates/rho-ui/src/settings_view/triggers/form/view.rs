@@ -250,7 +250,7 @@ impl TriggerForm {
                 fields.push(self.check("Check", Some(hint), lines));
             }
         }
-        if self.takes.limit && !runs.is_once() {
+        if !runs.is_once() {
             let limit = field().label("Daily limit").child(
                 div().w(rems(6.)).child(
                     Input::new(&self.limit)
@@ -261,7 +261,7 @@ impl TriggerForm {
             let problem = lines.at(Problem::Limit);
             fields.push(lined(limit, problem, "trigger-form-limit-line"));
         }
-        if self.takes.agent_and_mode && self.goes == Goes::New {
+        if self.goes == Goes::New {
             let agent = self.select("Agent", "trigger-form-agent", &self.agent, "");
             let unread = self.agents_unread.as_ref();
             let unread = unread.map(|why| format!("Couldn't read the agents: {why}"));

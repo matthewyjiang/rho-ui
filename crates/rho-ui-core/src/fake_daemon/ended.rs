@@ -1,15 +1,11 @@
-//! `rho/session/background/ended`, as a rho daemon from 3.14 serves it
-//! (`ended_background`): each session's ended background work, oldest end
-//! first. The fake records each piece as the session's `background` event
+//! `rho/session/background/ended`: each session's ended background work,
+//! oldest end first. The fake records each piece as the session's `background` event
 //! first lists it ended, and keeps it while the fake runs, followed or not.
 //! [`FakeDaemon::ended_while_away`] adds work that started and ended while
-//! no client followed the session. After
-//! [`FakeDaemon::without_ended_background`], the daemon is an earlier one:
-//! its hello leaves the feature out, and the method answers
-//! `MethodNotFound`.
+//! no client followed the session.
 
 use rho_protocol::{
-    BackgroundItem, BackgroundStatus, BackgroundWork, EndedBackgroundWork, ErrorCode, RpcError,
+    BackgroundItem, BackgroundStatus, BackgroundWork, EndedBackgroundWork,
     SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
 };
 
@@ -33,14 +29,6 @@ pub const AWAY_PROCESS: &str = "cargo test";
 /// The process [`FakeDaemon::ended_while_away`] has run when the daemon
 /// stopped, so how it ended is unknown (`lost`).
 pub const LOST_PROCESS: &str = "npm run build";
-
-/// Whether the daemon keeps ended background work, as rho does from 3.14.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum EndedWork {
-    Kept,
-    /// As an earlier daemon: [`FakeDaemon::without_ended_background`].
-    Unkept,
-}
 
 /// One session's ended background work.
 #[derive(Debug, Default)]
@@ -89,18 +77,12 @@ impl State {
     pub(super) fn ended_background(
         &self,
         params: &SessionBackgroundEndedParams,
-    ) -> Result<SessionBackgroundEndedResponse, RpcError> {
-        if self.ended_work == EndedWork::Unkept {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/background/ended",
-            ));
-        }
+    ) -> SessionBackgroundEndedResponse {
         let (work, dropped) = self
             .sessions
             .get(params.session.as_str())
             .map_or_default(|session| (session.ended.work.clone(), session.ended.dropped));
-        Ok(SessionBackgroundEndedResponse::new(work, dropped, LIMIT))
+        SessionBackgroundEndedResponse::new(work, dropped, LIMIT)
     }
 }
 
@@ -134,12 +116,5 @@ impl FakeDaemon {
             None,
         ));
         ended.dropped = dropped;
-    }
-
-    /// Has the daemon's next hellos leave out `ended_background`, as a rho
-    /// before 3.14 does, and answer `rho/session/background/ended` with
-    /// `MethodNotFound`.
-    pub fn without_ended_background(&self) {
-        self.service.lock().ended_work = EndedWork::Unkept;
     }
 }

@@ -20,8 +20,6 @@ pub(crate) use words::{last_ran, next_runs, when, Standing, BY_HAND, ONCE_FOUND}
 
 /// What is known of one connected machine's triggers.
 pub(crate) enum Listing {
-    /// Its daemon is from before triggers.
-    TooOld,
     Reading,
     /// Why they couldn't be read.
     Failed(SharedString),
@@ -122,20 +120,13 @@ impl Triggers {
         cx: &mut Context<'_, Self>,
     ) {
         self.forget(machine, cx);
-        let keeps = daemon.info().keeps_triggers();
         self.machines.push(MachineTriggers {
             id: machine.clone(),
             daemon: daemon.clone(),
-            listing: if keeps {
-                Listing::Reading
-            } else {
-                Listing::TooOld
-            },
+            listing: Listing::Reading,
             asked: Vec::new(),
         });
-        if keeps {
-            Self::follow(machine, daemon, cx);
-        }
+        Self::follow(machine, daemon, cx);
         cx.notify();
     }
 

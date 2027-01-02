@@ -145,7 +145,7 @@ impl Daemon {
             Err(error) => return Err(error.into()),
         };
         let hits = page.sessions.into_iter().map(|hit| SearchHit {
-            session: SessionSummary::from_detailed(hit.session),
+            session: SessionSummary::from_wire(hit.session),
             matching_messages: hit.matching_messages,
             excerpts: hit.excerpts.into_iter().map(Excerpt::from_wire).collect(),
         });

@@ -23,7 +23,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
-    KeepsOrder, KeychainError, LocalNetwork, RestartCost, RhoInstall, ServiceState,
+    KeychainError, LocalNetwork, RestartCost, RhoInstall, ServiceState,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget, TokenAccount};
@@ -451,8 +451,6 @@ pub(crate) enum MachineStatus {
         /// Whether it updates the rho it runs from, for rho-ui (rho 3.11
         /// on).
         updates_rho: bool,
-        /// Which rows it keeps in the user's order.
-        keeps_order: KeepsOrder,
     },
     /// Its daemon refused rho-ui for speaking an older protocol; restarting
     /// it into the rho installed there lets it connect, if that rho is new
@@ -1526,7 +1524,6 @@ mod tests {
             version: "3.0.0".into(),
             fit: Fit::Fits,
             updates_rho: true,
-            keeps_order: KeepsOrder::Always,
         };
         assert!(machines.set_status(&id, ready()));
         let refused = |machines: &Machines| -> Vec<(Listing, String)> {
@@ -1582,7 +1579,6 @@ mod tests {
             version: "3.0.0".into(),
             fit: Fit::Fits,
             updates_rho: true,
-            keeps_order: KeepsOrder::Always,
         };
         assert_eq!(machines.listings(), Listings::Connecting);
         machines.set_status(&id, ready());

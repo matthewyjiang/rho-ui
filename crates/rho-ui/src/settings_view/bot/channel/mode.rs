@@ -21,13 +21,11 @@ const MODES: [PermissionMode; 4] = [
 
 impl ChannelRow {
     /// The mode, with what changes it: the one asked for until its answer
-    /// comes, then the one it has. `None` for a Rho from before default
-    /// modes.
+    /// comes, then the one it has. `None` for a channel that reports none.
     pub(super) fn default_mode(&self, cx: &App) -> Option<Div> {
         const LABEL: &str = "Default mode";
         const BYPASS: &str = "Applies only to work you ask for on the bot's machine. Linked \
                               machines keep their own limits.";
-        self.key.id.as_ref()?;
         let saved = PermissionMode::from_wire(self.channel.default_mode?);
         let asked = self.bots.read(cx).asked_mode(&self.key, &self.channel.id);
         let mode = asked.or(saved);

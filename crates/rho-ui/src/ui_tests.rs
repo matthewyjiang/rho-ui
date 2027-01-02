@@ -35,11 +35,11 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
-        LongReplies, Pose, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
-        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON,
-        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL,
-        SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, LongReplies,
+        Pose, PullRequestMethods, Script, Started, TuiJob, COMPACTED, FIVE_LEVELS, KEY_AUTH,
+        LOGIN_AUTH, OTHER_KEY_AUTH, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH,
+        REFUSED_KEY, SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION,
+        UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -2950,15 +2950,14 @@ fn a_mark_set_elsewhere_moves_a_followed_session() {
     });
 }
 
-/// A daemon from before marks lists its sessions by age alone, and a move
-/// it can't save is undone with an error.
+/// A move the daemon can't save is undone with an error.
 #[test]
-fn a_daemon_from_before_marks_refuses_a_move() {
+fn a_refused_move_is_undone() {
     let script = Script {
-        session_lists: SessionLists::Plain,
+        refuses_marks: true,
         ..Script::default()
     };
-    let mut ui = Harness::start_with("marks-unserved", script, &[]);
+    let mut ui = Harness::start_with("marks-refused", script, &[]);
     ui.wait_until("the settled entry", |window, _, _| {
         is_visible(window, "toggle-settled")
     });
@@ -6263,26 +6262,6 @@ fn the_sidebar_follows_pushed_jobs_without_asking_again() {
     );
 }
 
-/// A daemon from before rho 3.10 pushes nothing, so the sidebar asks it
-/// again on a timer.
-#[test]
-fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
-    let script = Script {
-        tui_job: TuiJob::Running,
-        jobs: JobLists::Polled,
-        ..Script::default()
-    };
-    let mut ui = Harness::start_with("jobs-polled", script, &[]);
-    ui.wait_until("the running job", |window, _, _| {
-        says(window, "session-local-tui-1", "Working")
-    });
-    ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
-    advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the turn over", |ui| {
-        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
-    });
-    assert!(ui.fake().job_lists() > 1, "the list asked for again");
-}
-
 /// A steer opens a turn of its own, as the session's replay shows it: the
 /// turn it joined stops there, timed, and the steer's runs on.
 #[test]
@@ -6401,18 +6380,24 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
 }
 
 /// Background work a session waits on that ends with no turn to say so,
-/// as when the session holds its results, ends the row's wait: with the
-/// clock standing still where the session's job says so, and from an older
-/// daemon once the sidebar next reads the sessions' background work.
+/// as when the session holds its results, ends the row's wait, with the
+/// clock standing still: the session's job says so.
 #[test]
 fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
-    work_ends_with_no_turn("background-held", JobLists::Pushed, Duration::ZERO);
-    let poll = rho_ui_core::JobFeed::POLL;
-    work_ends_with_no_turn(
-        "background-held-older",
-        JobLists::PushedWithoutActivity,
-        poll,
-    );
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("background-held", script);
+    ui.wait_until("the running job", |window, _, _| {
+        says(window, "session-local-tui-1", "Working")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.open_working();
+    ui.wait_for_label("session-local-tui-1-status", "Waiting");
+    ui.fake()
+        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
+    ui.wait_for_label("session-local-tui-1-status", "Done");
 }
 
 /// Such work ends the wait too while a session it started works, so its own
@@ -6457,26 +6442,6 @@ fn awaited_work_that_ends_unsaid_ends_the_wait_on_a_busy_machine() {
     // The clock stands still: a quiet spell would end the wait anyway.
     ui.wait_until("the wait over", |window, _, _| {
         says(window, "session-local-tui-1", "Done")
-    });
-}
-
-fn work_ends_with_no_turn(name: &'static str, jobs: JobLists, step: Duration) {
-    let script = Script {
-        tui_job: TuiJob::Running,
-        jobs,
-        ..Script::default()
-    };
-    let mut ui = Harness::start(name, script);
-    ui.wait_until("the running job", |window, _, _| {
-        says(window, "session-local-tui-1", "Working")
-    });
-    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
-    ui.open_working();
-    ui.wait_for_label("session-local-tui-1-status", "Waiting");
-    ui.fake()
-        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
-    advance_until(&mut ui, step, "the wait over", |ui| {
-        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });
 }
 

@@ -285,7 +285,7 @@ mod tests {
     // Rho can refuse a mark even though Home offered it. Do not offer Undo.
     #[test]
     fn refused_pin() -> Result<(), String> {
-        let machine = FakeMachine::start_before_marks();
+        let machine = FakeMachine::start_refusing_marks();
         machine.save_session("atlas", "Chart routes");
         let mut app = phone(&machine, None);
         app.wait_for("label:Chart routes")?;

@@ -1,11 +1,7 @@
 //! The order of the active leads: the user's alone, as a fake daemon keeps
 //! it. How a row is held and let go is `moving.rs`'s to test.
 
-use gpui_kit::{point, MouseButton};
-use rho_ui_core::{
-    fake_daemon::{Pose, SessionLists},
-    RowPlace, SessionMark,
-};
+use rho_ui_core::{fake_daemon::Pose, RowPlace, SessionMark};
 
 use super::moving::{drag, order, release, shows};
 use super::sidebar_keys::{highlighted, press};
@@ -17,8 +13,8 @@ const C: &str = "session-local-lead-c";
 
 /// Three leads nobody pinned or moved, "a" the newest. "b" works in a project,
 /// so its row is taller than the others.
-fn open(name: &'static str, script: Script, arrange: impl FnOnce(&FakeDaemon)) -> Harness {
-    let daemon = FakeDaemon::start(script);
+fn open(name: &'static str, arrange: impl FnOnce(&FakeDaemon)) -> Harness {
+    let daemon = FakeDaemon::start(Script::default());
     for (id, projects) in [
         ("lead-c", vec![]),
         ("lead-b", vec![PathBuf::from("/w/b")]),
@@ -50,7 +46,7 @@ fn relist(ui: &mut Harness, id: &str, title: &str) {
 /// of its own. One made since comes in on top.
 #[test]
 fn a_lead_stays_where_it_is_dragged() {
-    let mut ui = open("lead-order", Script::default(), |_| {});
+    let mut ui = open("lead-order", |_| {});
     let all = [A, B, C];
     assert_eq!(order(&mut ui, &all), all, "the newest on top");
     let [short, tall] = [A, B].map(|id| ui.bounds_of(id).size.height);
@@ -100,7 +96,7 @@ fn a_lead_stays_where_it_is_dragged() {
 /// is done.
 #[test]
 fn the_keyboard_moves_a_lead_by_one() {
-    let mut ui = open("lead-order-keys", Script::default(), |daemon| {
+    let mut ui = open("lead-order-keys", |daemon| {
         daemon.pin_at("lead-c", RowPlace::since(1, "lead-c"));
     });
     let all = [A, B, C];
@@ -127,22 +123,4 @@ fn the_keyboard_moves_a_lead_by_one() {
     ui.wait_for_daemon("it unpinned", |fake| {
         matches!(fake.mark("lead-c"), Some(SessionMark::Kept { .. }))
     });
-}
-
-/// At a Rho that keeps no lead's place, a dragged one says so and goes back.
-#[test]
-fn a_lead_of_an_older_rho_says_it_cant_move() {
-    let script = Script {
-        session_lists: SessionLists::Unordered,
-        ..Script::default()
-    };
-    let mut ui = open("lead-order-older", script, |_| {});
-    let from = ui.bounds_of(A).center();
-    let to = from + point(Pixels::ZERO, ui.bounds_of(B).size.height * 2.);
-    drag(&mut ui, A, to.y - from.y);
-    let note = ui.label("lifted-note");
-    assert_eq!(note.as_deref(), Some("Update Rho on local to move this"));
-    ui.act(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
-    ui.settle();
-    assert_eq!(order(&mut ui, &[A, B, C]), [A, B, C]);
 }

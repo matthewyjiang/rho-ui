@@ -166,7 +166,7 @@ impl State {
     /// whose first message is `task`, which gives it its title.
     pub(super) fn start_work(&mut self, task: &str) {
         let (date, turn) = (self.next_date(), self.next_turn());
-        let bot = self.bot.now().map_or_default(|bot| bot.name);
+        let bot = self.bot.first().map_or_default(|(_, bot)| bot.name);
         let title = task.lines().next();
         let mut session = FakeSession::new("/home/matt/code/shop", title, date);
         let asked = Origin::Discord(Asked {

@@ -18,7 +18,7 @@ use super::{
     origins::wire,
     service::{ls_approval, refused_prompt, Fake},
     steers::stays_unread,
-    Answers, FakeDaemon, FakeSession, Holders, Prompter, Turn,
+    Answers, FakeDaemon, FakeSession, Prompter, Turn,
 };
 use crate::{hold::Wait, During, Origin};
 
@@ -242,7 +242,7 @@ impl FakeSession {
             return;
         }
         let ask = ls_approval(&self.cwd);
-        self.ask(&params, (turn, Prompter::Person), ask, None, Holders::Named);
+        self.ask(&params, (turn, Prompter::Person), ask, None);
     }
 }
 

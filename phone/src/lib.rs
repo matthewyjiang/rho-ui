@@ -247,7 +247,7 @@ fn application(saved: machines::Listing) -> impl IntoElement {
                     Some(ListBotKind::Chat { id, .. }) => client.open_bot(machine, id).await,
                     Some(ListBotKind::Channel {
                         open_channel_id: Some(channel),
-                        owner,
+                        owner: Some(owner),
                     }) => client.open_bot_channel(machine, &channel, owner).await,
                     _ => Ok(request.id.clone()),
                 };

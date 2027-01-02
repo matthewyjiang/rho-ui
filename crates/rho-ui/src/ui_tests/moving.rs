@@ -2,10 +2,7 @@
 //! keyboard. What moves where is `rho-ui-core`'s `session_list::order`.
 
 use gpui_kit::{point, InputEvent as _, MouseButton, Point, TouchEvent, TouchPhase};
-use rho_ui_core::{
-    fake_daemon::{Answers, BotMethods, SessionLists},
-    Bot, BotFace, RowPlace, SessionMark,
-};
+use rho_ui_core::{fake_daemon::Answers, Bot, BotFace, RowPlace, SessionMark};
 
 use super::narrow_window::PHONE;
 use super::sidebar_keys::{highlighted, press};
@@ -219,35 +216,6 @@ fn a_dragged_session_shows_where_the_pinned_ones_end() {
     assert!(!over(&mut ui), "the first pin");
 }
 
-/// A row at a Rho that keeps no order says so as it is dragged, and nothing
-/// makes room for it; another machine's rows still move.
-#[test]
-fn a_row_of_an_older_rho_says_it_cant_move() {
-    let script = Script {
-        session_lists: SessionLists::Unordered,
-        ..Script::default()
-    };
-    let mut ui = start("moving-older", script);
-    let height = ui.bounds_of(FAR).size.height;
-    let at = drag(&mut ui, PLAIN, -height * 2.);
-    assert!(shows(&mut ui, "lifted-note"));
-    // Held at the list's end, the row stops there and its note goes on.
-    let end = point(at.x, ui.bounds_of("session-list").bottom());
-    ui.act(|window, cx| window.pointer_move(end, Some(MouseButton::Left), cx));
-    ui.wait_until("the note at the end", |window, _, _| {
-        is_visible(window, "lifted-note")
-    });
-    shots(&mut ui, "dragged");
-    let landing = ui.bounds_of("landing");
-    release(&mut ui, at);
-    assert!(landing.contains(&ui.bounds_of(PLAIN).center()));
-    assert_eq!(order(&mut ui, &ROWS), ROWS);
-
-    let at = drag(&mut ui, FAR, -height);
-    release(&mut ui, at);
-    assert_eq!(order(&mut ui, &ROWS), [FAR, TOP, LOW, PLAIN]);
-}
-
 fn touch(ui: &mut Harness, phase: TouchPhase, position: Point<Pixels>) {
     ui.act(|window, cx| {
         let touch = TouchEvent {
@@ -439,10 +407,7 @@ fn a_row_held_at_the_edge_scrolls_the_list() {
 /// Bots go in the order the user drags them to, and their Rho keeps it.
 #[test]
 fn a_bot_moves_among_the_bots() {
-    let daemon = FakeDaemon::start(Script {
-        bot: BotMethods::Multiple,
-        ..Script::default()
-    });
+    let daemon = FakeDaemon::start(Script::default());
     let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| {
         let id = daemon.add_bot(Bot::new(name, BotFace::Cat, None, None));
         SharedString::from(format!("bot-local:{}", id.as_str()))

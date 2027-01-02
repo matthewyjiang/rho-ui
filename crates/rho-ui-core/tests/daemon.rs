@@ -9,25 +9,24 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, AgentMethods, Answers, BotMethods, Delivered, DeviceMethods,
-        FakeDaemon, JobLists, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script,
-        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH,
-        LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon,
+        NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, Started, TreeChange, TuiJob,
+        BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     link_machines,
     surface::{Node, SurfaceStore},
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
-    BackgroundStatus, BackgroundWork, BotChannelChange, BrowserFrameParams, BrowserState,
-    BrowserWatch, BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError,
-    DevicePushRegisterParams, Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat,
-    Job, JobActivity, JobFeed, Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark,
-    OpenWith, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
-    PullRequestId, PushEnvironment, PushError, ReasoningLevel, ReportError, RestartCost,
-    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
-    SessionContextReport, SessionHooksReport, SessionId, SessionListing, SessionMark,
-    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
-    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, MAX_PROMPT_ATTACHMENT_BYTES,
+    BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
+    BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
+    Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, Job, JobActivity, JobFeed,
+    Jobs, LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange,
+    Origin, PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment,
+    PushError, ReasoningLevel, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState,
+    Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
+    SessionListing, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -1267,9 +1266,7 @@ fn a_message_the_person_did_not_write_keeps_its_origin_live_and_replayed() {
 }
 
 /// The list and the job list name the session that started a session, so
-/// the sidebar can fold it under that one; a rho from before
-/// `list_detailed` still lists it, naming none, and is asked for
-/// `list_detailed` once a connection.
+/// the sidebar can fold it under that one.
 #[test]
 fn the_session_list_names_the_session_that_started_each() {
     let fake = FakeDaemon::start(Script::default());
@@ -1303,48 +1300,6 @@ fn the_session_list_names_the_session_that_started_each() {
         assert_eq!(starter.activity(), JobActivity::Resting);
         assert_eq!(job.session().as_str(), "w2");
         assert_eq!(job.parent().map(SessionId::as_str), Some("s1"));
-    });
-
-    let older = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        ..Script::default()
-    });
-    older.start_session("s1", "w1", "Write the parser", Started::Idle);
-    block_on(async {
-        let (daemon, _events) = connect(&older).await;
-        for _ in 0..2 {
-            let sessions = daemon.list_sessions().await.unwrap().sessions;
-            let parents: Vec<_> = sessions
-                .iter()
-                .map(|s| (s.id().as_str(), s.parent()))
-                .collect();
-            assert_eq!(parents, [("w1", None), ("s1", None), ("old", None)]);
-        }
-    });
-    assert_eq!(older.detailed_lists(), 1);
-}
-
-/// A daemon from before a bot could use linked machines' folders is asked
-/// for none: it would let the bot read its own folder at that path.
-#[test]
-fn no_linked_folder_is_asked_of_a_daemon_that_would_take_its_own() {
-    let there = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
-    let fake = FakeDaemon::start(Script {
-        bot: BotMethods::Alone,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let change = BotChannelChange::CanRead {
-            machine: Some(there),
-            path: "/w/shop".into(),
-            allowed: true,
-        };
-        let bot = daemon.bot_client(None).expect("legacy daemon");
-        let answer = bot.change_bot_channel("c-agents", change).await;
-        // Its own words: the daemon would say that there is no bot.
-        let why = "Rho there is too old for folders of linked machines.";
-        assert!(matches!(answer, Err(DaemonError::Refused(said)) if said == why));
     });
 }
 
@@ -1449,82 +1404,36 @@ fn a_mark_is_listed_and_reaches_the_sessions_followers() {
     });
 }
 
-/// A daemon from before marks refuses one, with an error the user can
-/// read rather than the protocol's.
-#[test]
-fn a_daemon_from_before_marks_refuses_one() {
-    let fake = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let refused = daemon
-            .mark_session(&SessionId::from("s1"), NewSessionMark::Done)
-            .await;
-        assert!(
-            matches!(refused, Err(DaemonError::Refused(_))),
-            "{refused:?}"
-        );
-    });
-}
-
 /// A session at rest isn't settled while a turn it started in another
-/// session runs, yet waits on no work of its own. A daemon that says so on
-/// the job is asked for the background work once, as that begins, and not
-/// at each change of the others; an older one beside it at every change.
+/// session runs, yet waits on no work of its own. The daemon says so on the
+/// job, and is asked for the background work once, as that begins, and not
+/// at each change of the others.
 #[test]
 fn a_session_does_not_wait_on_the_turns_it_started_in_others() {
-    let daemon = |jobs| {
-        FakeDaemon::start(Script {
-            jobs,
-            ..Script::default()
-        })
-    };
-    let newer = daemon(JobLists::Pushed);
-    let older = daemon(JobLists::PushedWithoutActivity);
+    let fake = FakeDaemon::start(Script::default());
     block_on(async {
-        for (fake, reads) in [(&newer, [0, 1, 1]), (&older, [1, 2, 3])] {
-            let (daemon, mut events) = connect(fake).await;
-            // The feed's changes arrive as the connection's events are read.
-            let mut read = pin!(async { while events.recv().await.is_some() {} });
-            let mut feed = daemon.follow_jobs().await.unwrap();
-            feed.refresh().await.unwrap();
-            assert_eq!(fake.background_lists(), reads[0], "all settled");
-            for (worker, reads) in [("w1", reads[1]), ("w2", reads[2])] {
-                fake.start_session("s1", worker, "Worker", Started::Working);
-                let works = |feed: &JobFeed, id: &str| {
-                    let jobs = feed.jobs().active;
-                    let job = jobs.iter().find(|job| job.session().as_str() == id);
-                    job.map(Job::activity)
-                };
-                while works(&feed, worker).is_none() {
-                    let changed = pin!(feed.changed());
-                    let either = futures::future::select(changed, &mut read);
-                    within(WAIT, "the worker's job", either).await;
-                }
-                feed.refresh().await.unwrap();
-                assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
-                assert_eq!(fake.background_lists(), reads, "{worker} started");
+        let (daemon, mut events) = connect(&fake).await;
+        // The feed's changes arrive as the connection's events are read.
+        let mut read = pin!(async { while events.recv().await.is_some() {} });
+        let mut feed = daemon.follow_jobs().await.unwrap();
+        feed.refresh().await.unwrap();
+        assert_eq!(fake.background_lists(), 0, "all settled");
+        for worker in ["w1", "w2"] {
+            fake.start_session("s1", worker, "Worker", Started::Working);
+            let works = |feed: &JobFeed, id: &str| {
+                let jobs = feed.jobs().active;
+                let job = jobs.iter().find(|job| job.session().as_str() == id);
+                job.map(Job::activity)
+            };
+            while works(&feed, worker).is_none() {
+                let changed = pin!(feed.changed());
+                let either = futures::future::select(changed, &mut read);
+                within(WAIT, "the worker's job", either).await;
             }
+            feed.refresh().await.unwrap();
+            assert_eq!(works(&feed, "s1"), Some(JobActivity::Resting));
+            assert_eq!(fake.background_lists(), 1, "{worker} started");
         }
-    });
-}
-
-/// A daemon from before `rho/session/background/list` still lists its
-/// jobs: only the processes a turn left running go unseen.
-#[test]
-fn a_daemon_from_before_background_lists_lists_its_jobs() {
-    let fake = FakeDaemon::start(Script {
-        session_lists: SessionLists::Plain,
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let jobs = daemon.jobs().await.unwrap().active;
-        let activities: Vec<_> = jobs.iter().map(rho_ui_core::Job::activity).collect();
-        assert_eq!(activities, [JobActivity::Working]);
     });
 }
 
@@ -1560,10 +1469,7 @@ fn stopping_keeps_the_quote_and_leaves_the_reaction_waiting() {
         Bot, BotFace,
     };
 
-    let fake = FakeDaemon::start(Script {
-        bot: BotMethods::Served,
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     fake.edit_bot(|bot| *bot = Some(Bot::new("helper", BotFace::Cat, None, None)));
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
@@ -2152,29 +2058,6 @@ fn a_suggestion_lasts_as_long_as_rho_has_it() {
         session.attached(daemon.attach(session.id(), cursor.as_ref()).await.unwrap());
         until(&mut events, &mut session, |s| !s.is_replaying()).await;
         assert_eq!(session.suggestion(), None);
-    });
-}
-
-/// A daemon from before rho kept ended background work, which answers
-/// `rho/session/background/ended` with `MethodNotFound`, still attaches:
-/// the session starts with no ended work.
-#[test]
-fn a_daemon_that_keeps_no_ended_work_still_attaches() {
-    let fake = FakeDaemon::start(Script::default());
-    let s1 = SessionId::from("s1");
-    fake.ended_while_away(&s1, 3);
-    fake.without_ended_background();
-    block_on(async {
-        let (daemon, mut events) = connect(&fake).await;
-        let mut session = Session::new(s1.clone());
-        let attached = daemon
-            .attach(&s1, None)
-            .await
-            .expect("the attach asks only for what the daemon serves");
-        session.attached(attached);
-        until(&mut events, &mut session, |s| !s.is_replaying()).await;
-        assert_eq!(session.ended_background(), []);
-        assert_eq!(session.ended_background_dropped(), 0);
     });
 }
 
