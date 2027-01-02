@@ -183,14 +183,17 @@ pub(super) fn open(
             input.focus_handle(cx).focus(window, cx);
         }
         let (content, closing) = (view.clone(), view.downgrade());
-        dialog
+        let dialog = dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
-            .title(format!("Add plugin on {}", view.read(cx).target.label))
             .w(window.rem_size() * WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.closed = true);
-            })
-            .child(content)
+            });
+        crate::confirm::titled(
+            dialog,
+            format!("Add plugin on {}", view.read(cx).target.label),
+            content,
+        )
     });
 }
 

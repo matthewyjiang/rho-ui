@@ -195,15 +195,14 @@ impl SessionView {
         crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
             let content = content.clone();
             let closing = content.clone();
-            dialog
+            let dialog = dialog
                 .on_close(move |_, _, cx| {
                     closing.update(cx, |form, _| form.panel = Panel::Invalidated);
                 })
                 .entrance(DialogEntrance::Fade)
                 .centered()
-                .title(title.clone())
-                .w(window.rem_size() * 34.)
-                .child(content)
+                .w(window.rem_size() * 34.);
+            crate::confirm::titled(dialog, title.clone(), content)
         });
         // Else Kit focuses the first control, which is Stop sharing if the status
         // arrives before the first frame.

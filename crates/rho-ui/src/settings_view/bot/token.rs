@@ -20,7 +20,7 @@ use rho_ui_core::SecretValue;
 
 use crate::{
     bot::{BotKey, Bots},
-    confirm::open_dialog,
+    confirm::{open_dialog, titled},
     pull_requests::not_connected,
     settings_view::configured::form::lined,
     sign_in::key_box,
@@ -95,11 +95,10 @@ pub(super) fn open(
     });
     let content = view.clone();
     let id = open_dialog(window, cx, move |dialog, window, _| {
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content.clone())
+            .w(window.rem_size() * WIDTH_REMS);
+        titled(dialog, title.clone(), content.clone())
     });
     view.update(cx, |this, _| this.dialog = Some(id));
     token.focus_handle(cx).focus(window, cx);

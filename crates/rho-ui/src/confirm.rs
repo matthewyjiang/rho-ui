@@ -24,8 +24,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, App, BoxShadow, Edges, FocusHandle, FontWeight, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    IntoElement, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 
 use crate::{design::space, keys, view_focus::leave_field, window_fit};
@@ -37,6 +37,11 @@ const LIST_WIDTH_REMS: f32 = 34.;
 /// rho-ui's least, 480 px, it leaves the title, the note and the buttons
 /// their room.
 const LIST_SHARE: f32 = 0.4;
+
+/// Between a dialog's title and its body, with the 8 px Kit leaves there:
+/// 16 px, more than between the groups of the body. Kit names a dialog by its
+/// title only where that is plain text, so the title can't have it.
+const UNDER_TITLE: Rems = space::SIBLING;
 
 /// Opens a dialog `build` lays out, which Enter in a field or on nothing
 /// leaves open. Every dialog but a [`Confirmation`] opens through this.
@@ -95,6 +100,42 @@ fn keep_on_dialog(itself: FocusHandle, window: &Window, cx: &mut App) {
 )]
 pub(crate) fn holding<E: IntoElement>(dialog: Dialog, draw: impl Fn() -> E + 'static) -> Dialog {
     dialog.content(move |content, _, _| content.min_h_0().child(draw()))
+}
+
+/// Has `dialog` show `body`, which Kit scrolls, under `title`. Every title
+/// Kit draws is set here or in [`titled_holding`], which keep the body its
+/// distance ([`UNDER_TITLE`]).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "one of the two places that set a dialog's title"
+)]
+pub(crate) fn titled(
+    dialog: Dialog,
+    title: impl Into<SharedString>,
+    body: impl IntoElement,
+) -> Dialog {
+    dialog.title(title.into()).child(under_title(body))
+}
+
+/// [`titled`] for a body that gives way to a short window itself, as
+/// [`holding`] has it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "one of the two places that set a dialog's title"
+)]
+pub(crate) fn titled_holding<E: IntoElement>(
+    dialog: Dialog,
+    title: impl Into<SharedString>,
+    draw: impl Fn() -> E + 'static,
+) -> Dialog {
+    dialog
+        .title(title.into())
+        .content(move |content, _, _| content.min_h_0().pt(UNDER_TITLE).child(draw()))
+}
+
+/// `body`, [`UNDER_TITLE`] below a dialog's title.
+fn under_title(body: impl IntoElement) -> impl IntoElement {
+    v_flex().w_full().pt(UNDER_TITLE).child(body)
 }
 
 /// Has `dialog`, opened over another, dim that one. GPUI Kit 1.1.0 draws a
@@ -453,7 +494,7 @@ fn ask(
         let alert = match &question.about {
             About::Review { icon, contents } => alert
                 .icon(Icon::new(*icon).text_color(color))
-                .child(contents(window, cx)),
+                .child(under_title(contents(window, cx))),
             About::Icon { icon, warning } => alert
                 .icon(Icon::new(*icon).text_color(color))
                 .children(warning.clone().map(|warning| {
@@ -470,7 +511,7 @@ fn ask(
             About::List { items, note } => alert
                 .width(window.rem_size() * LIST_WIDTH_REMS)
                 .child(losses(items, note.as_ref(), window, cx)),
-            About::Parts { deleted, kept } => alert.child(parts(deleted, kept, cx)),
+            About::Parts { deleted, kept } => alert.child(under_title(parts(deleted, kept, cx))),
         };
         alert
             .on_ok(|_, _, _| false)

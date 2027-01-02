@@ -66,14 +66,13 @@ pub(super) fn open(on: &str, window: &mut Window, cx: &mut App) {
             url.focus_handle(cx).focus(window, cx);
         }
         let closing = view.downgrade();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.closed = true);
-            })
-            .child(view.clone())
+            });
+        crate::confirm::titled(dialog, title.clone(), view.clone())
     });
 }
 

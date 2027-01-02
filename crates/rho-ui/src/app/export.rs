@@ -14,10 +14,7 @@ use gpui_kit::component::{
     menu::PopupMenu,
     WindowExt as _,
 };
-use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ParentElement as _, Subscription, Task, WeakEntity,
-    Window,
-};
+use gpui_kit::{App, AppContext as _, ClickEvent, Context, Subscription, Task, WeakEntity, Window};
 use rho_ui_core::{
     transcript_file::{Download, Format, Includes, Output, SaveError, Verified},
     Daemon, SessionKey,
@@ -118,8 +115,7 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                     let cancel = form.downgrade();
                     let content = form.clone();
                     let closing = form.downgrade();
-                    dialog
-                        .title("Export conversation")
+                    let dialog = dialog
                         .close_button(dismissible)
                         .overlay_closable(dismissible)
                         .keyboard(dismissible)
@@ -133,8 +129,8 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                         })
                         .on_close(move |_, _, cx| {
                             let _ = closing.update(cx, |form, _| form.phase = Phase::Closed);
-                        })
-                        .child(content)
+                        });
+                    crate::confirm::titled(dialog, "Export conversation", content)
                 });
                 let _ = handle.update(cx, |form, _| form.dialog = Some(id));
             },

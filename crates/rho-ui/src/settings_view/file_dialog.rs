@@ -248,10 +248,8 @@ impl<R: Clone + PartialEq + 'static> FileDialog<R> {
             }
         });
         view.update(cx, |this, cx| this.start(window, cx));
-        exit::open(view, window, cx, move |dialog, window, _| {
-            dialog
-                .title(title.clone())
-                .w(window.rem_size() * WIDTH_REMS)
+        exit::open(view, title, window, cx, move |dialog, window, _| {
+            dialog.w(window.rem_size() * WIDTH_REMS)
         });
     }
 }

@@ -64,11 +64,10 @@ pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
             text.focus_handle(cx).focus(window, cx);
         }
         let content = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title("Paste config")
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content)
+            .w(window.rem_size() * WIDTH_REMS);
+        crate::confirm::titled(dialog, "Paste config", content)
     });
 }
 

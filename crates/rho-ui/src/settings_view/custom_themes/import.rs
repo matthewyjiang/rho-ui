@@ -13,9 +13,7 @@ use gpui_kit::component::{
     input::{InputEvent, TextareaState},
     ThemeConfig, WindowExt as _,
 };
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, ParentElement as _, Subscription, Task, Window,
-};
+use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Task, Window};
 
 use crate::themes::{self, custom::Problem, CustomText};
 use crate::typed::{waits_while, Waits};
@@ -83,10 +81,8 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
     let importer = view.clone();
     let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         let content = view.clone();
-        dialog
-            .entrance(DialogEntrance::Fade)
-            .title("Import a theme")
-            .child(content)
+        let dialog = dialog.entrance(DialogEntrance::Fade);
+        crate::confirm::titled(dialog, "Import a theme", content)
     });
     importer.update(cx, |this, _| this.dialog = Some(dialog));
 }

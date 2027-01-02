@@ -20,7 +20,7 @@ use rho_ui_core::{SkillInfo, SkillSource};
 use super::{file, place};
 use crate::{
     configured::{Answer, Configured},
-    confirm::open_dialog,
+    confirm::{open_dialog, titled},
     machines::MachineId,
     settings_view::configured::{
         form::{lined, Tried},
@@ -107,11 +107,10 @@ pub(super) fn open(
     let content = view.clone();
     let id = open_dialog(window, cx, move |dialog, window, _| {
         let content = content.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title("Add skill")
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content)
+            .w(window.rem_size() * WIDTH_REMS);
+        titled(dialog, "Add skill", content)
     });
     view.update(cx, |this, _| this.dialog = Some(id));
     name.focus_handle(cx).focus(window, cx);

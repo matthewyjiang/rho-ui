@@ -105,11 +105,10 @@ pub(crate) fn open(
             focus.focus(window, cx);
         }
         let content = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content)
+            .w(window.rem_size() * WIDTH_REMS);
+        crate::confirm::titled(dialog, title.clone(), content)
     });
     window
         .subscribe(&signs_in, cx, move |_, _: &Over, window, cx| {

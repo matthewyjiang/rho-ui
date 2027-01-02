@@ -80,13 +80,12 @@ pub(super) fn open(target: Target, project: Option<PathBuf>, window: &mut Window
         } else {
             "Add extension"
         };
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.step = Step::Closed);
-            })
-            .child(view.clone())
+            });
+        crate::confirm::titled(dialog, title, view.clone())
     });
     form.update(cx, |this, _| this.dialog = Some(id));
 }
