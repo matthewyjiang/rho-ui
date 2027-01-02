@@ -411,7 +411,7 @@ impl Transcript {
         // the line to below it so the steps stay where they were.
         let replaces = self.worked[turn] == Working::Kept && self.lone_summary(turn);
         div()
-            .when(!replaces, |line| line.pt_3())
+            .when(!replaces, gpui_kit::Styled::pt_3)
             .child(div().flex().child(line))
             .children(whole)
             .into_any_element()
