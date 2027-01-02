@@ -96,18 +96,12 @@
 //!   until [`FakeDaemon::start_input_clock`] starts it. "questions long"
 //!   asks [`long_questions`], too tall for the card at a large UI scale.
 //! - The prompt "secret", in a session its opener set up with
-//!   `secret_asks: shown`, asks for [`SECRET_NAME`] of MCP server
-//!   [`SECRET_SERVER`], as only a rho before 3.16 does, then answers "you
-//!   gave the secret" or "you declined". It refuses an empty value, as rho
-//!   does, and "refuse"; [`FakeDaemon::asked_secret`] reads what it
-//!   stored. In any other session it asks to run `ls`, as any other prompt
-//!   does.
-//! - The prompt "session secret", in a session its opener set up with
 //!   `session_secret_asks: shown`, asks for [`SESSION_SECRET_NAME`] for
-//!   the session's commands, and answers as "secret" does. It refuses a
-//!   value shorter than rho's 8 characters, as rho does;
-//!   [`FakeDaemon::session_secret`] reads what the session got. In any
-//!   other session it asks to run `ls`.
+//!   the session's commands, then answers "you gave the secret" or "you
+//!   declined". It refuses a value shorter than rho's 8 characters, as rho
+//!   does, and "refuse it"; [`FakeDaemon::session_secret`] reads what the
+//!   session got. In any other session it asks to run `ls`, as any other
+//!   prompt does.
 //! - The session's commands include `/agent:worker`, which only
 //!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
@@ -698,15 +692,7 @@ pub fn long_questions() -> Vec<Question> {
     ]
 }
 
-/// The MCP server whose secret the prompt "secret" asks the user for, as
-/// a rho before 3.16 asks.
-pub const SECRET_SERVER: &str = "github";
-
-/// The variable [`SECRET_SERVER`] reads the secret the prompt "secret" asks
-/// for as.
-pub const SECRET_NAME: &str = "GITHUB_TOKEN";
-
-/// The variable the prompt "session secret" asks for, for the session's
+/// The variable the prompt "secret" asks for, for the session's
 /// commands.
 pub const SESSION_SECRET_NAME: &str = "EXA_KEY";
 
@@ -1352,9 +1338,9 @@ impl FakeDaemon {
     }
 
     /// The secret MCP server `server` reads as `name`, as the daemon
-    /// stored it, the way rho does in its credential store: given in answer
-    /// to a secret ask, or with `rho/mcp/secret/set`.
-    pub fn asked_secret(&self, server: &str, name: &str) -> Option<String> {
+    /// stored it with `rho/mcp/secret/set`, the way rho does in its credential
+    /// store.
+    pub fn stored_secret(&self, server: &str, name: &str) -> Option<String> {
         let state = self.service.lock();
         let slot = (server.to_owned(), name.to_owned());
         state.secrets.stored.get(&slot).cloned()
@@ -3122,25 +3108,6 @@ impl Turn {
     }
 }
 
-/// Which secret asks a session's opener shows, as its setup says.
-#[derive(Clone, Copy, Debug, Default)]
-struct SecretAsksShown {
-    /// For an MCP server: [`rho_protocol::Ask::Secret`].
-    mcp: bool,
-    /// For the session's commands: [`rho_protocol::Ask::SessionSecret`].
-    session: bool,
-}
-
-impl SecretAsksShown {
-    fn of(setup: &rho_protocol::SessionSetup) -> Self {
-        let shown = rho_protocol::SecretAsks::Shown;
-        Self {
-            mcp: setup.secret_asks == shown,
-            session: setup.session_secret_asks == shown,
-        }
-    }
-}
-
 /// Whether a session still holds the places in it that clients ask to
 /// follow after.
 #[derive(Debug)]
@@ -3198,7 +3165,7 @@ struct FakeSession {
     /// Which secret asks its opener shows: rho gives the agent its
     /// `request_secret` tool (before 3.16, `mcp_request_secret`) only
     /// where it does.
-    secret_asks: SecretAsksShown,
+    secret_asks: rho_protocol::SecretAsks,
     /// What the bot asks in its chat, which no turn waits on.
     bot_asks: Vec<(InputRequest, String)>,
     /// The secrets the person gave it, by name, kept past the turn.
@@ -3375,7 +3342,7 @@ impl FakeSession {
             saved: true,
             agent: "default".to_owned(),
             settings: Settings::new(),
-            secret_asks: SecretAsksShown::default(),
+            secret_asks: rho_protocol::SecretAsks::default(),
             bot_asks: Vec::new(),
             secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),

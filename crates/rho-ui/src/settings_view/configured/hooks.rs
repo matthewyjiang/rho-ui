@@ -197,7 +197,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     };
     let title = tilde(&file.path, shown.home);
     let status = file_status(file);
-    let lines = file_lines(file, shown);
+    let lines = file_lines(file);
     if file.scope != HooksFileScope::User {
         return status_item(format!("hooks-file-{scope}"), title, status, lines);
     }
@@ -241,13 +241,12 @@ fn file_status(file: &HooksFile) -> (Mark, &'static str) {
         HooksFileStatus::Loaded => (Mark::On, "Loaded"),
         HooksFileStatus::Untrusted { .. } => (Mark::Warn, "Untrusted"),
         HooksFileStatus::Invalid { .. } => (Mark::Bad, "Invalid"),
-        HooksFileStatus::Disabled { .. } => (Mark::Warn, "Disabled"),
         _ => (Mark::Off, "Unknown"),
     }
 }
 
 /// Why sessions skip a hooks file, when they do.
-fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
+fn file_lines(file: &HooksFile) -> Vec<String> {
     match &file.status {
         HooksFileStatus::Untrusted { error } => std::iter::once("Sessions skip it.".to_owned())
             .chain(
@@ -257,9 +256,6 @@ fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
             )
             .collect(),
         HooksFileStatus::Invalid { error } => vec![error.clone()],
-        HooksFileStatus::Disabled { by } => {
-            vec![format!("{} is invalid.", tilde(by, shown.home))]
-        }
         _ => Vec::new(),
     }
 }

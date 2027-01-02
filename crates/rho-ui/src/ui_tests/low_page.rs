@@ -550,7 +550,7 @@ fn a_request_that_takes_the_keyboard_is_opened_for_it() {
     ui.fake().pose(id.as_str(), Pose::Question("Another"));
     ui.wait_for_session("both requests", |session| session.inputs().len() == 2);
     ui.act(|window, cx| {
-        window.input("ghp_new", cx);
+        window.input("ghp_newer", cx);
         window.press("enter", cx);
     });
     ui.wait_for_session("the first answered", |session| session.inputs().len() == 1);

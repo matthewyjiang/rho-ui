@@ -1673,8 +1673,8 @@ fn answer_for(form: &Form, reply: InputReply) -> Result<Answer, ClientError> {
             Ok(Answer::questions(answers.into_iter().collect()))
         }
         (Form::Questions(questions), InputReply::Decline) => Ok(questions.decline.answer("")),
-        (Form::Secret { .. }, InputReply::Secret { value }) => {
-            Answer::secret(&value).ok_or_else(|| invalid("the secret is empty"))
+        (Form::Secret { name, .. }, InputReply::Secret { value }) => {
+            Answer::secret(&value).map_err(|refusal| invalid(&refusal.message(name)))
         }
         (Form::Secret { decline, .. }, InputReply::Decline) => Ok(decline.answer("")),
         (Form::Unsupported, _) => Err(invalid("answer it on the desktop")),

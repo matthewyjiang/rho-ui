@@ -363,7 +363,7 @@ fn stored_secrets_come_and_go_with_their_server() {
     let old = docs("old-docs", &["TOKEN"]);
     target.edit_mcp_server("docs", Some((old.clone(), &[])));
     target.store_secret("docs", "TOKEN", Some("box-token"));
-    let stored = || ["KEY", "TOKEN"].map(|name| target.asked_secret("docs", name));
+    let stored = || ["KEY", "TOKEN"].map(|name| target.stored_secret("docs", name));
     let pair = |key: &str, token: &str| [Some(key.to_owned()), Some(token.to_owned())];
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
@@ -494,7 +494,7 @@ fn a_server_copied_without_its_secret_says_so() {
             let landed: Vec<_> = written.whole().map(sync::Planned::left_secrets).collect();
             assert_eq!(landed, [Some(&left)], "{name}: {written:?}");
             assert_eq!(target.mcp_server("docs"), Some((ours, Vec::new())));
-            let kept = target.asked_secret("docs", "TOKEN");
+            let kept = target.stored_secret("docs", "TOKEN");
             assert_eq!(kept.as_deref(), Some("box-token"), "{name}");
         });
     }
@@ -522,7 +522,7 @@ fn a_secret_never_leaves_for_a_server_that_changed_since() {
         let written = sync::apply(machines(&from, &to), plan, &sync_id()).await;
         assert_eq!(written.failed.len(), 1);
         assert!(!written.wrote() && !written.stale, "{written:?}");
-        assert_eq!(target.asked_secret("docs", "TOKEN"), None);
+        assert_eq!(target.stored_secret("docs", "TOKEN"), None);
     });
 }
 
@@ -540,7 +540,7 @@ fn a_secret_only_the_journal_holds_outlives_later_syncs() {
     let old = docs("old-docs", &["TOKEN"]);
     target.edit_mcp_server("docs", Some((old.clone(), &[])));
     target.store_secret("docs", "TOKEN", Some("box-token"));
-    let token = || target.asked_secret("docs", "TOKEN");
+    let token = || target.stored_secret("docs", "TOKEN");
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
