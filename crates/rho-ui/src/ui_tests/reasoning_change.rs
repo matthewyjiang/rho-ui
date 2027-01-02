@@ -135,3 +135,31 @@ fn a_reasoning_change_on_its_way_changes_nothing_else() {
         })
     });
 }
+
+/// Every mode picked during a turn goes to the daemon at once, though it
+/// answers none before the turn ends: a stricter one still here would come
+/// too late for the turn after this one, and quitting would drop it.
+#[test]
+fn a_mode_picked_during_a_turn_waits_for_no_other() {
+    let mut ui = Harness::start("mode-during-turn", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.send("list files");
+    ui.wait_until("the turn under way", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    // As a daemon whose turn goes on: it has each change and answers none.
+    ui.fake().hold(Answers::Configures);
+    for (sent, mode) in ["Supervised", "Allow edits", "Supervised"]
+        .into_iter()
+        .enumerate()
+    {
+        ui.click("config-mode");
+        click_label(&mut ui, mode);
+        ui.wait_for_daemon(&format!("{mode} asked"), |fake| {
+            fake.waiting(Answers::Configures) == sent + 1
+        });
+    }
+}
