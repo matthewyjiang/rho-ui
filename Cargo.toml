@@ -80,7 +80,7 @@ rust-version = "1.100"
 # adds, updates and removes extensions, finds newly installed agents, keeps
 # where the user puts any session, and switches between stable and beta.
 # 0.2 reads only the messages of a session's history.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "51d46185690b15117a44fe15a90f4a2420892301" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "5ce571c0e504eb9c71f20996c943d2372a876502" }
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has
 # ours, and says why. Cargo.lock keeps the GPUI Fast that Kit was released with;

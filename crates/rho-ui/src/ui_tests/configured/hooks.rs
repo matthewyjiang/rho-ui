@@ -3,6 +3,8 @@
 //! file that doesn't load as text. The fake daemon seeds the user's file
 //! with `notify`, and a project's with `fmt` (`fake_daemon/hooks_files.rs`).
 
+use rho_ui_core::fake_daemon::TakesHooks;
+
 use super::*;
 
 /// A hook added to an untrusted project's file names its program by path,
@@ -166,6 +168,83 @@ fn a_hook_row_edits_turns_off_and_removes_its_hook() {
     );
 }
 
+/// A change open sessions don't take says so where it was saved: at the
+/// hook, or at its file once the hook is gone or the file was saved whole.
+/// The next change to that file they take says nothing, and one to another
+/// file leaves it be.
+#[test]
+fn a_change_open_sessions_do_not_take_says_so() {
+    const KEPT: &str = "Open sessions won't pick up this change until Rho restarts.";
+    let mut ui = open_with_s1("configured-hooks-kept", Script::default());
+    let says = |ui: &mut Harness, row: &str| {
+        let row = SharedString::from(row.to_owned());
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                label_of(window, row).is_some_and(|it| it.contains(KEPT))
+            })
+            .expect("window is open")
+    };
+    click_label(&mut ui, "Hooks");
+    let (hook, file) = (
+        "hook-details-user:notify-shown-0",
+        "hooks-file-user-details-shown-0",
+    );
+    for (takes, status, kept) in [
+        (TakesHooks::NotS1, "Off", true),
+        (TakesHooks::All, "Active", false),
+    ] {
+        ui.fake().open_sessions_take_hooks(takes);
+        reveal(&mut ui, "hook-enabled-user:notify");
+        ui.click("hook-enabled-user:notify");
+        ui.wait_for_label("hook-user:notify", &format!("user:notify: {status}"));
+        assert_eq!(says(&mut ui, hook), kept, "{takes:?}");
+        shots(&mut ui, &format!("{takes:?}"));
+    }
+    assert!(!says(&mut ui, file));
+
+    ui.fake().open_sessions_take_hooks(TakesHooks::Unserved);
+    ui.click("hook-menu-user:notify");
+    click_menu_item(&mut ui, "Remove…");
+    click_label(&mut ui, "Remove");
+    ui.wait_until("the row gone", |window, _, _| {
+        window.try_find("hook-user:notify").is_none()
+    });
+    assert!(says(&mut ui, file), "its file's row says it");
+    ui.shot("removed");
+
+    // Turns the project's hook off, then on.
+    for (takes, on) in [(TakesHooks::All, false), (TakesHooks::NotS1, true)] {
+        ui.fake().open_sessions_take_hooks(takes);
+        reveal(&mut ui, "hook-enabled-project:fmt");
+        ui.click("hook-enabled-project:fmt");
+        ui.wait_until("the switch", |window, _, _| {
+            let switch = window.find("hook-enabled-project:fmt");
+            switch.checked() == Some(on) && switch.disabled() != Some(true)
+        });
+        assert!(says(&mut ui, file), "{takes:?}: the other file's change");
+    }
+    let says_at_project = |ui: &mut Harness| {
+        // Under what it warns of anyway, if it does.
+        ["0", "1"].map(|line| says(ui, &format!("hook-details-project:fmt-shown-{line}")))
+    };
+    assert!(says_at_project(&mut ui).contains(&true));
+
+    ui.fake().open_sessions_take_hooks(TakesHooks::All);
+    reveal(&mut ui, "hooks-file-edit");
+    ui.click("hooks-file-edit");
+    ui.wait_until("the file's text", |window, _, _| {
+        window.find("hooks-file-save").disabled() != Some(true)
+    });
+    retype(&mut ui, "hooks-file-text", FIXED);
+    ui.click("hooks-file-save");
+    wait_gone(&mut ui, "hooks-file");
+    assert!(!says(&mut ui, file), "they took the file's latest change");
+    assert!(
+        says_at_project(&mut ui).contains(&true),
+        "the project's file didn't change"
+    );
+}
+
 /// A hook of an untrusted project lists as untrusted, on or off: its
 /// switch says what its file sets, so it turns back on after being turned
 /// off.
@@ -274,34 +353,14 @@ fn pick_large(ui: &mut Harness) {
     ui.act(|window, cx| window.press("escape", cx));
 }
 
-/// On a phone, the link to the switch that trusts projects' hooks goes past
-/// Settings' list of pages.
-fn leads_to_the_switch_on_a_phone(ui: &mut Harness) {
-    scale_window(ui, 100, (390., 844.));
-    ui.act(|window, cx| window.dispatch_action(Box::new(crate::OpenHookTrust), cx));
-    ui.wait_until("the page read, and the switch on it", |window, _, _| {
-        window.try_find("hooks-file-user").is_some()
-            && is_visible(window, "settings-back")
-            && is_visible(window, "hook-trust-switch")
-    });
-    // Past the dialog's entrance.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.shot("phone");
-    ui.act(|window, cx| window.press("escape", cx));
-    wait_gone(ui, "settings-view");
-    scale_window(ui, 100, (1200., 800.));
-}
-
-/// The Hooks tab of a session that skips its project's hooks leads to the
-/// switch that trusts them, past the servers listed above it. Turning it
-/// on asks first, and Cancel leaves it off; on, the project's file loads,
-/// and still does once the daemon restarts, when the session opens with
-/// it too. Turning it off doesn't ask, and reaches a draft, whose session
-/// is open before its first message: that runs in one that skips them, on
-/// the model picked.
+/// The switch that trusts projects' hooks asks first when turned on, and
+/// Cancel leaves it off; on, the project's file loads, and still does once
+/// the daemon restarts, when the session opens with it too. Turning it off
+/// doesn't ask, and reaches a draft, whose session is open before its first
+/// message: that runs in one that skips them, on the model picked.
 #[test]
-fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
-    use rho_ui_core::{fake_daemon::ProjectHooks, HookTrust};
+fn the_switch_trusts_projects_hooks_once_asked() {
+    use rho_ui_core::HookTrust;
     const SWITCH: &str = "hook-trust-switch";
     let daemon = FakeDaemon::start(Script {
         mcp_config: McpConfigSeed::Listed,
@@ -320,25 +379,18 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
     });
     ui.click("session-local-s1");
     ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
-    let key = active_key(&mut ui);
-    ui.fake().set_hooks_file(&key.id, ProjectHooks::Untrusted);
-    leads_to_the_switch_on_a_phone(&mut ui);
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Hooks");
-    ui.wait_until("the link to the switch", |window, _, _| {
-        is_visible(window, "hooks-trust")
-    });
-    // Past the panel's reveal.
-    ui.cx.advance_clock(Duration::from_secs(1));
-    shots(&mut ui, "tab-untrusted");
-
-    ui.click("hooks-trust");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Tools");
+    click_label(&mut ui, "Hooks");
     ui.wait_until("the page read, and the switch on screen", |window, _, _| {
         window.try_find("hooks-file-user").is_some() && is_visible(window, SWITCH)
     });
     // Past the dialog's entrance.
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "off");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("phone");
+    scale_window(&mut ui, 100, (1200., 800.));
     let checked = |ui: &mut Harness| {
         ui.cx
             .update_window(ui.window, |_, window, _| window.find(SWITCH).checked())
@@ -366,10 +418,6 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
 
     ui.act(|window, cx| window.press("escape", cx));
     wait_gone(&mut ui, "settings-view");
-    ui.wait_until("no link once trusted", |window, _, _| {
-        is_visible(window, "hooks-untrusted") && !is_visible(window, "hooks-trust")
-    });
-    ui.shot("tab-trusted-since");
     ui.fake().restart();
     ui.wait_for_daemon("s1 opened again, trusting", |fake| {
         fake.session_hook_trust("s1") == Some(HookTrust::Trusted)

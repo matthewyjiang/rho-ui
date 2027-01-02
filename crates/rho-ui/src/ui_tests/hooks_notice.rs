@@ -3,7 +3,7 @@
 
 use gpui_kit::component::{Theme, ThemeMode};
 use rho_ui_core::{
-    fake_daemon::{Answers, Delivered, ProjectHooks, StreamPart, HOOKS_OFF},
+    fake_daemon::{Answers, Delivered, StreamPart, HOOKS_OFF},
     HookTrust,
 };
 
@@ -68,7 +68,7 @@ fn shots_of(ui: &mut Harness, what: &str) {
 fn the_hooks_notice_trusts_them_once_asked() {
     let mut ui = Harness::start("hooks-notice", Script::default());
     let old = SessionId::from("old");
-    ui.fake().set_hooks_file(&old, ProjectHooks::Untrusted);
+    ui.fake().skip_project_hooks(&old);
     ui.fake().hold(Answers::Reports);
     open_old(&mut ui);
     assert!(!stands(&mut ui), "nothing says they are off");
@@ -116,7 +116,7 @@ fn the_hooks_notice_trusts_them_once_asked() {
 fn the_hooks_notice_comes_to_a_session_opened_in_its_turn() {
     let mut ui = Harness::start("hooks-notice-turn", Script::default());
     let old = SessionId::from("old");
-    ui.fake().set_hooks_file(&old, ProjectHooks::Untrusted);
+    ui.fake().skip_project_hooks(&old);
     open_old(&mut ui);
     ui.send("stream");
     ui.wait_for_session("the turn", |session| session.state().is_busy());
@@ -151,7 +151,7 @@ fn the_hooks_notice_never_moves_the_conversation() {
     let old = SessionId::from("old");
     open_old(&mut ui);
     // Its hooks are read again as a turn ends.
-    ui.fake().set_hooks_file(&old, ProjectHooks::Untrusted);
+    ui.fake().skip_project_hooks(&old);
     ui.fake()
         .deliver_messages(&old, &[Delivered::Card(&HOOKS_OFF)], "Done.");
     skips_hooks(&mut ui);

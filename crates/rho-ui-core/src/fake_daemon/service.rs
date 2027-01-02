@@ -3234,8 +3234,12 @@ impl SettingsService for Fake {
         &self,
         params: HooksFileSetParams,
     ) -> Result<HooksFileSetResponse, RpcError> {
-        let revision = self.lock().hooks_files.set_user_file(params)?;
-        Ok(HooksFileSetResponse::new(revision))
+        let files = &mut self.lock().hooks_files;
+        let reopen = files.open_sessions.needs_reopen();
+        let revision = files.set_user_file(params)?;
+        let mut answer = HooksFileSetResponse::new(revision, Vec::new());
+        answer.needs_reopen = reopen;
+        Ok(answer)
     }
 
     async fn read_hooks_config(
@@ -3250,8 +3254,12 @@ impl SettingsService for Fake {
         params: HooksConfigSetParams,
     ) -> Result<HooksConfigSetResponse, RpcError> {
         self.entry_write().await?;
-        let revision = self.lock().hooks_files.set_config(&params)?;
-        Ok(HooksConfigSetResponse::new(revision))
+        let files = &mut self.lock().hooks_files;
+        let reopen = files.open_sessions.needs_reopen();
+        let revision = files.set_config(&params)?;
+        let mut answer = HooksConfigSetResponse::new(revision, Vec::new());
+        answer.needs_reopen = reopen;
+        Ok(answer)
     }
 
     async fn set_hooks_trust(

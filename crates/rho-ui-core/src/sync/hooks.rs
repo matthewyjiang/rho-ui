@@ -84,7 +84,7 @@ pub(super) async fn write(
         | Change::Restore { .. } => None,
     });
     match text {
-        Some(text) => target.set_hooks_file(revision, text).await,
+        Some(text) => target.set_hooks_file(revision, text).await.map(|_| ()),
         // Never `None` for no row: that deletes the file.
         None => Ok(()),
     }

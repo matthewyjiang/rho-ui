@@ -18,15 +18,15 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksConfigScope, HooksFile,
-    HooksFileScope, MissingHook, TimeUnit,
+    Enablement, HookContract, HookDraft, HookStatus, HookTools, HookWarning, HooksConfigScope,
+    HooksFile, HooksFileScope, MissingHook, TimeUnit,
 };
 
 use super::edit::{self, Opened, Where};
 use super::HooksPage;
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
-    configured::{warning_line, ChangeState, Configured, HookChange, HookKey, Outcome},
+    configured::{ChangeState, Configured, HookChange, HookKey, Outcome},
     design::space,
     machines::MachineId,
     menus::DropdownMenu as _,
@@ -150,7 +150,9 @@ pub(super) fn hook_item(
             .child(status)
             .children(controls)
     };
-    DetailedRow::new(details, bare.to_owned(), warnings, lines, controls).item()
+    DetailedRow::new(details, bare.to_owned(), warnings, lines, controls)
+        .wrap_warnings()
+        .item()
 }
 
 /// The row of `hook`, the wrong entry at `ix` of `file`'s: what is wrong,
@@ -378,10 +380,14 @@ fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> St
         HookStatus::Untrusted => (Mark::Off, "Untrusted"),
         _ => (Mark::Off, "Unknown"),
     };
+    let why = match change {
+        Some(ChangeState::Settled(_, Outcome::Done(Some(left)))) => Some(left.to_string()),
+        _ => None,
+    };
     Standing {
         mark,
         text: text.into(),
-        why: None,
+        why,
         busy: false,
     }
 }
@@ -413,8 +419,19 @@ fn menu(button: Button, target: &Target, removal: &SharedString) -> impl IntoEle
 /// confirmation.
 fn removal(path: &str, place: &str) -> SharedString {
     format!(
-        "Rho takes it out of {path} on {place}. Open sessions run it until they reload their \
-         hooks."
+        "Rho removes it from {path} on {place}. Open sessions stop running it once any running \
+         turn ends."
     )
     .into()
+}
+
+/// What `warning` means, if this rho-ui knows it.
+fn warning_line(warning: &HookWarning) -> Option<String> {
+    match warning {
+        HookWarning::MissingEditTools { tools } => Some(format!(
+            "Doesn't name {}, which a session may edit with instead.",
+            tools.join(", ")
+        )),
+        _ => None,
+    }
 }

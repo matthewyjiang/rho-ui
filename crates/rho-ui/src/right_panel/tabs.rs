@@ -17,7 +17,6 @@ use super::{
     diff::DiffSurface,
     files::FilesSurface,
     history::HistorySurface,
-    hooks::HooksSurface,
     note::NoteSurface,
     panel::{panel_icon, PanelSurface},
     pull_request::PullRequestSurface,
@@ -77,8 +76,6 @@ pub(super) enum Tab {
     Browser(Entity<BrowserSurface>),
     /// How full the session's context window is, and what fills it.
     Context(Entity<ContextSurface>),
-    /// The hooks the session runs, and their latest runs.
-    Hooks(Entity<HooksSurface>),
     /// The session's conversation tree, and the moves along it.
     History(Entity<HistorySurface>),
     /// The session's PRs, one at a time, with the subscription that
@@ -122,7 +119,6 @@ impl Tab {
             Tab::Shared(_) => (Surface::Shared, 1),
             Tab::Browser(_) => (Surface::Browser, 1),
             Tab::Context(_) => (Surface::Context, 1),
-            Tab::Hooks(_) => (Surface::Hooks, 1),
             Tab::History(_) => (Surface::History, 1),
             Tab::PullRequest { .. } => (Surface::PullRequest, 1),
             Tab::Terminal { number, .. } => (Surface::Terminal, *number),
@@ -156,7 +152,6 @@ impl Tab {
             | Tab::Shared(_)
             | Tab::Browser(_)
             | Tab::Context(_)
-            | Tab::Hooks(_)
             | Tab::History(_) => self.key().surface.label().into(),
         }
     }
@@ -449,7 +444,6 @@ impl TabSet {
             | Surface::Shared
             | Surface::Browser
             | Surface::Context
-            | Surface::Hooks
             | Surface::History => 1,
         };
         TabKey { surface, number }

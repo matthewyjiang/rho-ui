@@ -518,6 +518,7 @@ pub use history::HistoryPages;
 use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
+pub use hooks_files::TakesHooks;
 use hooks_files::{FakeHooksFiles, Whose};
 pub use host::{
     GuestInstalls, HostMethods, NEWEST_PACK, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES,
@@ -544,7 +545,7 @@ use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
-pub use reports::{ProjectHooks, ReportMethod};
+pub use reports::ReportMethod;
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM};
@@ -2208,6 +2209,11 @@ impl FakeDaemon {
     /// that runs them writes.
     pub fn add_hook_programs(&self) {
         self.service.lock().hooks_files.add_programs();
+    }
+
+    /// What the sessions open make of hooks saved from now on.
+    pub fn open_sessions_take_hooks(&self, takes: TakesHooks) {
+        self.service.lock().hooks_files.open_sessions = takes;
     }
 
     /// The user's hooks file now.

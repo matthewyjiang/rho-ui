@@ -23,7 +23,7 @@ use std::{
 use rho_protocol::{
     ConfigRevision, ErrorCode, HookConfigChange, HookConfigEntry, HooksConfigGetResponse,
     HooksConfigScope, HooksConfigSetParams, HooksFileGetResponse, HooksFileSetParams,
-    HooksProjectTrust, RpcError,
+    HooksProjectTrust, RpcError, SessionId,
 };
 use serde_json::{Map, Value};
 
@@ -67,6 +67,29 @@ pub(super) struct FakeHooksFiles {
     /// here is its seed.
     projects: HashMap<PathBuf, Option<String>>,
     programs: Programs,
+    pub(super) open_sessions: TakesHooks,
+}
+
+/// What the sessions open make of saved hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakesHooks {
+    /// Each takes them.
+    All,
+    /// This one started without such a hook.
+    NotS1,
+    /// Rho is from before saves reached open sessions.
+    Unserved,
+}
+
+impl TakesHooks {
+    /// Those a save names as keeping the hooks they run.
+    pub(super) fn needs_reopen(self) -> Option<Vec<SessionId>> {
+        match self {
+            Self::All => Some(Vec::new()),
+            Self::NotS1 => Some(vec![SessionId::new("s1")]),
+            Self::Unserved => None,
+        }
+    }
 }
 
 /// Whether the programs under `/nonexistent/` are there, which rho refuses
@@ -85,6 +108,7 @@ impl Default for FakeHooksFiles {
             user: Some(USER_SEED.to_owned()),
             projects: HashMap::new(),
             programs: Programs::Missing,
+            open_sessions: TakesHooks::All,
         }
     }
 }

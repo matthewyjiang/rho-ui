@@ -8,10 +8,10 @@
 
 use std::future::Future;
 
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     agent_settings::ConfigRevision, Daemon, DaemonError, Enablement, HookConfigEntry, HookDraft,
-    HookEditError, HooksConfigScope, HooksFileRead,
+    HookEditError, HooksConfigScope, HooksFileRead, OpenSessions,
 };
 
 use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
@@ -97,7 +97,7 @@ impl Configured {
         file: HooksConfigScope,
         draft: HookDraft,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Result<(), HookEditError>>> {
+    ) -> Option<Task<Result<OpenSessions, HookEditError>>> {
         let key = HookKey {
             file: file.clone(),
             id: draft.id.trim().to_owned(),
@@ -148,7 +148,33 @@ impl Configured {
         }
         let daemon = self.entry(machine)?.daemon.clone();
         let saved = async move { daemon.set_hooks_file(revision, Some(text)).await };
-        Some(Self::save_file(machine, None, saved, cx))
+        let saved = Self::save_file(machine, None, saved, cx);
+        let machine = machine.clone();
+        Some(cx.spawn(async move |this, cx| {
+            let open = saved.await?;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entry_mut(&machine) {
+                    let file = HooksConfigScope::User;
+                    // What a change to a hook said is of the file before.
+                    entry.hook_changes.forget(|key| key.file == file);
+                    entry.say_of_file(&file, said_of(open));
+                    cx.notify();
+                }
+            });
+            Ok(())
+        }))
+    }
+
+    /// What the open sessions of `machine` make of the latest change to
+    /// `file`, if no hook's row says it: a hook's removal, or Edit file….
+    pub(crate) fn hooks_file_left(
+        &self,
+        machine: &MachineId,
+        file: &HooksConfigScope,
+    ) -> Option<SharedString> {
+        let left = &self.entry(machine)?.hooks_files_left;
+        let (_, said) = left.iter().find(|(of, _)| of == file)?;
+        Some(said.clone())
     }
 
     /// Runs `run` on `machine`'s daemon for `change` to hook `key`
@@ -161,9 +187,9 @@ impl Configured {
         change: HookChange,
         cx: &mut Context<'_, Self>,
         run: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Option<Task<Result<(), HookEditError>>>
+    ) -> Option<Task<Result<OpenSessions, HookEditError>>>
     where
-        F: Future<Output = Result<(), HookEditError>> + 'static,
+        F: Future<Output = Result<OpenSessions, HookEditError>> + 'static,
     {
         fn changes(entry: &mut MachineConfig) -> &mut Changes<HookKey, HookChange> {
             &mut entry.hook_changes
@@ -171,14 +197,54 @@ impl Configured {
         if self.hooks_busy(machine) {
             return None;
         }
-        self.track(machine, changes, (key, change, None), cx, run)
+        let file = key.file.clone();
+        let changed = self.track(machine, changes, (key, change, None), cx, run)?;
+        let machine = machine.clone();
+        Some(cx.spawn(async move |this, cx| {
+            let outcome = changed.await;
+            if let Ok(open) = outcome {
+                let said = match change {
+                    HookChange::Remove => said_of(open),
+                    HookChange::Set(_) | HookChange::Save => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(entry) = this.entry_mut(&machine) {
+                        entry.say_of_file(&file, said);
+                        cx.notify();
+                    }
+                });
+            }
+            outcome
+        }))
     }
 }
 
-impl From<Result<(), HookEditError>> for Outcome {
-    fn from(answer: Result<(), HookEditError>) -> Self {
+impl MachineConfig {
+    /// `file` changed: its row says `said`, in place of what it said of the
+    /// change before.
+    fn say_of_file(&mut self, file: &HooksConfigScope, said: Option<SharedString>) {
+        self.hooks_files_left.retain(|(of, _)| of != file);
+        self.hooks_files_left
+            .extend(said.map(|said| (file.clone(), said)));
+    }
+}
+
+/// What to say where a change was saved that open sessions don't take.
+fn said_of(open: OpenSessions) -> Option<SharedString> {
+    match open {
+        OpenSessions::Take => None,
+        OpenSessions::Keep => Some(
+            "Open sessions won't pick up this change until Rho restarts. New sessions get it \
+             right away."
+                .into(),
+        ),
+    }
+}
+
+impl From<Result<OpenSessions, HookEditError>> for Outcome {
+    fn from(answer: Result<OpenSessions, HookEditError>) -> Self {
         match answer {
-            Ok(()) => Self::Done(None),
+            Ok(open) => Self::Done(said_of(open)),
             Err(error) => Self::Failed(error.to_string().into()),
         }
     }

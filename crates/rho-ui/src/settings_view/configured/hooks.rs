@@ -121,7 +121,7 @@ pub(super) fn hooks_groups(
     };
     let edit = edit::Where::of(list, page);
     let files = list.files.iter().flat_map(|file| {
-        let item = file_item(file, page).id(file_row(&file.path));
+        let item = file_item(file, page, cx).id(file_row(&file.path));
         let wrong = file
             .missing
             .iter()
@@ -188,7 +188,7 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
 
 /// A hooks file's row: where it is, whether it loads, and, for the user's,
 /// Edit file….
-fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
+fn file_item(file: &HooksFile, page: &HooksPage<'_>, cx: &App) -> SettingItem {
     let shown = page.shown;
     let scope = match file.scope {
         HooksFileScope::User => "user",
@@ -197,7 +197,12 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     };
     let title = tilde(&file.path, shown.home);
     let status = file_status(file);
-    let lines = file_lines(file);
+    let mut lines = file_lines(file);
+    let left = page.file_of(file.scope).and_then(|scope| {
+        let configured = page.configured.read(cx);
+        configured.hooks_file_left(shown.machine, &scope)
+    });
+    lines.extend(left.map(|it| it.to_string()));
     if file.scope != HooksFileScope::User {
         return status_item(format!("hooks-file-{scope}"), title, status, lines);
     }
@@ -231,7 +236,9 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
                     }),
             )
     };
-    DetailedRow::new("hooks-file-user-details", title, lines, [], controls).item()
+    DetailedRow::new("hooks-file-user-details", title, lines, [], controls)
+        .wrap_warnings()
+        .item()
 }
 
 fn file_status(file: &HooksFile) -> (Mark, &'static str) {

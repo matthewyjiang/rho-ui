@@ -19,12 +19,11 @@ const WORK: [&str; 6] = [
 
 /// Those the ⋯ menu or the composer's context ring opens instead, as the
 /// panel never lists them.
-const UNLISTED: [&str; 5] = [
+const UNLISTED: [&str; 4] = [
     "open-surface-agents",
     "open-surface-background",
     "open-surface-context",
     "open-surface-history",
-    "open-surface-hooks",
 ];
 
 /// Opens the app on a plain session and a lead.
@@ -63,8 +62,8 @@ fn row_tops(window: &Window, ids: &[&'static str]) -> Vec<Pixels> {
 }
 
 /// A plain session's panel lists the work surfaces alone. Idle and without
-/// agents, its ⋯ menu lists History and Hooks, which open in
-/// the panel by click or by keyboard, and its directories, which open
+/// agents, its ⋯ menu lists History, which opens in
+/// the panel, and its directories, which open
 /// under the button.
 #[test]
 fn the_header_menu_opens_what_the_panel_does_not_list() {
@@ -88,7 +87,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            ["History", "Hooks", "Add directories", "Share session…"]
+            ["History", "Add directories", "Share session…"]
         );
     });
     ui.shot("menu");
@@ -106,15 +105,6 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     });
     ui.wait_until("History's tab", |window, cx, app| {
         is_visible(window, "panel-tab-history") && app.panel_tabs(cx) == [Surface::History]
-    });
-
-    // A click opens Hooks beside it, with the panel hidden first.
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Hooks");
-    ui.wait_for_panel();
-    ui.wait_until("Hooks' tab", |window, cx, app| {
-        is_visible(window, "panel-tab-hooks")
-            && app.panel_tabs(cx) == [Surface::History, Surface::Hooks]
     });
 
     open_from_menu(&mut ui, "Add directories");
@@ -174,7 +164,7 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            ["History", "Hooks", "2 projects", "Share session…"]
+            ["History", "2 projects", "Share session…"]
         );
     });
     ui.shot("menu");
@@ -198,7 +188,6 @@ fn the_header_menu_offers_background_work_while_it_runs() {
             [
                 "Background work · 1 running",
                 "History",
-                "Hooks",
                 "Add directories",
                 "Share session…"
             ]

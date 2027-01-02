@@ -60,15 +60,6 @@ pub(super) struct Spot {
     pub(super) workspace: Option<PathBuf>,
 }
 
-/// What Settings opens the hooks at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Reveal {
-    /// The switch that trusts projects' hooks.
-    Trust,
-    /// The row of the hooks file at this path.
-    File(PathBuf),
-}
-
 /// The top of a page of what a machine's rho reads, as Tools,
 /// Plugins and Agents each start: the machine and project pickers and
 /// Refresh, over the read the page shows.
@@ -135,7 +126,7 @@ pub(super) struct ConfiguredFields {
     session_mcp: Option<(Entity<McpStatus>, Subscription)>,
     /// The row Settings opened at, while the page's read isn't in yet
     /// ([`SettingsView::keep_hooks_revealed`]).
-    revealing: Option<Reveal>,
+    revealing: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,9 +215,9 @@ impl SettingsView {
         Spot { machine, workspace }
     }
 
-    /// Shows `what` of the hooks.
-    pub(super) fn reveal_hooks(&mut self, what: Reveal, cx: &mut Context<'_, Self>) {
-        self.configured.revealing = Some(what);
+    /// Shows the hooks file at `path`.
+    pub(super) fn reveal_hooks_file(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.configured.revealing = Some(path);
         self.start_on(super::Tab::Hooks, cx);
         // The page has the switch before its read, and a file's row not.
         self.panel
@@ -237,11 +228,10 @@ impl SettingsView {
     pub(super) fn keep_hooks_revealed(&mut self, cx: &mut Context<'_, Self>) {
         let Spot { machine, workspace } = self.configured_target(cx);
         let read = self.configured.configured.read(cx);
-        let row = match &self.configured.revealing {
-            None => return,
-            Some(Reveal::Trust) => hooks::trust::ROW.into(),
-            Some(Reveal::File(path)) => hooks::file_row(path),
+        let Some(path) = &self.configured.revealing else {
+            return;
         };
+        let row = hooks::file_row(path);
         if read.asking(&machine) || read.reading_in(&machine, workspace.as_deref()).is_none() {
             return;
         }
@@ -583,7 +573,9 @@ fn status_item(
     let controls = move |_: &RenderOptions, _: &mut Window, cx: &mut App| {
         status_mark(id.clone(), label.clone(), mark, status, cx)
     };
-    DetailedRow::new(details, title, lines, [], controls).item()
+    DetailedRow::new(details, title, lines, [], controls)
+        .wrap_warnings()
+        .item()
 }
 
 /// A section that couldn't be read: `failed`'s reason, or that the rho is
