@@ -1,7 +1,5 @@
 //! The Shared tab: what was sent in a chat.
 
-use std::time::Duration;
-
 use gpui_kit::{test::TestWindowExt as _, SharedString};
 use rho_ui_core::{
     fake_daemon::{Answers, Delivered, FakeDaemon, HistoryPages, Script},
@@ -13,7 +11,7 @@ use crate::right_panel::PanelLayout;
 use super::{
     bot::{open_chat_from, open_page},
     click_menu_item, is_usable, is_visible, keep, scale_window, shots, turn_rail, video, Harness,
-    Projects,
+    Projects, WAIT,
 };
 
 const BLUE: [u8; 4] = [59, 130, 246, 255];
@@ -182,9 +180,24 @@ fn a_shared_video_plays_over_the_window() {
     video::pause_or_end(&mut ui);
     ui.settle();
     shots(&mut ui, "open");
+    // Another right after it waits for the player.
     ui.act(|window, cx| window.press("escape", cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
-    video::released(&mut ui);
+    ui.click("shared-video-clips/move-rows.mp4");
+    ui.wait_until("the video again", |window, _, _| {
+        is_visible(window, "video-window") && is_visible(window, "video-frame")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.poll(
+        WAIT,
+        "the player free, once the dialog has faded",
+        |ui| {
+            ui.settle();
+            let mut is_open = true;
+            ui.act(|window, _| is_open = is_visible(window, "video-window"));
+            !is_open && rho_ui_media::reserve().is_ok()
+        },
+        Harness::labels_seen,
+    );
 }
 
 /// A long chat opens at its newest part: the tab reads on by itself to what

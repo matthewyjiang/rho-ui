@@ -3,7 +3,7 @@
 
 use super::{
     bar::{Now, Stage},
-    After, Command, Failure, File, Viewer,
+    Command, Failure, File, Viewer,
 };
 use crate::{
     folders::{self, NoHost, ReadError},
@@ -39,12 +39,12 @@ pub(super) enum Claim {
     Coming,
 }
 
-/// Reserves the slot, `after` a clip that was stopped for this one or now.
-pub(super) fn claim(after: After) -> Result<Claim, Failure> {
-    match (reserve(), after) {
-        (Ok(permit), _) => Ok(Claim::Held(permit)),
-        (Err(Error::Busy), After::Stopped) => Ok(Claim::Coming),
-        (Err(why), _) => Err(message(why)),
+/// Reserves the slot, now or after the clip that was just stopped.
+pub(super) fn claim() -> Result<Claim, Failure> {
+    match reserve() {
+        Ok(permit) => Ok(Claim::Held(permit)),
+        Err(Error::Busy) => Ok(Claim::Coming),
+        Err(why) => Err(message(why)),
     }
 }
 

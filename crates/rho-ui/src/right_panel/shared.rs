@@ -26,7 +26,7 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, Pixels, SharedString, Subscription, Task, WeakEntity,
     Window,
 };
-use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Voice};
+use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Synced, UnreadMessages, Voice};
 use web_time::Instant;
 
 use self::lines::{Item, Kind, Line, RowId, Shown, Way};
@@ -46,6 +46,10 @@ use crate::{
     workspaces::Workspaces,
 };
 
+/// How many bytes of pictures' files it holds before it lets go of those out
+/// of view: one week of a bot's chat shared 73 MiB.
+const PICTURES_HELD: usize = 128 << 20;
+
 /// How the messages before those read are.
 enum Older {
     /// To be read once the list's end shows.
@@ -59,9 +63,13 @@ pub(super) struct SharedSurface {
     links: TabLinks,
     list: SharedList,
     older: Older,
+    /// What reads the messages new to the list.
+    reading: Option<Task<()>>,
     /// The pictures in files, and those of messages.
     pictures: Entity<Pictures>,
     pasted: HashMap<SharedKey, Load>,
+    /// Those drawn last.
+    drawn: HashSet<SharedKey>,
     /// What came while the tab showed, and when: it fades in.
     came: HashMap<SharedKey, Instant>,
     newest: Option<DateTime<Utc>>,
@@ -147,9 +155,13 @@ impl SharedSurface {
     ) -> Self {
         let pictures = cx.new(|_| Pictures::shared(place, workspaces));
         let events = [
-            cx.subscribe(&pictures, |_, _, _: &crate::pictures::PictureRead, cx| {
-                cx.notify();
-            }),
+            cx.subscribe(
+                &pictures,
+                |this, _, _: &crate::pictures::PictureRead, cx| {
+                    this.let_pictures_go(cx);
+                    cx.notify();
+                },
+            ),
             cx.observe(prs, |this, _, cx| {
                 this.is_stale = true;
                 cx.notify();
@@ -160,8 +172,10 @@ impl SharedSurface {
             links,
             list: SharedList::new(Voice::Replies),
             older: Older::Waiting,
+            reading: None,
             pictures,
             pasted: HashMap::new(),
+            drawn: HashSet::new(),
             came: HashMap::new(),
             newest: None,
             is_at_start: true,
@@ -229,7 +243,14 @@ impl SharedSurface {
             self.older = Older::Waiting;
         }
         let had = self.list.has_begun();
-        let changed = self.list.sync(view.session());
+        let changed = match self.list.sync(view.session()) {
+            Synced::Same => false,
+            Synced::Changed => true,
+            Synced::Unread(messages) => {
+                self.read(messages, cx);
+                false
+            }
+        };
         if changed || std::mem::take(&mut self.is_stale) {
             self.rebuild(cx);
             if had && changed {
@@ -237,6 +258,22 @@ impl SharedSurface {
             }
             self.newest = self.list.items().iter().find_map(|item| item.at);
         }
+    }
+
+    /// Reads `messages`, unless it is at some: then the next draw asks again.
+    fn read(&mut self, messages: UnreadMessages, cx: &Context<'_, Self>) {
+        if self.reading.is_some() {
+            return;
+        }
+        let read = cx.background_spawn(async move { messages.read() });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.list.take(read);
+                this.reading = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// Notes what came since the last look.
@@ -342,8 +379,11 @@ impl SharedSurface {
             return;
         };
         let voice = self.list.voice();
+        // Reading a page's text takes too long for the UI thread.
+        let page =
+            cx.background_spawn(async move { daemon.shared_page(&session, &through, voice).await });
         self.older = Older::Reading(cx.spawn(async move |this, cx| {
-            let page = daemon.shared_page(&session, &through, voice).await;
+            let page = page.await;
             let _ = this.update(cx, |this, cx| {
                 this.older = match page {
                     Ok(page) => {
@@ -392,6 +432,7 @@ impl SharedSurface {
                 };
                 let _ = this.update(cx, |this, cx| {
                     this.pasted.insert(key, load);
+                    this.let_pictures_go(cx);
                     cx.notify();
                 });
             })
@@ -400,6 +441,29 @@ impl SharedSurface {
         };
         self.pasted.insert(key.clone(), load.clone());
         load
+    }
+
+    /// Forgets the pictures out of view once all take too much.
+    fn let_pictures_go(&mut self, cx: &mut Context<'_, Self>) {
+        let pasted = self.pasted.values().map(Load::held).sum::<usize>();
+        if self.pictures.read(cx).held() + pasted <= PICTURES_HELD {
+            return;
+        }
+        let drawn = &self.drawn;
+        self.pasted.retain(|key, load| {
+            let kept = drawn.contains(key);
+            if !kept {
+                load.release(cx);
+            }
+            kept
+        });
+        let files = drawn.iter().filter_map(|key| match key {
+            SharedKey::Picture(path) | SharedKey::Video(path) => Some(path.as_str()),
+            _ => None,
+        });
+        let files = files.collect();
+        self.pictures
+            .update(cx, |pictures, cx| pictures.keep(&files, cx));
     }
 
     /// How the picture `item` is, or a video's first one, stands; `None` for

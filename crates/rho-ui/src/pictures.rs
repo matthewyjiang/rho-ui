@@ -396,13 +396,18 @@ impl Pictures {
         self.queue.retain(|((at, _), _)| *at < entry);
     }
 
+    /// How many bytes the files of the pictures read take.
+    pub(crate) fn held(&self) -> usize {
+        self.loads.values().map(Load::held).sum()
+    }
+
     /// Forgets the pictures at any address but `srcs`, and frees what GPUI
     /// decoded of them.
     pub(crate) fn keep(&mut self, srcs: &HashSet<&str>, cx: &mut App) {
         self.loads.retain(|(_, src), load| {
             let kept = srcs.contains(src.as_str());
-            if let (false, Load::Read(preview)) = (kept, load) {
-                decoded::release(&preview.image(), cx);
+            if !kept {
+                load.release(cx);
             }
             kept
         });
@@ -414,13 +419,7 @@ impl Pictures {
     /// read under way with them: the next starts at once. Frees what GPUI
     /// decoded of them.
     pub(crate) fn clear(&mut self, cx: &mut App) {
-        for load in self.loads.values() {
-            if let Load::Read(preview) = load {
-                decoded::release(&preview.image(), cx);
-            }
-        }
-        self.loads.clear();
-        self.queue.clear();
+        self.keep(&HashSet::new(), cx);
         if let Source::Web(web) = &mut self.source {
             web.admitted.clear();
             web.decoded = 0;

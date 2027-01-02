@@ -74,6 +74,7 @@ pub(super) fn columns(width: Pixels, cx: &App) -> usize {
 
 impl Render for SharedSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.drawn.clear();
         self.note_place();
         self.sync(cx);
         self.follow_keyboard(window, cx);
@@ -227,6 +228,7 @@ impl SharedSurface {
     fn render_tile(&mut self, item: &Item, cx: &mut Context<'_, Self>) -> AnyElement {
         let name = SharedString::from(item.name());
         let muted = cx.theme().muted_foreground;
+        self.drawn.insert(item.key.clone());
         let load = self.picture(item, cx);
         let is_read = matches!(load, Some(Load::Read(_)));
         let (shown, why) = match (load, &item.shared.what) {

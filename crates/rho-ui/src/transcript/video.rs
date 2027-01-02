@@ -27,7 +27,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, point, AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Global, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::Host;
@@ -314,12 +314,10 @@ enum Room {
     Window,
 }
 
-/// Whether another clip was stopped for the one that opens.
-#[derive(Clone, Copy)]
-enum After {
-    Nothing,
-    Stopped,
-}
+/// The viewer whose clip opened last, in any session: there is one player.
+struct Last(WeakEntity<Viewer>);
+
+impl Global for Last {}
 
 struct Viewer {
     source: Source,
@@ -445,11 +443,28 @@ impl Viewer {
         bar::pixels(side, w)
     }
 
-    fn open(&mut self, after: After, w: &Window, cx: &mut Context<'_, Self>) {
+    /// Stops its clip for another.
+    fn stop(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.state, State::Opening(_) | State::Showing(..)) {
+            self.retire(cx);
+            self.resize(cx);
+        }
+    }
+
+    /// Plays it, and stops the clip that played.
+    fn open(&mut self, w: &Window, cx: &mut Context<'_, Self>) {
         if !matches!(self.state, State::Ready) || !self.valid(self.generation, cx) {
             return;
         }
-        let claim = match player::claim(after) {
+        let last = cx
+            .try_global::<Last>()
+            .and_then(|Last(last)| last.upgrade());
+        if let Some(last) = last.filter(|last| *last != cx.entity()) {
+            last.update(cx, Self::stop);
+        }
+        let this = cx.weak_entity();
+        cx.set_global(Last(this));
+        let claim = match player::claim() {
             Ok(claim) => claim,
             Err(why) => {
                 self.fail(why, cx);
@@ -517,7 +532,7 @@ impl Viewer {
                 .label(format!("Play {file}"))
                 .accessibility_label(format!("Play {name}"))
                 .tooltip(name)
-                .on_click(cx.listener(|this, _, w, cx| this.open(After::Nothing, w, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx))),
         )
     }
 }
