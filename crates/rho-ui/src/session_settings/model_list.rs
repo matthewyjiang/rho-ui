@@ -1460,16 +1460,25 @@ impl ModelList {
         })
     }
 
-    /// How many rows there are, whatever a search or a fold leaves.
+    /// How many rows there are, whatever a search or a fold leaves, and room
+    /// for what the list says with none.
     pub(super) fn all_rows(&self) -> usize {
-        self.whole
+        self.whole.max(self.empty_rows())
+    }
+
+    /// How many rows what an empty list says takes.
+    fn empty_rows(&self) -> usize {
+        match self.settings.upgrade() {
+            Some(_) => EMPTY_ROWS + REFRESH_ROWS,
+            None => EMPTY_ROWS,
+        }
     }
 
     /// How many rows the list takes now.
     pub(super) fn shown_rows(&self) -> usize {
         match self.shown.iter().map(Vec::len).sum() {
             // What no match says.
-            0 => EMPTY_ROWS,
+            0 => self.empty_rows(),
             shown => shown,
         }
     }
@@ -1591,6 +1600,9 @@ impl ModelList {
 
 /// The rows that what an empty list says takes, without its refresh.
 const EMPTY_ROWS: usize = 2;
+
+/// The rows that the refresh under it takes, with how it went.
+const REFRESH_ROWS: usize = 2;
 
 /// A runtime's part of its rows' element IDs, and how [`ModelGroups`]
 /// saves a runtime whose section is folded.

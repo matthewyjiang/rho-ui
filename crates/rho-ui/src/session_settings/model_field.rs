@@ -108,19 +108,20 @@ impl Field {
         }
         self.models = setting.models.clone();
         self.providers = ProviderNames(providers.to_vec());
-        set_catalog(
-            &self.list,
-            catalog(&self.models, &self.providers),
-            window,
-            cx,
-        );
+        self.relist(window, cx);
+    }
+
+    /// Has the list show [`Self::models`] as they are now.
+    fn relist(&self, window: &mut Window, cx: &mut App) {
+        let catalog = catalog(&self.models, &self.providers);
+        set_catalog(&self.list, catalog, window, cx);
     }
 
     fn on_list(
         &mut self,
         list: &Entity<ListState<ModelList>>,
         event: &ListEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match event {
@@ -132,6 +133,7 @@ impl Field {
                     return;
                 };
                 self.models.current.clone_from(&model);
+                self.relist(window, cx);
                 self.close(cx);
                 (self.pick)(model, cx);
             }

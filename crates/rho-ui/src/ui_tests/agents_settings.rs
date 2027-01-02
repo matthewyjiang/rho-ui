@@ -142,6 +142,15 @@ fn agents_list_by_section_and_an_override_saves_at_once() {
         );
     });
     ui.wait_until("Large picked", shows("compaction", "Large"));
+    // It opens on what is set, which Enter keeps.
+    ui.click("agent-def-compaction/model");
+    ui.settle();
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        let picker = window.find("agent-def-compaction/model");
+        assert_eq!(picker.label(), Some("compaction model: Large"));
+    });
     ui.wait_for_daemon("the override saved", |fake| {
         fake.agents(None)
             .iter()
