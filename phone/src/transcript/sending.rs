@@ -1021,6 +1021,24 @@ mod tests {
         app.drop_held()
     }
 
+    /// With so little room, the list soon draws them in cells that showed another.
+    #[test]
+    fn each_message_that_waits_flies() -> Result<(), String> {
+        let machine = FakeMachine::start();
+        let mut app = conversation(&machine)?;
+        app.set_environment("keyboard", |e| e.keyboard_height = px(300.))?;
+        for text in [
+            "North", "South", "East", "West", "Up", "Down", "Left", "Right",
+        ] {
+            app.pause_clock()?;
+            send(&mut app, text)?;
+            app.wait_for(COPY).map_err(|e| format!("{text}: {e}"))?;
+            app.resume_clock()?;
+            app.wait_for_gone(COPY, Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_next_message_ends_the_flight() -> Result<(), String> {
         let machine = FakeMachine::start();
