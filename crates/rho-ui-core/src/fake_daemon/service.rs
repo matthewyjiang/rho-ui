@@ -396,6 +396,7 @@ pub(super) fn detailed(
     .with_parent_address(session.parent_address.clone())
     .with_started_by_machine(session.started_by_machine.clone())
     .with_place(session.place.clone())
+    .with_created_at(session.created_at)
     .with_bot_channel(session.bot_channel.clone())
     .with_seen(session.seen);
     match runtimes {
@@ -1433,6 +1434,7 @@ fn open_session(
         .map_or(&params.cwd, |worktree| &worktree.path);
     let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
     session.saved = false;
+    session.created_at = state.next_date();
     session.settings = settings;
     session.hook_trust = Some(hook_trust::of(
         &params.environment,
@@ -1660,7 +1662,9 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.extend(ALWAYS_NAMED);
-        features.extend(state.keeps_order().then_some(DaemonFeature::CustomOrder));
+        if state.keeps_order() {
+            features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
+        }
         if let Some(uploads) = &state.uploads {
             features.extend(uploads.names.then_some(DaemonFeature::UploadNames));
             features.extend([
@@ -2430,17 +2434,23 @@ impl Service for Fake {
                 Some(_) => (Vec::new(), Vec::new()),
             };
             let is_first = params.cursor.is_none();
+            let keeps_order = state.keeps_order();
+            let detailed = |id: &str, session: &FakeSession| {
+                let mut row = detailed(id, session, runtimes);
+                row.created_at = row.created_at.filter(|_| keeps_order);
+                row
+            };
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let saved = state.saved();
                 let top = saved
                     .iter()
                     .filter(|(id, _)| is_first && state.top.contains(*id));
-                let top = top.map(|(id, session)| detailed(id, session, runtimes));
+                let top = top.map(|(id, session)| detailed(id, session));
                 let sessions = page
                     .sessions
                     .iter()
                     .map(|(id, session)| {
-                        let mut row = detailed(id, session, runtimes);
+                        let mut row = detailed(id, session);
                         let pinned =
                             matches!(row.mark, Some(rho_protocol::SessionMark::Pinned { .. }));
                         if state.left_channel(id, session) && !pinned {
@@ -3200,6 +3210,29 @@ fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
     reason = "the trait's methods return futures; a scripted answer has nothing to await"
 )]
 impl SettingsService for Fake {
+    async fn place_session(
+        &self,
+        params: rho_protocol::SessionPlaceParams,
+    ) -> Result<rho_protocol::SessionPlaceResponse, RpcError> {
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::SessionChanges)
+            .arrive();
+        hold::released(wait).await?;
+        let mut state = self.lock();
+        if !state.keeps_order() {
+            return Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                "this rho daemon does not serve rho/session/place",
+            ));
+        }
+        let session = state.session(&params.session)?;
+        let mark = session.mark.clone();
+        session.remark(mark, Some(params.place));
+        Ok(rho_protocol::SessionPlaceResponse::default())
+    }
+
     async fn inherit_started_sessions(
         &self,
         params: rho_protocol::SessionStartedInheritParams,

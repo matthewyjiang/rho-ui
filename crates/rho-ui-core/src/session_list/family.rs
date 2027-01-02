@@ -247,7 +247,7 @@ impl Row {
 
     /// What a lead's tree counts of a session. A lead reads its sessions'
     /// results itself, so one of those that is Done or failed rests there.
-    /// Its own row still says so. What ranks a lead is narrower: see
+    /// Its own row still says so. What counts for the lead is narrower: see
     /// [`Families::marks`].
     pub(super) fn attention_under(&self, starter: Kind) -> Attention {
         match (starter, self.attention()) {
@@ -302,10 +302,8 @@ impl Families {
     /// do, are Done and watch as they stand. One settled or snoozed apart
     /// from it ([`Row::apart`]) presses on nothing: on the active shelf,
     /// where alone the family ranks, it is away. A lead reads its
-    /// sessions' results itself, so it ranks by its own attention and date,
-    /// but for one of its sessions that wants the person ([`Attention::Asks`]).
-    /// Running ranks it as at rest: its sessions wake it whenever they
-    /// report, and it would sink at each.
+    /// sessions' results itself, so its own attention and date count, but for
+    /// one of its sessions that wants the person ([`Attention::Asks`]).
     pub(super) fn marks(&self, rows: &[Row], top: usize, now: i64) -> FamilyMarks {
         let starter = &rows[top];
         let members = || self.members(top).iter().map(|&ix| &rows[ix]);
@@ -313,7 +311,7 @@ impl Families {
             .map(|row| row.updated)
             .fold(starter.updated, Ord::max);
         let busy = !starter.activity.is_idle() || members().any(|row| !row.activity.is_idle());
-        let rest = shelf::shelf(starter.mark, updated, now);
+        let rest = shelf::shelf(starter.shelf_mark(), updated, now);
         let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
             .map(Row::attention);
@@ -324,10 +322,7 @@ impl Families {
             Kind::Session => (pressing.fold(starter.attention(), Ord::min), updated),
             Kind::Lead => {
                 let asks = pressing.any(|pressed| pressed == Attention::Asks);
-                let own = match starter.attention() {
-                    Attention::Runs => Attention::Rests,
-                    own => own,
-                };
+                let own = starter.attention();
                 (if asks { Attention::Asks } else { own }, starter.updated)
             }
         };
@@ -540,8 +535,9 @@ impl SessionList {
         self.query.is_empty() && self.filter.is_empty()
     }
 
-    /// A search or filter lists each match with its own rank. Active
-    /// leads always rank by what the whole family needs from the person.
+    /// A search or filter lists each match with its own rank, but an active
+    /// lead always with what its whole family needs from the person, which
+    /// its section counts.
     pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
         if !row.lists_by_itself() {
             return None;
@@ -921,24 +917,22 @@ mod tests {
             })
         );
     }
-    /// Active leads rank separately, above the other active sessions,
-    /// which alone the active shelf counts; a settled lead lists on its
-    /// shelf. A lead reads its
-    /// sessions' results itself: their Done doesn't rank it, though its own
-    /// does. A lead is in no project, so a project filter that hides the
+    /// Active leads list apart, above the other active sessions, which
+    /// alone the active shelf counts; a settled lead lists on its shelf.
+    /// Nothing that goes on in a lead or under it moves it. A lead is in no project, so a project filter that hides the
     /// others leaves it.
     #[test]
     fn active_leads_list_apart_over_their_families() {
-        let lead = |text: &str, title: &str, updated: i64| SavedSession {
+        let lead = |text: &str, title: &str, created: u32| SavedSession {
             kind: Kind::Lead,
-            ..saved(text, Some(title), updated)
+            created: Some(created.into()),
+            ..saved(text, Some(title), created.into())
         };
         let mut list = SessionList::default();
         list.set_saved(
             &here(),
             vec![
-                // Newer than any turn here ends.
-                lead("next", "Next", 20),
+                lead("next", "Next", 4),
                 saved("other", Some("Other"), 6),
                 started("w1", "Write", 5, "lead"),
                 lead("lead", "Lead", 3),
@@ -973,7 +967,7 @@ mod tests {
         list.set_last_turns(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![asks], TurnInstant::now(), 12);
         rebuild(&mut list, 12);
-        assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
+        assert_eq!(shown(&list), listed);
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 13);
         rebuild(&mut list, 13);
         assert_eq!(shown(&list), listed);
@@ -987,14 +981,14 @@ mod tests {
         list.set_last_turns(&here(), ended(&["w1", "lead"]));
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 15);
         rebuild(&mut list, 15);
-        assert_eq!(shown(&list)[..3], ["[Leads]", "job lead", "Next"]);
+        assert_eq!(shown(&list)[..3], ["[Leads]", "Next", "job lead"]);
 
         // Kept to a project none of them is in.
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         rebuild(&mut list, 15);
-        let kept = ["[Leads]", "job lead", "Next", "~", "[Settled 1]"];
+        let kept = ["[Leads]", "Next", "job lead", "~", "[Settled 1]"];
         assert_eq!(shown(&list), kept);
     }
 

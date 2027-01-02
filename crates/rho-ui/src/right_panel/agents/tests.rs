@@ -51,6 +51,7 @@ fn family(statuses: &[(&str, Status)]) -> SessionList {
         title: Some(id.into()),
         updated: 1,
         place: None,
+        created: None,
         mark: None,
         workspace: 0,
         added: Vec::new(),

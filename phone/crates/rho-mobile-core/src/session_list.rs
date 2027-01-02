@@ -184,6 +184,7 @@ impl Sessions {
             .into_iter()
             .map(|session| SavedSession {
                 place: session.place().cloned(),
+                created: session.created(),
                 id: key(session.id()),
                 workspace: self.workspaces.index(machine, session.cwd()),
                 added: (session.added_dirs().iter())

@@ -130,8 +130,10 @@ pub struct SavedSession {
     pub updated: i64,
     /// How the user marked it, as its daemon keeps it.
     pub mark: Option<SessionMark>,
-    /// Where the user put it among the pinned ones, as its daemon keeps it.
+    /// Where the user put it among the others, as its daemon keeps it.
     pub place: Option<RowPlace>,
+    /// When it was made, in Unix seconds, as its daemon says.
+    pub created: Option<u64>,
     /// Index into the app's workspaces.
     pub workspace: usize,
     /// Its added directories' indices into the workspaces.
@@ -386,18 +388,20 @@ pub struct Row {
     /// How the user marked it: as its daemon listed or last said, or as
     /// the user just did, until the daemon answers.
     pub mark: Option<SessionMark>,
-    /// Where the user put it among the pinned rows, by the same word as
-    /// `mark`; none while they never moved it.
+    /// Where the user put it among the others, by the same word as `mark`;
+    /// none while they never moved it.
     pub place: Option<RowPlace>,
+    /// When it was made, in Unix seconds; `None` until its daemon says.
+    created: Option<u64>,
     /// The shelf it is on, as of the last rebuild.
     pub shelf: Shelf,
     /// The daemon lists it as saved. Unsaved rows are sessions made in this run,
     /// and sessions the daemon runs, or just ran a turn of, that its list
     /// doesn't have.
     pub saved: bool,
-    /// Its place among the pinned rows, if it is one: they come first among
-    /// the active leads, and among the other active sessions, the latest
-    /// place on top. As of the last rebuild.
+    /// Its place among the pinned sessions, if it is one: they come first
+    /// among the active ones, the latest place on top. Never a lead's. As of
+    /// the last rebuild.
     pub pinned: Option<RowPlace>,
     /// What its last turn's end leaves to say once no work runs, as its
     /// daemon says. As of the last rebuild.
@@ -548,6 +552,7 @@ impl Row {
             activity: Activity::Idle,
             mark: None,
             place: None,
+            created: None,
             shelf: Shelf::Active,
             saved: false,
             pinned: None,
@@ -1129,6 +1134,7 @@ impl SessionList {
                 updated: known(session.updated),
                 mark: session.mark,
                 place: session.place,
+                created: session.created,
                 saved: true,
                 ..Row::bare(session.id, element_id)
             });
@@ -1656,7 +1662,6 @@ impl SessionList {
         match self.rows.iter_mut().find(|row| row.id == *id) {
             Some(row) if row.mark != Some(mark) => {
                 row.mark = Some(mark);
-                row.place = None;
                 true
             }
             _ => false,
@@ -1814,10 +1819,10 @@ impl SessionList {
     /// project folders, for the filter: a session matches by any project
     /// it works in. `watching` holds the sessions whose agent watches a
     /// pull request. A busy session is always active.
-    /// The bots come first ([`bot`]), then the active leads, then
-    /// the other active sessions; in each, pinned sessions first, in the
-    /// user's order ([`order`]), then the rest by `Attention`, newest first within each;
-    /// a lead by its own, and by what under it wants the person ([`FamilyMarks`]). An open shelf
+    /// The bots come first ([`bot`]), then the active leads, each in the
+    /// user's order ([`order`]), then the other active sessions: pinned ones
+    /// first, in the user's order, then the rest by `Attention`, newest first
+    /// within each. An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session stands for its family unless searching or filtering, when
     /// matching sessions appear separately. A session at work moves to its
@@ -1880,7 +1885,8 @@ impl SessionList {
                 })
                 .collect();
             // The active by pin, then by what presses most; each part's
-            // ties by the newest activity in the family, a lead's own.
+            // ties by the newest activity in the family, a lead's own. The
+            // active leads then go by their places.
             shown.sort_by_key(|&(ix, marks)| {
                 let sorts = self.sorts_by(ix).unwrap_or(marks);
                 let presses = (part == Part::Active)
@@ -1964,8 +1970,8 @@ impl SessionList {
             .collect()
     }
 
-    /// Pushes the active rows in rank order, the leads and then the others,
-    /// each section under its header when there are leads. A folded section
+    /// Pushes the active rows, the leads in the user's order and then the
+    /// others in rank order, each section under its header when there are leads. A folded section
     /// keeps the row whose family is on screen. Returns how many the others
     /// are, folded or not: the active shelf counts only them.
     fn push_active(
@@ -1974,9 +1980,9 @@ impl SessionList {
         families: &Families,
         shown: Vec<(usize, Rank)>,
     ) -> usize {
-        let (leads, sessions): (Vec<_>, Vec<_>) = shown.into_iter().partition(|&(ix, _)| {
-            self.rows[ix].kind == Kind::Lead && matches!(self.rows[ix].family, Family::Top(_))
-        });
+        let (mut leads, sessions): (Vec<_>, Vec<_>) =
+            (shown.into_iter()).partition(|&(ix, _)| self.rows[ix].lead_place().is_some());
+        leads.sort_by_key(|&(ix, _)| Reverse(self.rows[ix].lead_place()));
         self.lead_trees.clear();
         self.leads = leads.iter().map(|&(ix, _)| ix).collect();
         self.left_out.clear();
@@ -2052,6 +2058,10 @@ impl SessionList {
         for (ix, row) in self.rows.iter_mut().enumerate() {
             row.watching = watching.contains(&row.id);
             row.apart = None;
+            if !row.saved {
+                // It was just made, or its daemon's list is about to say when.
+                row.created.get_or_insert(order::unix(now));
+            }
             if row.in_channel {
                 // Its turns end in Discord, not for the person.
                 row.last_turn = LastTurn::default();
@@ -2532,6 +2542,7 @@ mod tests {
             updated,
             mark: None,
             place: None,
+            created: None,
             workspace: 0,
             added: Vec::new(),
             parent: None,
@@ -2904,34 +2915,6 @@ mod tests {
         list.set_saved(&here(), vec![saved("rests", None, 9)]);
         list.jobs_unheard(&here());
         assert!(!list.is_new(&here()), "their last word stands");
-    }
-
-    /// A lead the list called Done, which its jobs say waits on work of its
-    /// own, rises as a worker under it asks.
-    #[test]
-    fn a_waiting_lead_the_list_called_done_rises_as_its_worker_asks() {
-        let mut list = SessionList::default();
-        let lead = |text, updated| SavedSession {
-            kind: Kind::Lead,
-            ..saved(text, Some(text), updated)
-        };
-        let worker = SavedSession {
-            parent: Some(id("waits")),
-            ..saved("worker", None, 1)
-        };
-        list.add_last_turns(ended(&["done", "waits"]));
-        list.set_saved(&here(), vec![lead("done", 8), lead("waits", 7), worker]);
-        rebuild(&mut list, 10);
-        assert_eq!(shown(&list), ["[Leads]", "done", "waits"]);
-
-        let waits = JobSession {
-            title: None,
-            ..job("waits", JobActivity::Background, None)
-        };
-        let asks = job("worker", JobActivity::Waiting, None);
-        list.set_jobs(&here(), vec![waits, asks], TurnInstant::now(), 10);
-        rebuild(&mut list, 10);
-        assert_eq!(shown(&list), ["[Leads]", "waits", "done"]);
     }
 
     /// A session only its job names, whose starter no row holds, waits
@@ -3923,6 +3906,7 @@ mod tests {
             updated,
             mark: None,
             place: None,
+            created: None,
             workspace: 1,
             added: Vec::new(),
             parent: None,

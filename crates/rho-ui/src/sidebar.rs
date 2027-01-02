@@ -68,8 +68,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RowPlace,
-    RunEnd, SessionId, SessionListing, SessionMark, TurnInstant,
+    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
+    SessionId, SessionListing, SessionMark, TurnInstant,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -160,6 +160,7 @@ use faces::Faces;
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
 use keys::{KeyCard, RowId};
+pub(crate) use moving::Marking;
 use moving::Pin;
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
@@ -395,14 +396,6 @@ pub(crate) enum SidebarEvent {
     Seen(SessionKey, Sight),
 }
 
-/// How the user marks a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Marking {
-    As(NewSessionMark),
-    /// Pinned, here among the pinned ones. For a Rho that keeps an order.
-    PinnedAt(RowPlace),
-}
-
 /// What the user seeing a session changed in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sight {
@@ -564,6 +557,8 @@ pub(crate) struct SidebarView {
     moving: Option<moving::Moving>,
     /// Neighbours sliding aside.
     slides: HashMap<SessionKey, moving::Slide>,
+    /// Where the pinned sessions end, while one is dragged.
+    pins_end: Option<moving::PinsEnd>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -735,6 +730,7 @@ impl SidebarView {
             pressed: None,
             moving: None,
             slides: HashMap::new(),
+            pins_end: None,
             search,
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
@@ -804,6 +800,7 @@ impl SidebarView {
                         agent: session.agent().map(str::to_owned),
                         mark: session.mark(),
                         place: session.place().cloned(),
+                        created: session.created(),
                     }
                 })
                 .collect();
@@ -1556,6 +1553,7 @@ impl SidebarView {
                 Marking::As(mark) => SessionMark::stamped(mark, now())
                     .is_some_and(|mark| self.list.set_mark(id, mark)),
                 Marking::PinnedAt(place) => self.list.pin_at(id, place.clone(), now()),
+                Marking::At(place) => self.list.place_at(id, place.clone()),
             };
         }
         if moved {
@@ -2518,6 +2516,7 @@ impl SidebarView {
         )
         .absolute()
         .size_full();
+        let pins_end = self.render_pins_end(cx);
         let lifted = self.render_lifted(&sizes, window, cx);
         Self::movable(div(), cx)
             .id("session-list")
@@ -2537,6 +2536,7 @@ impl SidebarView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .children(pins_end)
             .children(lifted)
             .map(|list| self.cursor.list(list, Self::row_key, window, cx))
             .on_action(cx.listener(|this, by: &MoveRow, window, cx| {
@@ -3733,6 +3733,7 @@ mod tests {
             title: None,
             updated: 1,
             place: None,
+            created: None,
             mark: None,
             workspace: 0,
             added: Vec::new(),

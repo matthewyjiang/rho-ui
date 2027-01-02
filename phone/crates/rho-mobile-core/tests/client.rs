@@ -4457,6 +4457,7 @@ fn a_job_only_worker_contributes_its_link_without_a_row() {
 fn agents_list_a_leads_tree_and_an_orchestrators_workers() {
     let machine = Machine1::start(Script::default());
     let fake = &machine.fake;
+    fake.save_lead("lone", Path::new("/leads/lone"), "Plan alone", &[]);
     fake.save_lead("lead", Path::new("/leads/ship"), "Ship the phone", &[]);
     fake.start_session("lead", "orch", "Wire the list", Started::Idle);
     fake.set_agent("orch", "orchestrator");
@@ -4466,7 +4467,6 @@ fn agents_list_a_leads_tree_and_an_orchestrators_workers() {
     }
     fake.pose("w1", Pose::Question("Merge #12 first?"));
     fake.save_session("mine", Path::new("/w/a"), "My own session");
-    fake.save_lead("lone", Path::new("/leads/lone"), "Plan alone", &[]);
     let client = Client::new();
     client
         .connect(&machine.machine(TOKEN))

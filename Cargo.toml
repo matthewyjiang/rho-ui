@@ -76,7 +76,8 @@ rust-version = "1.100"
 # background commands and sends their last line, lets paired apps read
 # usage limits, and says whether an MCP server's key is stored.
 # 1.44 lists extensions, keeps defaults for each runtime, shows the Claude
-# Code account and sends a waiting message while a shell command runs.
+# Code account, sends a waiting message while a shell command runs, and keeps
+# where the user puts any session.
 rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "016101b084a22969b4e666812d62f59a3078edf3" }
 # Kit's default features, on GPUI Fast (`gpui-fast`) rather than GPUI
 # (`gpui-pre`), without its highlighter: crates/rho-ui/src/highlight.rs has

@@ -59,7 +59,7 @@ fn start(name: &'static str, script: Script) -> Harness {
 }
 
 /// `ids` from the top down, as the list shows them.
-fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
+pub(super) fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
     let mut rows = ids.to_vec();
     rows.sort_by(|a, b| {
         let [a, b] = [a, b].map(|id| f32::from(ui.bounds_of(id.clone()).top()));
@@ -68,7 +68,7 @@ fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
     rows
 }
 
-fn shows(ui: &mut Harness, id: &'static str) -> bool {
+pub(super) fn shows(ui: &mut Harness, id: &'static str) -> bool {
     let mut shows = false;
     ui.act(|window, _| shows = window.try_find(id).is_some());
     shows
@@ -76,7 +76,7 @@ fn shows(ui: &mut Harness, id: &'static str) -> bool {
 
 /// Presses row `id` and drags it by `down`, in a few moves. Returns where the
 /// pointer is.
-fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixels> {
+pub(super) fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixels> {
     let from = ui.bounds_of(id).center();
     ui.act(|window, cx| {
         window.pointer_move(from, None, cx);
@@ -91,7 +91,7 @@ fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixel
     at
 }
 
-fn release(ui: &mut Harness, at: Point<Pixels>) {
+pub(super) fn release(ui: &mut Harness, at: Point<Pixels>) {
     ui.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
     ui.settle();
 }
@@ -164,6 +164,59 @@ fn a_row_moves_with_the_mouse() {
     ui.wait_for_session("the session clicked", |session| {
         session.id().as_str() == "plain"
     });
+}
+
+/// While a session is dragged, a line shows where the pinned ones end: under
+/// the slot it would be pinned in, and over the one it would not. It is there
+/// with none pinned too, and gone once the row is let go.
+#[test]
+fn a_dragged_session_shows_where_the_pinned_ones_end() {
+    let mut ui = start("moving-pins-end", Script::default());
+    let height = ui.bounds_of(PLAIN).size.height;
+    assert!(!shows(&mut ui, "pins-end"));
+    let over = |ui: &mut Harness| {
+        // The line and the rows are where they go once their motion is over.
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+        let [line, slot] = ["pins-end", "landing"].map(|id| ui.bounds_of(id).center().y);
+        line < slot
+    };
+
+    let at = drag(&mut ui, PLAIN, height * 0.2);
+    assert!(over(&mut ui) && !shows(&mut ui, LIFTED_PIN));
+    shots(&mut ui, "not-pinned");
+    release(&mut ui, at);
+    assert!(!shows(&mut ui, "pins-end"));
+
+    drag(&mut ui, PLAIN, -height * 0.6);
+    assert!(!over(&mut ui) && shows(&mut ui, LIFTED_PIN));
+    assert!(ui.bounds_of("pins-end").top() > ui.bounds_of(LOW).bottom());
+    shots(&mut ui, "pinned");
+    press(&mut ui, "escape");
+    ui.settle();
+    assert!(!shows(&mut ui, "pins-end"));
+
+    for id in [LOW, FAR, TOP] {
+        let down = ui.bounds_of(PLAIN).center().y - ui.bounds_of(id).center().y;
+        let at = drag(&mut ui, id, down);
+        release(&mut ui, at);
+    }
+    ui.wait_for_daemon("they unpinned", |fake| {
+        ["low", "top"]
+            .map(|id| fake.mark(id))
+            .iter()
+            .all(|mark| matches!(mark, Some(SessionMark::Kept { .. })))
+    });
+    let rows = order(&mut ui, &ROWS);
+    drag(&mut ui, rows[1], height * 0.2);
+    assert!(over(&mut ui), "no drop pins it here");
+    let line = ui.bounds_of("pins-end").center().y;
+    assert!(line < ui.bounds_of(rows[0]).center().y, "none is pinned");
+    shots(&mut ui, "none-pinned");
+    press(&mut ui, "escape");
+    ui.settle();
+    drag(&mut ui, rows[1], -height * 1.6);
+    assert!(!over(&mut ui), "the first pin");
 }
 
 /// A row at a Rho that keeps no order says so as it is dragged, and nothing
