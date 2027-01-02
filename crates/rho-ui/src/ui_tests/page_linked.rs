@@ -26,10 +26,7 @@ struct Rig {
 /// The page on its Add machine form for a pairing code.
 fn open(name: &'static str) -> Rig {
     let local = FakeDaemon::start(Script::default());
-    let remote = FakeDaemon::start(Script {
-        host: HostMethods::Served,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     let server = InProcess::start();
     let mut ui = Harness::open_with(
         name,

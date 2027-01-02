@@ -8,7 +8,7 @@ use rho_ui_core::{Host, HostFile};
 use super::{still, Load, FILE_LIMIT};
 use crate::{
     attachments::ImagePreview,
-    folders::{self, NoHost, ReadError},
+    folders::{self, NoHost},
 };
 
 /// The picture in the file at `path`, from `folder` when relative, read
@@ -25,7 +25,6 @@ pub(super) async fn read_file(
             Load::Failed(format!("It's over {} MiB.", FILE_LIMIT >> 20).into())
         }
         Ok(HostFile::Gone) => Load::Unread("There's no file there.".into()),
-        Err(why @ ReadError::NoHost(NoHost::Older { .. })) => Load::Failed(why.to_string().into()),
         Err(why) => Load::Unread(why.to_string().into()),
     }
 }

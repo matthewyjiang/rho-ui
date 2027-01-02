@@ -149,22 +149,19 @@ pub(crate) fn held(
 }
 
 /// Reads the picture a message names at `src` through `host`, the
-/// session's machine's, from `folder` when relative; `None` from a rho
-/// before 3.11, which reads no files for others.
+/// session's machine's, from `folder` when relative.
 ///
 /// # Errors
 ///
-/// [`ImageError::Refused`] for an address of another kind, a file over
-/// [`FILE_LIMIT`], or a machine that reads none; [`ImageError::Unread`]
-/// when nothing is there, or the read failed.
+/// [`ImageError::Refused`] for an address of another kind, or a file over
+/// [`FILE_LIMIT`]; [`ImageError::Unread`] when nothing is there, or the read
+/// failed.
 pub(crate) async fn read_file(
-    host: Option<Host>,
+    host: &Host,
     folder: &Path,
     src: &str,
 ) -> Result<Vec<u8>, ImageError> {
     let path = file_path(src).map_err(ImageError::refused)?;
-    let host =
-        host.ok_or_else(|| ImageError::refused("Needs rho 3.11 or later on the machine."))?;
     match host.read(folder, &path, FILE_LIMIT).await {
         Ok(HostFile::Bytes(bytes)) => Ok(bytes),
         Ok(HostFile::TooLarge) => Err(ImageError::refused(format!(

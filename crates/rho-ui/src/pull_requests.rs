@@ -29,7 +29,6 @@ use rho_ui_core::{
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
-pub(crate) use self::changes::OffersChanges;
 pub(crate) use self::link::PrLink;
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 pub(crate) use rho_ui_core::text_links::PrPart;
@@ -283,12 +282,6 @@ fn unserved(machine: &MachineId) -> SharedString {
     format!("Update Rho on {on} to see its pull requests here.").into()
 }
 
-/// What is said of a machine whose daemon can act on no pull request.
-fn cannot_act(machine: &MachineId) -> SharedString {
-    let on = on(machine);
-    format!("Update Rho on {on} to act on its pull requests here.").into()
-}
-
 /// The identity stays pinned even if the workspace changes branches.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
@@ -429,11 +422,7 @@ impl MachinePrs {
     fn show_target(&self, shown: &Shown) -> Option<Target> {
         let set = self.sessions.get(&shown.session.id);
         Some(Target::Its(match (&shown.which, set) {
-            // Its machine may have come back with an older rho.
-            (Which::Unlinked(id), _) => {
-                let reads = self.daemon.info().reads_unlinked();
-                return reads.then(|| Target::Unlinked(id.clone()));
-            }
+            (Which::Unlinked(id), _) => return Some(Target::Unlinked(id.clone())),
             // Not answered since it connected: the branch's show answers with
             // the set, and the set shows the link or the repository
             // ([`PullRequests::show_if_moved`]).
@@ -821,11 +810,9 @@ impl PullRequests {
     /// [`rho_ui_core::PULL_REQUESTS_EVERY`]: its machine is listed now. While the window is
     /// unfocused nothing is listed, and the next list waits for its period.
     pub(crate) fn followed(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
-        if self.reads_unlinked(&session.machine) {
-            // Which hosts' PRs a link in it may open here.
-            self.forges
-                .update(cx, |forges, cx| forges.ensure_listed(&session.machine, cx));
-        }
+        // Which hosts' PRs a link in it may open here.
+        self.forges
+            .update(cx, |forges, cx| forges.ensure_listed(&session.machine, cx));
         if self.listed.contains(session) {
             self.list_now(&session.machine, cx);
         }
@@ -1043,7 +1030,7 @@ impl PullRequests {
     }
 
     /// PR `id`, at `page` and none of `tree`'s, if the machine of its top
-    /// session can read it.
+    /// session is connected and serves its host.
     fn unlisted(
         &self,
         tree: &PrTree,
@@ -1055,7 +1042,7 @@ impl PullRequests {
         let top = &tree.members.first()?.id;
         let is_served = BUILT_IN.contains(&id.host.as_str())
             || self.forges.read(cx).serves(&top.machine, &id.host);
-        if !is_served || !self.reads_unlinked(&top.machine) {
+        if !is_served || !self.machines.contains_key(&top.machine) {
             return None;
         }
         Some(PrLink {
@@ -1064,21 +1051,13 @@ impl PullRequests {
         })
     }
 
-    /// Whether `machine`'s rho reads a PR that no session has.
-    fn reads_unlinked(&self, machine: &MachineId) -> bool {
-        let entry = self.machines.get(machine);
-        entry.is_some_and(|entry| entry.daemon.info().reads_unlinked())
-    }
-
     fn panel_link(
         &self,
         owner: &SessionKey,
         id: &PullRequestId,
         part: Option<PrPart>,
     ) -> Option<PrLink> {
-        if part == Some(PrPart::Changes)
-            && self.offers_changes(&owner.machine, &id.host) != Some(OffersChanges::Yes)
-        {
+        if part == Some(PrPart::Changes) && !self.offers_changes(&owner.machine, &id.host) {
             return None;
         }
         Some(PrLink {
@@ -1169,13 +1148,6 @@ impl PullRequests {
         self.avatars.get(url)
     }
 
-    /// Why nothing can be done to `machine`'s pull requests: its rho is from
-    /// before it chose the forge that acts on each.
-    pub(crate) fn too_old_to_act(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
-        let too_old = self.forges.read(cx).too_old(machine, cx);
-        too_old.then(|| cannot_act(machine))
-    }
-
     /// The login that comments on `host`'s pull requests from `machine`,
     /// once its forge named one.
     pub(crate) fn login<'a>(
@@ -1233,7 +1205,7 @@ impl PullRequests {
             return Task::ready(Err("No pull request is on screen.".into()));
         };
         let comments = matches!(act.action, ForgePullRequestAction::Comment { .. });
-        let host = self.workspaces.read(cx).forges(&shown.session.machine);
+        let host = self.workspaces.read(cx).host(&shown.session.machine);
         cx.spawn(async move |this, cx| {
             let host = host.map_err(|why| SharedString::from(why.to_string()))?;
             let acted = host.act_on_pull_request(&act).await;
@@ -1586,8 +1558,7 @@ impl PullRequests {
 
     /// Fetches the next picture waiting, unless a fetch runs; its end
     /// starts the one after. One that doesn't load leaves its author's
-    /// initials, and says why on stderr, unless its machine's rho is too
-    /// old to fetch any.
+    /// initials, and says why on stderr.
     fn fetch_next_avatar(&mut self, cx: &mut Context<'_, Self>) {
         let (host, url) = loop {
             let Some((machine, url)) = self.avatars.start_next() else {
@@ -1595,8 +1566,7 @@ impl PullRequests {
             };
             match self.workspaces.read(cx).host(&machine) {
                 Ok(host) => break (host, url),
-                Err(NoHost::Unconnected) => self.avatars.abandon(&url, &machine),
-                Err(NoHost::Older { .. }) => self.avatars.finish(&url, None),
+                Err(NoHost) => self.avatars.abandon(&url, &machine),
             }
         };
         let executor = cx.background_executor().clone();

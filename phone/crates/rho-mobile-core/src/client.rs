@@ -1306,7 +1306,7 @@ impl Client {
         // transcript's images don't hold up the rest the connection
         // carries.
         let _turn = link.reads.lock().await;
-        image::read_file(daemon.host().cloned(), &folder, &src).await
+        image::read_file(daemon.host(), &folder, &src).await
     }
 }
 
@@ -1337,16 +1337,15 @@ impl Client {
         let link = self.inner.machine(machine).map_err(|_| offline)?;
         let _turn = link.reads.lock().await;
         let daemon = link.daemon(machine).map_err(|_| offline)?;
-        let host = daemon
-            .host()
-            .ok_or("Needs Rho 3.11 or later on the machine.")?;
         let folder = link
             .state()
             .open(session)
             .ok()
             .and_then(|open| open.workspace.clone())
             .ok_or("Session unavailable.")?;
-        host.read(&folder, path, limit)
+        daemon
+            .host()
+            .read(&folder, path, limit)
             .await
             .map_err(|_| "Couldn’t read video.")
     }
@@ -2105,7 +2104,7 @@ impl Inner {
                 };
                 (daemon, Arc::clone(&state.icons))
             };
-            let Some(host) = daemon.host() else { return };
+            let host = daemon.host();
             let style = PathStyle::remote(daemon.info().paths());
             let scratch = FolderMaker::new(Root::Scratch, host.clone(), style);
             let (read, scratch) = futures::join!(icons.repos(host, &folders), scratch.find_root());

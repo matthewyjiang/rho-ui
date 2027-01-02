@@ -16,19 +16,15 @@ impl Terminal {
             let (shell, lease, window) = if let Some(first) = next.take() {
                 first
             } else {
-                let Some(id) = &self.id else { return };
                 changes.borrow_and_update();
                 let Ok((daemon, lease)) = link.daemon_for_write(&link.id) else {
                     let _ = changes.changed().await;
                     continue;
                 };
-                let Some(shells) = daemon.shells() else {
-                    return;
-                };
-                let Ok((shell, window)) = shells.attach(id.clone(), offset).await else {
-                    if !shells.keeps_shells()
-                        || matches!(shells.list().await,Ok(list) if !list.iter().any(|s|s.shell.id==*id))
-                    {
+                let shells = daemon.shells();
+                let Ok((shell, window)) = shells.attach(self.id.clone(), offset).await else {
+                    let listed = shells.list().await;
+                    if listed.is_ok_and(|list| !list.iter().any(|s| s.shell.id == self.id)) {
                         return;
                     }
                     drop(lease);
@@ -39,7 +35,7 @@ impl Terminal {
             };
             let ended = self.read(shell, &mut parser, &mut offset, window).await;
             drop(lease);
-            if ended || self.id.is_none() {
+            if ended {
                 return;
             }
         }

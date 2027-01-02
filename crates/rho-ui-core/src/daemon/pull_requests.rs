@@ -122,8 +122,6 @@ impl Daemon {
 
     /// Reads pull request `id` from its forge now, whether or not a session
     /// links it. It links nothing, and the daemon doesn't go on reading it.
-    /// Only a daemon that reads those ([`crate::DaemonInfo::reads_unlinked`])
-    /// serves it.
     ///
     /// # Errors
     ///

@@ -92,10 +92,7 @@ impl Configured {
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<Result<HostFile, HostError>>> {
         let daemon = self.entry(machine)?.daemon.clone();
-        Some(cx.spawn(async move |_, _| match daemon.host() {
-            Some(host) => host.read(&folder, &path, limit).await,
-            None => Err(too_old().into()),
-        }))
+        Some(cx.spawn(async move |_, _| daemon.host().read(&folder, &path, limit).await))
     }
 
     /// Writes `text` as the user's `skill` on `machine`, over the one read at
@@ -213,7 +210,7 @@ async fn stands(daemon: &Daemon, skill: &SkillInfo) -> Place {
 async fn is_real(daemon: &Daemon, skill: &SkillInfo) -> Option<bool> {
     // The path is its machine's, whose separator may not be this one's.
     const SEPARATORS: [char; 2] = ['/', '\\'];
-    let host = daemon.host()?;
+    let host = daemon.host();
     let path = skill.path.as_ref()?.to_str()?;
     let folder = path.strip_suffix("SKILL.md")?.trim_end_matches(SEPARATORS);
     let user = folder.strip_suffix(&*skill.name)?;

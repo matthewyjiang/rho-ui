@@ -4,7 +4,7 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    found_pr, is_looking, same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest,
+    found_pr, is_looking, same_pr, BranchLookup, BranchPullRequest, LinkedPullRequest,
     PullRequestId, PullRequestSummary, PullRequestTrouble,
 };
 
@@ -87,10 +87,7 @@ impl PullRequests {
                 let Some(branch) = &set.branch else {
                     return looking;
                 };
-                let seen = match (
-                    set.branch_pull_request(),
-                    nothing_found(branch, entry.daemon.info()),
-                ) {
+                let seen = match (set.branch_pull_request(), nothing_found(branch)) {
                     (Some(pr), _) => Seen::Pr(pr),
                     (None, Some(why)) => Seen::Nothing(why),
                     (None, None) => Seen::Looking,
@@ -190,9 +187,8 @@ fn no_pull_request(id: &PullRequestId) -> SharedString {
 }
 
 /// Why the lookup of a session's branch found no PR, as a person reads
-/// it; `None` while it looks, or once it found one. Only a `daemon`
-/// that chooses forges looks up branches on other hosts than github.com.
-fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<SharedString> {
+/// it; `None` while it looks, or once it found one.
+fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
     let name = branch.branch.as_deref();
     let text = match &branch.lookup {
         BranchLookup::Looking | BranchLookup::Found { .. } => return None,
@@ -200,12 +196,11 @@ fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<Shar
         BranchLookup::Detached { commit } => {
             format!("This session's checkout is on no branch, at {commit}.")
         }
-        BranchLookup::NoForge if daemon.chooses_forges() => {
+        BranchLookup::NoForge => {
             "This repository has no origin remote on github.com or another host in Settings → Git → \
              Source control."
                 .to_owned()
         }
-        BranchLookup::NoForge => "This repository has no origin remote on github.com.".to_owned(),
         BranchLookup::DefaultBranch => match name {
             Some(name) => format!("This session works on {name}, the default branch."),
             None => "This session works on the default branch.".to_owned(),

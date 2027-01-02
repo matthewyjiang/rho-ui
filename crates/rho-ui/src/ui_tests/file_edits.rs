@@ -56,9 +56,9 @@ fn show_notes(ui: &mut Harness) {
 
 /// The app with a session in a folder that holds `src/notes.txt`, of
 /// `text`, its Files panel open.
-fn open(name: &'static str, text: &[u8], script: Script) -> (tempfile::TempDir, PathBuf, Harness) {
+fn open(name: &'static str, text: &[u8]) -> (tempfile::TempDir, PathBuf, Harness) {
     let (dir, folder, file) = folder(text);
-    let mut ui = launch(name, folder, FakeDaemon::start(script));
+    let mut ui = launch(name, folder, FakeDaemon::start(Script::default()));
     start_session(&mut ui);
     show_notes(&mut ui);
     (dir, file, ui)
@@ -150,7 +150,7 @@ fn read(file: &Path) -> String {
 #[test]
 fn a_save_keeps_the_bytes_not_typed() {
     let before = "\u{feff}one\r\n\u{4e2d}\u{6587} \u{639}\u{631}\u{628}\u{64a}\r\n\tlast";
-    let (_dir, file, mut ui) = open("edit-bytes", before.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-bytes", before.as_bytes());
     // Nothing to save, and nothing written.
     type_in(&mut ui, "");
     save(&mut ui);
@@ -179,7 +179,7 @@ fn a_save_keeps_the_bytes_not_typed() {
 #[test]
 fn line_ends_go_with_the_text() {
     let before = "one\r\ntwo\r\n";
-    let (_dir, file, mut ui) = open("edit-line-ends", before.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-line-ends", before.as_bytes());
     type_in(&mut ui, "+");
     std::fs::write(&file, "one\r\ntwo\r\nagent\n").unwrap();
     save(&mut ui);
@@ -242,7 +242,7 @@ fn line_ends_go_with_the_text() {
 #[test]
 fn mixed_line_ends_outlive_a_save_without_them() {
     let before = "a\r\nb\nc\r\n";
-    let (_dir, file, mut ui) = open("edit-mixed-ends", before.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-mixed-ends", before.as_bytes());
     type_in(&mut ui, "");
     press(&mut ui, "secondary-a");
     ui.act(|window, cx| window.input("x", cx));
@@ -261,7 +261,7 @@ fn mixed_line_ends_outlive_a_save_without_them() {
 /// save. A canceled one leaves nothing unsaved.
 #[test]
 fn a_word_being_composed_is_saved() {
-    let (_dir, file, mut ui) = open("edit-composed", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-composed", NOTES.as_bytes());
     type_in(&mut ui, " X ");
     compose(&mut ui, None, "wor");
     save(&mut ui);
@@ -285,7 +285,7 @@ fn a_word_being_composed_is_saved() {
 /// asks, as over any edit.
 #[test]
 fn a_change_under_a_word_being_composed_asks() {
-    let (_dir, file, mut ui) = open("edit-composed-over", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-composed-over", NOTES.as_bytes());
     type_in(&mut ui, "");
     compose(&mut ui, None, " wor");
     std::fs::write(&file, "theirs\n").unwrap();
@@ -315,7 +315,7 @@ fn a_change_under_a_word_being_composed_asks() {
 /// deleted again, the panel still asks.
 #[test]
 fn a_canceled_word_makes_way_for_a_change() {
-    let (_dir, file, mut ui) = open("edit-canceled", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-canceled", NOTES.as_bytes());
     type_in(&mut ui, "");
     compose(&mut ui, None, "w");
     std::fs::write(&file, "theirs\n").unwrap();
@@ -345,7 +345,7 @@ fn a_canceled_word_makes_way_for_a_change() {
 /// a dialog over it.
 #[test]
 fn the_key_saves_the_shown_file_from_outside_its_text() {
-    let (_dir, file, mut ui) = open("edit-key", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-key", NOTES.as_bytes());
     type_in(&mut ui, " mine");
     wait_shown(&mut ui, "files-discard");
     ui.click("files-discard");
@@ -366,7 +366,7 @@ fn the_key_saves_the_shown_file_from_outside_its_text() {
 fn a_save_keeps_the_file_small_enough_to_open() {
     let line = format!("{}e\n", "-".repeat(30));
     let full = line.repeat(crate::unsaved_files::FILE_LIMIT / line.len());
-    let (_dir, file, mut ui) = open("edit-full", full.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-full", full.as_bytes());
     type_in(&mut ui, "+");
     save(&mut ui);
     wait_shown(&mut ui, "files-notice");
@@ -383,7 +383,7 @@ fn a_save_keeps_the_file_small_enough_to_open() {
 /// and until then saves nothing; each answer keeps the other in reach.
 #[test]
 fn a_change_under_unsaved_text_asks() {
-    let (_dir, file, mut ui) = open("edit-changed", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-changed", NOTES.as_bytes());
     type_in(&mut ui, " mine");
     let mine = "one mine\ntwo\nthree\n";
     std::fs::write(&file, "theirs\n").unwrap();
@@ -441,7 +441,7 @@ fn a_change_under_unsaved_text_asks() {
 /// version: the next edit is still over the old one, and a save asks.
 #[test]
 fn undoing_under_a_change_leaves_it_asking() {
-    let (_dir, file, mut ui) = open("edit-undone", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-undone", NOTES.as_bytes());
     type_in(&mut ui, "x");
     std::fs::write(&file, "theirs\n").unwrap();
     ui.click("files-refresh");
@@ -462,7 +462,7 @@ fn undoing_under_a_change_leaves_it_asking() {
 #[test]
 fn undoing_a_refused_edit_shows_the_file_as_it_is() {
     use std::os::unix::fs::PermissionsExt as _;
-    let (_dir, file, mut ui) = open("edit-refused-undone", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-refused-undone", NOTES.as_bytes());
     let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode));
     mode(0o444).unwrap();
     ui.fake().hold(Answers::FileWrites);
@@ -492,7 +492,7 @@ fn undoing_a_refused_edit_shows_the_file_as_it_is() {
 /// text back, as while only a Markdown preview has shown it.
 #[test]
 fn loading_over_text_only_previewed_asks() {
-    let (dir, _, mut ui) = open("edit-previewed", NOTES.as_bytes(), Script::default());
+    let (dir, _, mut ui) = open("edit-previewed", NOTES.as_bytes());
     let file = dir.path().join("tally/other.md");
     std::fs::write(&file, "one\n").unwrap();
     ui.click("files-refresh");
@@ -528,7 +528,7 @@ fn loading_over_text_only_previewed_asks() {
 #[test]
 fn a_page_undoes_an_edit_across_its_limits() {
     let long = "a line of the file\n".repeat(15_000);
-    let (_dir, file, mut ui) = open("edit-limits", long.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-limits", long.as_bytes());
     ui.cx.update(|cx| cx.set_global(AsPage));
     show(&mut ui, "files-entry-other.txt");
     show(&mut ui, "files-entry-src/notes.txt");
@@ -567,7 +567,7 @@ fn a_page_undoes_an_edit_across_its_limits() {
 /// agent's, and one undo brings the user's back, to save again.
 #[test]
 fn undo_brings_back_a_save_an_agent_replaced() {
-    let (_dir, file, mut ui) = open("edit-replaced", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-replaced", NOTES.as_bytes());
     type_in(&mut ui, " mine");
     save(&mut ui);
     wait_saved(&mut ui);
@@ -591,7 +591,7 @@ fn undo_brings_back_a_save_an_agent_replaced() {
 /// saved as a new one.
 #[test]
 fn a_deleted_files_text_can_be_saved_anew() {
-    let (dir, file, mut ui) = open("edit-deleted", NOTES.as_bytes(), Script::default());
+    let (dir, file, mut ui) = open("edit-deleted", NOTES.as_bytes());
     type_in(&mut ui, " mine");
     std::fs::remove_file(&file).unwrap();
     // The tree has nothing else to list either.
@@ -611,7 +611,7 @@ fn a_deleted_files_text_can_be_saved_anew() {
 /// save asked for meanwhile follows.
 #[test]
 fn typing_goes_on_during_a_save() {
-    let (_dir, file, mut ui) = open("edit-during", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-during", NOTES.as_bytes());
     ui.fake().hold(Answers::FileWrites);
     type_in(&mut ui, " a");
     let waits = |ui: &mut Harness| ui.cx.update(|cx| restart_loses_text(cx));
@@ -635,7 +635,7 @@ fn typing_goes_on_during_a_save() {
 /// file shows: the typed text is saved, or goes on from what landed.
 #[test]
 fn a_lost_answer_settles_once_connected_again() {
-    let (_dir, file, mut ui) = open("edit-lost", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-lost", NOTES.as_bytes());
     let notes = FileKey {
         machine: MachineId::local(),
         path: path_links::absolute(file.ancestors().nth(2).unwrap(), "src/notes.txt"),
@@ -674,7 +674,7 @@ fn a_lost_answer_settles_once_connected_again() {
 /// saved then.
 #[test]
 fn a_save_while_away_says_so_until_connected() {
-    let (_dir, file, mut ui) = open("edit-away", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-away", NOTES.as_bytes());
     ui.fake().crash();
     wait_shown(&mut ui, "retry-local");
     type_in(&mut ui, " mine");
@@ -696,7 +696,7 @@ fn a_save_while_away_says_so_until_connected() {
 fn a_read_from_before_a_save_is_read_again() {
     // Over a mebibyte, whose rest the fake daemon holds.
     let long = format!("one\n{}", "a line of the file\n".repeat(60_000));
-    let (_dir, file, mut ui) = open("edit-stale", long.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-stale", long.as_bytes());
     type_in(&mut ui, " mine");
     ui.fake().hold(Answers::FileStreams);
     ui.click("files-refresh");
@@ -718,7 +718,7 @@ fn a_read_from_before_a_save_is_read_again() {
 /// and after the app is closed and opened again.
 #[test]
 fn unsaved_text_outlives_the_app() {
-    let (dir, file, mut ui) = open("edit-kept", NOTES.as_bytes(), Script::default());
+    let (dir, file, mut ui) = open("edit-kept", NOTES.as_bytes());
     type_in(&mut ui, " mine");
     show(&mut ui, "files-entry-other.txt");
     assert_eq!(text(&mut ui), "other\n");
@@ -748,23 +748,17 @@ fn unsaved_text_outlives_the_app() {
 }
 
 /// A file that can't be saved whole takes no typing, and says why once
-/// someone tries: one of which a page read a part, one that isn't UTF-8,
-/// and any on a Rho that saves none.
+/// someone tries: one of which a page read a part, and one that isn't UTF-8.
 #[test]
 fn a_file_that_cant_be_saved_takes_no_typing() {
     let long = "a line of the file\n".repeat(10_000);
-    let older = Script {
-        host: HostMethods::NoWrite,
-        ..Script::default()
-    };
-    let cases: [(&'static str, &[u8], Script); 3] = [
-        ("edit-part", long.as_bytes(), Script::default()),
-        ("edit-latin1", b"caf\xe9\n", Script::default()),
-        ("edit-older", NOTES.as_bytes(), older),
+    let cases: [(&'static str, &[u8]); 2] = [
+        ("edit-part", long.as_bytes()),
+        ("edit-latin1", b"caf\xe9\n"),
     ];
-    for (name, bytes, script) in cases {
+    for (name, bytes) in cases {
         let part = name == "edit-part";
-        let (_dir, file, mut ui) = open(name, bytes, script);
+        let (_dir, file, mut ui) = open(name, bytes);
         if part {
             ui.cx.update(|cx| cx.set_global(AsPage));
             show(&mut ui, "files-entry-other.txt");
@@ -797,7 +791,7 @@ fn a_file_that_cant_be_saved_takes_no_typing() {
 #[test]
 fn a_refused_save_keeps_the_text() {
     use std::os::unix::fs::PermissionsExt as _;
-    let (_dir, file, mut ui) = open("edit-refused", NOTES.as_bytes(), Script::default());
+    let (_dir, file, mut ui) = open("edit-refused", NOTES.as_bytes());
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
     type_in(&mut ui, " mine");
     save(&mut ui);
@@ -861,7 +855,7 @@ fn deleting_a_session_leaves_its_unsaved_text() {
 /// macOS.
 #[test]
 fn a_file_has_its_own_find_and_leaves_the_apps_search() {
-    let (_dir, _, mut ui) = open("edit-find", NOTES.as_bytes(), Script::default());
+    let (_dir, _, mut ui) = open("edit-find", NOTES.as_bytes());
     type_in(&mut ui, "");
     press(&mut ui, "secondary-f");
     wait_shown(&mut ui, "replace-mode");

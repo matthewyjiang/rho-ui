@@ -2,7 +2,7 @@
 //! draft ready for review, turns an open PR back into a draft, and merges
 //! it, a second click confirming, in a way its repository allows. Overview
 //! offers what comes next ([`PullRequestSurface::next_step`]); the PR's menu
-//! has the rest ([`PullRequestSurface::other_steps`]).
+//! has the rest ([`other_steps`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -22,10 +22,7 @@ use rho_ui_core::{
 };
 
 use super::{header::full_name, quiet, PrState, PrTab, PullRequestSurface};
-use crate::{
-    design::{space, TOOL},
-    updates::UpdateRho,
-};
+use crate::design::{space, TOOL};
 
 /// Where an action on the PR stands.
 #[derive(Default)]
@@ -114,24 +111,12 @@ impl PullRequestSurface {
     /// What comes next for the PR, of what its forge can do: Ready for review
     /// for a draft, and Merge once nothing keeps it from it, or what a merge
     /// asked for in the menu waits for. Under it is why the last action
-    /// failed. A machine whose rho is too old to act says so in its place.
+    /// failed.
     pub(super) fn next_step(
         &self,
         detail: &PullRequestDetail,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let machine = &self.at().machine;
-        let color = cx.theme().muted_foreground;
-        if let Some(why) = self.prs.read(cx).too_old_to_act(machine, cx) {
-            return Some(
-                v_flex()
-                    .items_start()
-                    .gap(space::SIBLING)
-                    .child(note("pull-request-actions-outdated", why, color))
-                    .child(UpdateRho::new("pull-request-actions", machine))
-                    .into_any_element(),
-            );
-        }
         let can = |action| detail.actions.contains(&action);
         let acting = &self.pr()?.acting;
         let running = acting.running();
@@ -193,36 +178,33 @@ impl PullRequestSurface {
         )
     }
 
-    /// What else can be done to the PR, for its menu: merge it past what
-    /// Overview waits for, but not past a conflict, or turn it back into a
-    /// draft.
-    pub(super) fn other_steps(&self, detail: &PullRequestDetail, cx: &App) -> Vec<OtherStep> {
-        let machine = &self.at().machine;
-        if detail.summary.state != PullRequestState::Open
-            || self.prs.read(cx).too_old_to_act(machine, cx).is_some()
-        {
-            return Vec::new();
-        }
-        let can = |action| detail.actions.contains(&action);
-        let merges = can_merge(detail) && !is_ready(detail);
-        let ways = detail.merge_methods.iter().filter(|_| merges);
-        let mut steps: Vec<OtherStep> = ways
-            .filter_map(|&method| Some(OtherStep::Merge(method, merge_words(method)?.label)))
-            .collect();
-        if can(PullRequestActionKind::Draft) {
-            let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
-            steps.push(OtherStep::Draft(draft));
-        }
-        steps
-    }
-
     /// Whether an action on the PR on screen runs, which holds the others.
     pub(super) fn is_acting(&self) -> bool {
         self.pr().is_some_and(|pr| pr.acting.running().is_some())
     }
 }
 
-/// What [`PullRequestSurface::other_steps`] offers.
+/// What else can be done to the PR, for its menu: merge it past what
+/// Overview waits for, but not past a conflict, or turn it back into a
+/// draft.
+pub(super) fn other_steps(detail: &PullRequestDetail) -> Vec<OtherStep> {
+    if detail.summary.state != PullRequestState::Open {
+        return Vec::new();
+    }
+    let can = |action| detail.actions.contains(&action);
+    let merges = can_merge(detail) && !is_ready(detail);
+    let ways = detail.merge_methods.iter().filter(|_| merges);
+    let mut steps: Vec<OtherStep> = ways
+        .filter_map(|&method| Some(OtherStep::Merge(method, merge_words(method)?.label)))
+        .collect();
+    if can(PullRequestActionKind::Draft) {
+        let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
+        steps.push(OtherStep::Draft(draft));
+    }
+    steps
+}
+
+/// What [`other_steps`] offers.
 #[derive(Clone, Debug)]
 pub(super) enum OtherStep {
     /// Asks to confirm a merge this way, as it is called.

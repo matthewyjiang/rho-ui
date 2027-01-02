@@ -75,8 +75,8 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, site_name, OffersChanges, PrLink, PrPart, PullRequests, Reading, Seen,
-        Selection, SessionDeleted, Shown, Which,
+        self, every_post, site_name, PrLink, PrPart, PullRequests, Reading, Seen, Selection,
+        SessionDeleted, Shown, Which,
     },
     settings_view::AddForge,
     time,
@@ -897,17 +897,13 @@ impl PullRequestSurface {
         }
     }
 
-    /// Whether the machine of the PR on screen reads what it changes; `None`
-    /// while it isn't connected.
-    fn offers_changes(&self, cx: &App) -> Option<OffersChanges> {
-        let id = self.selected.as_ref()?.pr.id();
-        let prs = self.prs.read(cx);
-        prs.offers_changes(&self.at().machine, &id.host)
-    }
-
     /// Whether the changes of the PR on screen can show here.
     fn shows_changes(&self, cx: &App) -> bool {
-        self.offers_changes(cx) == Some(OffersChanges::Yes)
+        let Some(selected) = &self.selected else {
+            return false;
+        };
+        let host = &selected.pr.id().host;
+        self.prs.read(cx).offers_changes(&self.at().machine, host)
     }
 
     /// The Changes tab, if it is the one to show.
@@ -916,13 +912,7 @@ impl PullRequestSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<Changes>> {
-        let is_gone = self.offers_changes(cx) == Some(OffersChanges::No);
-        let pr = self.shown_mut().filter(|pr| pr.tab == PrTab::Changes)?;
-        if is_gone {
-            // Its machine came back with an older rho.
-            pr.tab = PrTab::default();
-            return None;
-        }
+        self.pr().filter(|pr| pr.tab == PrTab::Changes)?;
         self.changes(window, cx)
     }
 

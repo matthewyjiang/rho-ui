@@ -83,9 +83,6 @@ fn device_name(name: &str) -> bool {
 /// Safe to display: never includes the picked path, bytes or OS diagnostic.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SaveError {
-    /// No transcript download on this connection.
-    #[error("Update Rho on the session’s machine to export conversations.")]
-    Unsupported,
     /// This client has no download permission.
     #[error(
         "This connection can’t export conversations. Connect directly to the session’s machine."

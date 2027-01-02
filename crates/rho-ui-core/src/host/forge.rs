@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rho_protocol::{
     methods, ErrorCode, ForgeActParams, ForgeArtifactsParams, ForgeDiff, ForgeDiffParams,
-    ForgeFetchParams, ForgeListParams, ForgeStatusParams, GhStatus, LeftOutFile, ListedForge,
-    PullRequestArtifact, PullRequestId, FORGE_FETCH_MAX_BYTES,
+    ForgeFetchParams, ForgeListParams, LeftOutFile, ListedForge, PullRequestArtifact,
+    PullRequestId, FORGE_FETCH_MAX_BYTES,
 };
 
 use super::{host_path, Host, HostError, Pieces, ReadMode, Streamed};
@@ -80,8 +80,7 @@ pub enum ForgeFetchError {
 
 impl Host {
     /// The machine's forges, github.com's first, each with whether it
-    /// works. Takes up to a minute while one hangs. Only a daemon that
-    /// chooses forges ([`crate::DaemonInfo::chooses_forges`]) serves it.
+    /// works. Takes up to a minute while one hangs.
     ///
     /// # Errors
     ///
@@ -92,25 +91,10 @@ impl Host {
         Ok(listed.forges)
     }
 
-    /// Finds `gh`: the program `gh` names (a path, `~/…`, or a name on the
-    /// `PATH`), or else one the machine has, and says whether it runs and
-    /// which accounts it is signed in to. For a daemon that serves no
-    /// [`Self::forges`].
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon refuses the call or the connection is gone.
-    pub async fn gh_status(&self, gh: Option<String>) -> Result<GhStatus, HostError> {
-        let params = ForgeStatusParams::new(gh);
-        Ok(self.client.request::<methods::ForgeStatus>(&params).await?)
-    }
-
-    /// Does `act` to its pull request through the forge that serves its
-    /// host. Only a daemon that chooses forges
-    /// ([`crate::DaemonInfo::chooses_forges`]) serves it. A merge or a pinned
-    /// custom action carries what the person saw: the head commit, and the
-    /// summary's `seen` ([`ForgeActParams::seen`]). It is refused once either
-    /// moved.
+    /// Does `act` to its pull request through the forge that serves its host.
+    /// A merge or a pinned custom action carries what the person saw: the head
+    /// commit, and the summary's `seen` ([`ForgeActParams::seen`]). It is
+    /// refused once either moved.
     ///
     /// # Errors
     ///
@@ -122,9 +106,8 @@ impl Host {
     }
 
     /// Opens what pull request `id` changes, up to `limit` bytes of patch;
-    /// `None` if the adapter of its forge can't read that. Only a daemon
-    /// that reads changes ([`crate::DaemonInfo::reads_changes`]) serves it.
-    /// The forge's program runs to its end even if the caller stops waiting.
+    /// `None` if the adapter of its forge can't read that. The forge's program
+    /// runs to its end even if the caller stops waiting.
     ///
     /// # Errors
     ///
@@ -170,8 +153,7 @@ impl Host {
     /// # Errors
     ///
     /// Fails in the forge's own words if it fails, as on a host without
-    /// them, if the daemon is from before it read them, and if the
-    /// connection is gone.
+    /// them, and if the connection is gone.
     pub async fn pull_request_artifacts(
         &self,
         id: PullRequestId,
@@ -185,8 +167,8 @@ impl Host {
     }
 
     /// Fetches the picture at `url` for the forge on `host`, up to
-    /// [`FORGE_FETCH_MAX_BYTES`], signed with the token of `gh`, as [`Self::forges`]
-    /// or [`Self::gh_status`] found it, when `url` is on `host` itself.
+    /// [`FORGE_FETCH_MAX_BYTES`], signed with the token of `gh`, as
+    /// [`Self::forges`] found it, when `url` is on `host` itself.
     ///
     /// # Errors
     ///

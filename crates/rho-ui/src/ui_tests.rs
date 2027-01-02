@@ -37,10 +37,9 @@ use rho_ui_core::{
     fake_daemon::{
         report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
         LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
-        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY,
-        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
-        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
-        WORKFLOW_ERROR,
+        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY, QUESTION_REASON,
+        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SEVEN_LEVELS, SUBAGENT_AGENT, SUBAGENT_MODEL,
+        SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -59,7 +58,6 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 use crate::{
     app::{LaunchConfig, LaunchDir, RhoApp},
     attention::Notifier,
-    folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
         picture::{self, test::serve_pictures},
         Listing,
@@ -7878,17 +7876,7 @@ fn open_pr_session(
     gh: Option<&StubGh>,
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
-    open_pr_session_on(name, Script::default(), gh, open)
-}
-
-/// [`open_pr_session`], on a daemon that does as `script` says.
-fn open_pr_session_on(
-    name: &'static str,
-    script: Script,
-    gh: Option<&StubGh>,
-    open: impl FnOnce(&FakeDaemon, &SessionId),
-) -> (Harness, SessionKey) {
-    let daemon = FakeDaemon::start(script);
+    let daemon = FakeDaemon::start(Script::default());
     if let Some(gh) = gh {
         gh.install(&daemon);
     }
@@ -8879,73 +8867,6 @@ fn the_files_surface_opens_the_sessions_files() {
             "the folder stays open"
         );
     });
-}
-
-/// A machine whose rho is older than 3.11 has no host calls, so the Files
-/// surface says which rho it needs in place of the files.
-#[test]
-fn files_need_rho_3_11() {
-    let folder = tempfile::tempdir().unwrap();
-    std::fs::write(folder.path().join("README.md"), "# Hi\n").unwrap();
-    let daemon = FakeDaemon::start(Script {
-        host: HostMethods::Missing,
-        ..Script::default()
-    });
-    keep(&daemon, &["s1"]);
-    let mut ui = Harness::open_with(
-        "files-older-rho",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            dir: Some(LaunchDir::Given(folder.path().to_path_buf())),
-            ..Machines::default()
-        },
-    );
-    ui.choose_new("Session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
-    ui.send("background");
-    ui.wait_for_session("the session", |_| true);
-    ui.toggle_panel_key();
-    ui.click("open-surface-files");
-    ui.wait_until("rho 3.11 asked for", |window, cx, app| {
-        let label = app.machine_list().read(cx).label(&MachineId::local());
-        matches!(
-            app.files_failure(cx),
-            Some(ReadError::NoHost(NoHost::Older { machine, version, .. }))
-                if machine == label && version == OLDER_RHO
-        ) && is_visible(window, "files-refresh")
-            && !is_visible(window, "files-entry-README.md")
-    });
-    ui.shot("files");
-}
-
-/// A machine whose rho serves host calls but runs no terminal (3.11) says
-/// which rho the terminal needs in its place, and starts no shell.
-#[test]
-fn the_terminal_needs_rho_3_12() {
-    let mut ui = Harness::start(
-        "terminal-older-rho",
-        Script {
-            host: HostMethods::NoShell,
-            ..Script::default()
-        },
-    );
-    ui.choose_new("Session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
-    ui.send("background");
-    ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
-    ui.toggle_panel_key();
-    ui.click("open-surface-terminal");
-    ui.wait_until("rho 3.12 asked for", |window, cx, app| {
-        matches!(
-            app.no_shell(&MachineId::local(), cx),
-            Some(NoHost::Older { version, needs, .. })
-                if version == RHO_WITHOUT_SHELL && needs == SHELL_RHO
-        ) && is_visible(window, "terminal-error")
-            && !is_visible(window, "terminal")
-    });
-    assert_eq!(ui.daemon.as_ref().map(FakeDaemon::running_shells), Some(0));
-    ui.shot("notice");
 }
 
 /// The Terminal surface runs a shell in the session's folder: what the

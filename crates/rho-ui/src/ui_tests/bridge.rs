@@ -33,12 +33,9 @@ struct Rig {
     remote: FakeDaemon,
 }
 
-/// A fake daemon serving `host` calls, as a remote machine's.
-fn remote(host: HostMethods) -> FakeDaemon {
-    FakeDaemon::start(Script {
-        host,
-        ..Script::default()
-    })
+/// A remote machine's fake daemon.
+fn remote() -> FakeDaemon {
+    FakeDaemon::start(Script::default())
 }
 
 /// What [`open`] shows in the Machines page's inspector.
@@ -200,7 +197,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         |_| Vec::new(),
         Keychain::memory(),
         Opens::AddForm,
-        remote(HostMethods::Served),
+        remote(),
     );
     choose_reach(&mut ui, "Pairing code");
     let wrong = TOKEN.replace('0', "f");
@@ -248,7 +245,6 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
             "the form empties"
         );
     });
-    // It serves host calls, as rho 3.11's does: the page says nothing of rho.
     ui.shot("peer");
 
     ui.click("remove-machine-devbox");
@@ -328,7 +324,7 @@ fn a_token_of_this_devices_own_is_ended_as_it_goes() {
 /// that it stays before they remove the machine, and not again.
 #[test]
 fn a_token_that_will_stay_is_said_before_the_removal() {
-    let older = remote(HostMethods::Served);
+    let older = remote();
     older.run_version("3.18.0");
     let Rig {
         mut ui,
@@ -410,7 +406,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
         |_| Vec::new(),
         Keychain::memory(),
         Opens::AddForm,
-        remote(HostMethods::Served),
+        remote(),
     );
     let at = bridge.address().to_string();
     let note_says = |ui: &mut Harness, what: &'static str, says: &'static str| {
@@ -476,7 +472,7 @@ fn a_page_says_where_to_change_a_bridges_address() {
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
         Opens::Devbox("machine-address-devbox"),
-        remote(HostMethods::Served),
+        remote(),
     );
     ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
     ui.settle();
@@ -506,7 +502,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         |_| Vec::new(),
         Keychain::memory(),
         Opens::AddForm,
-        remote(HostMethods::Served),
+        remote(),
     );
     choose_reach(&mut ui, "Pairing code");
     let paired = pairing(&bridge.address());
@@ -544,8 +540,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
 
 /// A token the bridge refuses (401) reopens the token box, saying so;
 /// saving the pairing string setup printed again keeps its token over the
-/// old and connects with it. A daemon without host calls, as before rho
-/// 3.11, gets its sessions alone, and the page says so.
+/// old and connects with it.
 #[test]
 fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
     let Rig {
@@ -558,7 +553,7 @@ fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
         |bridge| devbox(bridge.address()),
         keychain_with("rho_daemon_revoked"),
         Opens::Devbox("machine-token-devbox"),
-        remote(HostMethods::Missing),
+        remote(),
     );
     ui.cx.update(|cx| {
         assert_eq!(
@@ -587,18 +582,6 @@ fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
         token(&keychain, DEVBOX, &bridge.address()).as_deref(),
         Some(TOKEN)
     );
-    ui.wait_until("the Rho row", |window, _, _| {
-        is_visible(window, "machine-rho-devbox-sessions-only")
-    });
-    ui.act(|window, _| {
-        let rho = window.find("machine-rho-devbox-sessions-only");
-        assert_eq!(rho.label(), Some("3.10.0, sessions only"));
-        assert!(
-            !is_visible(window, "machine-rho-update-devbox"),
-            "a daemon before 3.11 can't update rho"
-        );
-    });
-    ui.shot("older-rho");
 }
 
 /// A host name the bridge wasn't told to allow (403) is said under the
@@ -616,7 +599,7 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
         |bridge| devbox(bridge.address_by_name()),
         keychain_with(TOKEN),
         Opens::Devbox("machine-address-note-devbox"),
-        remote(HostMethods::Served),
+        remote(),
     );
     ui.act(|window, _| {
         assert!(is_visible(window, "machine-address-note-devbox"));
@@ -671,7 +654,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
         |bridge| devbox(bridge.address()),
         keychain,
         Opens::Devbox("machine-token-retry-devbox"),
-        remote(HostMethods::Served),
+        remote(),
     );
     ui.act(|window, _| {
         let note = window.find("machine-token-note-devbox");
@@ -739,7 +722,7 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
         Opens::Devbox("machine-rho-update-devbox"),
-        remote(HostMethods::Served),
+        remote(),
     );
     ui.shot("ready");
     let devbox = MachineId::remote(DEVBOX);
@@ -794,7 +777,6 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
 fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
     const UPDATE: &str = "configured-too-old-update";
     let remote = FakeDaemon::start(Script {
-        host: HostMethods::Served,
         configured: ConfiguredMethods::Unserved,
         ..Script::default()
     });
@@ -828,7 +810,7 @@ fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
 /// rho-ui's own update, in the same run, doesn't wait for those tasks.
 #[test]
 fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
-    let remote = remote(HostMethods::Served);
+    let remote = remote();
     let never = tempfile::tempdir().expect("a folder");
     let cost = RestartCost {
         in_progress: 0,
@@ -900,7 +882,7 @@ fn wait_for_row(ui: &mut Harness, what: &str, says: impl Fn(&str) -> bool + 'sta
 /// daemon install it.
 #[test]
 fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
-    let remote = remote(HostMethods::Served);
+    let remote = remote();
     remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
     remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
     let Rig {
@@ -939,7 +921,7 @@ fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
 /// would fail as it did. Retry brings the update back.
 #[test]
 fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
-    let remote = remote(HostMethods::Served);
+    let remote = remote();
     remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
     remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
     let Rig {
@@ -1015,7 +997,7 @@ fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
 /// the hour: each ask is a lookup on GitHub.
 #[test]
 fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
-    let remote = remote(HostMethods::Served);
+    let remote = remote();
     remote.answer_update_checks(FakeCheck::UpToDate);
     let Rig {
         mut ui,
@@ -1048,7 +1030,7 @@ fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
 /// update, which would install nothing.
 #[test]
 fn an_older_bridge_daemon_with_nothing_newer_offers_no_update() {
-    let remote = remote(HostMethods::Served);
+    let remote = remote();
     let never = tempfile::tempdir().expect("a folder");
     let cost = RestartCost {
         in_progress: 0,

@@ -246,8 +246,7 @@ impl ForgeService for Fake {
         Ok(ForgeListResponse::new(forges))
     }
 
-    /// The first `gh` among its forges, as a daemon that lists none finds
-    /// it.
+    /// The first `gh` among its forges.
     #[expect(
         clippy::unused_async_trait_impl,
         reason = "the trait's method returns a future; a scripted answer has nothing to await"

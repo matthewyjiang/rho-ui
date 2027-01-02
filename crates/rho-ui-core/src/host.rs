@@ -1,11 +1,10 @@
 //! A machine's files and folders, read and made, its forge CLI, and a
 //! terminal's shell there, through its daemon's host calls (`rho/host/*`,
-//! `rho/fs/*`, `rho/forge/*`, rho 3.11 on; `rho/host/shell/*`, rho 3.12
-//! on), whichever way rho-ui
-//! reaches that daemon: its local socket, ssh, or `rho-ui serve`. Each call
-//! is one request on the connection already open; what is too big for one
-//! answer comes on a host stream, which [`Host`] reads to its end and
-//! closes if its caller stops waiting.
+//! `rho/fs/*`, `rho/forge/*`), whichever way rho-ui reaches that daemon: its
+//! local socket, ssh, or `rho-ui serve`. Each call is one request on the
+//! connection already open; what is too big for one answer comes on a host
+//! stream, which [`Host`] reads to its end and closes if its caller stops
+//! waiting.
 //!
 //! A path a host call names travels as text, so a path that isn't UTF-8
 //! can't be asked about. Paths are spelled as the daemon's machine spells
@@ -27,8 +26,8 @@ use base64::Engine as _;
 use futures::channel::oneshot;
 use rho_protocol::{
     methods::{self, Method},
-    Client, ClientEnvironment, ClientError, DaemonFeature, FrameError, FsIsFileParams,
-    FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead, FsReadContent, FsReadParams,
+    Client, ClientEnvironment, ClientError, FrameError, FsIsFileParams, FsLookParams,
+    FsLookResponse, FsMakeFolderParams, FsRead, FsReadContent, FsReadParams,
     FsRemoveEmptyFolderParams, FsWrite, FsWriteOver, FsWriteParams, HostInfo, HostInfoParams,
     HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
     FS_READ_INLINE_MAX_BYTES,
@@ -226,10 +225,10 @@ struct Streamed {
     truncated: bool,
 }
 
-/// The machine `client`'s daemon runs on: from the hello's answer where
-/// the hello asked for it (rho 3.12, over a bridge), else asked with
-/// `rho/host/info` (rho 3.11), which the daemon must answer within
-/// `limit`. Every ask goes through here. Call it on the I/O runtime.
+/// The machine `client`'s daemon runs on: from the hello's answer where the
+/// hello asked for it, over a bridge, else asked with `rho/host/info`, which
+/// the daemon must answer within `limit`. Every ask goes through here. Call it
+/// on the I/O runtime.
 ///
 /// # Errors
 ///
@@ -253,25 +252,6 @@ pub(crate) async fn machine_info(
             ))
         })?
         .map_err(DaemonError::from)
-}
-
-/// The machine `client`'s daemon runs on, as [`machine_info`] gives it;
-/// `None` from a daemon before rho 3.11, which serves no host calls. What
-/// a connection reads its sessions' environment from, over a bridge and
-/// on this machine alike.
-///
-/// # Errors
-///
-/// As [`machine_info`].
-pub(crate) async fn served_machine_info(
-    client: &Client,
-    limit: Duration,
-) -> Result<Option<HostInfo>, DaemonError> {
-    if client.daemon_features().contains(&DaemonFeature::Host) {
-        machine_info(client, limit).await.map(Some)
-    } else {
-        Ok(None)
-    }
 }
 
 /// The environment the sessions of a daemon on this machine run in:
@@ -335,8 +315,7 @@ pub(crate) fn served_environment(
 }
 
 impl Host {
-    /// The host calls of the daemon `client` reaches, for one that serves
-    /// them ([`crate::DaemonInfo::serves_host`]).
+    /// The host calls of the daemon `client` reaches.
     pub(crate) fn new(client: &Arc<Client>) -> Self {
         Self {
             client: Arc::clone(client),
@@ -344,11 +323,10 @@ impl Host {
         }
     }
 
-    /// What the machine is: its home, rho's home, and its login
-    /// environment (`machine_info`), at most once per connection. Free
-    /// where the hello's answer said it (rho 3.12, over a bridge); else
-    /// one `rho/host/info`, which the daemon must answer within a minute
-    /// (`MACHINE_DEADLINE`).
+    /// What the machine is: its home, rho's home, and its login environment
+    /// (`machine_info`), at most once per connection. Free where the hello's
+    /// answer said it, over a bridge; else one `rho/host/info`, which the
+    /// daemon must answer within a minute (`MACHINE_DEADLINE`).
     ///
     /// # Errors
     ///
@@ -508,8 +486,7 @@ impl Host {
     }
 
     /// Saves `text` as the whole file at `path`, from `folder` when
-    /// relative, if what is there is what `over` says. Call it only of a
-    /// daemon that serves it ([`crate::DaemonInfo::writes_files`]).
+    /// relative, if what is there is what `over` says.
     ///
     /// # Errors
     ///
@@ -702,16 +679,7 @@ impl Pieces {
             .client
             .request::<methods::HostStreamRead>(&params)
             .await?;
-        let needs_offset = self
-            .open
-            .client
-            .daemon_features()
-            .contains(&DaemonFeature::HostStreamQueuedReads);
-        if read
-            .offset
-            .map_or(needs_offset, |offset| offset != self.offset)
-            || (read.data.is_empty() && read.end.is_none())
-        {
+        if read.offset != Some(self.offset) || (read.data.is_empty() && read.end.is_none()) {
             return Err(HostError::Unknown);
         }
         if let Some(end) = read.end {
@@ -851,7 +819,7 @@ mod tests {
                 .await
                 .expect("the fake daemon answers through the bridge");
             bridge.swallow(HOST_INFO);
-            let host = daemon.host().expect("a daemon that serves host calls");
+            let host = daemon.host();
             match host.info_within(Duration::from_secs(1)).await {
                 Err(super::HostError::Daemon(DaemonError::Unreachable(why))) => {
                     assert_eq!(why, "Rho didn't say which machine it runs on within 1 s");

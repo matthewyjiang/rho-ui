@@ -32,8 +32,8 @@ pub struct Terminal {
     exited: bool,
     number: usize,
     folder: String,
-    id: Option<String>,
-    opened_at: Option<u64>,
+    id: String,
+    opened_at: u64,
     program: Mutex<Option<String>>,
     input: Mutex<Option<Arc<ShellInput>>>,
     replies: Arc<Mutex<Option<ShellInput>>>,
@@ -84,8 +84,7 @@ impl Client {
 
     /// Whether the current connection can start shells here.
     pub fn can_open_terminal(&self, machine: &str, session: &str) -> bool {
-        self.daemon(machine).is_ok_and(|d| d.shells().is_some())
-            && self.terminal_folder(machine, session).is_some()
+        self.daemon(machine).is_ok() && self.terminal_folder(machine, session).is_some()
     }
 
     /// The most recently selected terminal is last.
@@ -111,14 +110,10 @@ impl Client {
     ) -> Result<Vec<Arc<Terminal>>, String> {
         let link = self.inner.machine(machine).map_err(|e| e.to_string())?;
         let daemon = link.daemon(machine).map_err(|e| e.to_string())?;
-        let shells = daemon.shells().ok_or("Shells unavailable")?;
-        if !shells.keeps_shells() {
-            return Ok(self.terminals(machine, session));
-        }
         let folder = self
             .terminal_folder(machine, session)
             .ok_or("Session unavailable")?;
-        let mut listed = shells.list().await.map_err(|e| e.to_string())?;
+        let mut listed = (daemon.shells().list().await).map_err(|e| e.to_string())?;
         listed.sort_by_key(|s| {
             (
                 s.cwd.as_str() != folder,
@@ -131,10 +126,7 @@ impl Client {
             .into_iter()
             .enumerate()
             .map(|(index, entry)| {
-                if let Some(t) = terminals
-                    .iter()
-                    .find(|t| t.id.as_ref() == Some(&entry.shell.id))
-                {
+                if let Some(t) = terminals.iter().find(|t| t.id == entry.shell.id) {
                     *lock(&t.program) = entry.program;
                     return Arc::clone(t);
                 }
@@ -143,11 +135,11 @@ impl Client {
                     session,
                     entry.cwd.to_string(),
                     (entry.shell.columns, entry.shell.rows),
+                    entry.shell.id,
+                    entry.opened_at,
                 );
                 t.number += index;
                 t.exited = entry.end.is_some();
-                t.id = Some(entry.shell.id);
-                t.opened_at = Some(entry.opened_at);
                 *lock(&t.program) = entry.program;
                 Arc::new(t)
             })
@@ -193,9 +185,9 @@ impl Client {
             .ok_or("Session unavailable")?;
         let link = self.inner.machine(machine).map_err(|e| e.to_string())?;
         let (daemon, lease) = link.daemon_for_write(machine).map_err(|e| e.to_string())?;
-        let shells = daemon.shells().ok_or("Shells unavailable")?;
         let size = (size.0.max(2), size.1.max(1));
-        let (shell, window) = shells
+        let (shell, window) = daemon
+            .shells()
             .open_kept(
                 std::path::Path::new(&folder),
                 "xterm-256color",
@@ -204,16 +196,11 @@ impl Client {
             )
             .await
             .map_err(|e| e.to_string())?;
-        let mut terminal = Terminal::new(&link, session, folder, size);
-        if let Some(window) = window {
-            terminal.id = Some(window.id);
-            terminal.opened_at = Some(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            );
-        }
+        let opened_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let terminal = Terminal::new(&link, session, folder, size, window.id, opened_at);
         *lock(&terminal.input) = Some(Arc::new(shell.input.clone()));
         let terminal = Arc::new(terminal);
         self.start_reader(&terminal, Some((shell, lease)));
@@ -262,13 +249,12 @@ impl Client {
     /// # Errors
     /// A failed end leaves the shell in the list.
     pub async fn close_terminal(&self, terminal: &Arc<Terminal>) -> Result<(), String> {
-        if let Some(id) = &terminal.id {
-            let link = terminal.machine.upgrade().ok_or("Machine unavailable")?;
+        let link = terminal.machine.upgrade().ok_or("Machine unavailable")?;
+        {
             let (daemon, _lease) = link.daemon_for_write(&link.id).map_err(|e| e.to_string())?;
             daemon
                 .shells()
-                .ok_or("Shells unavailable")?
-                .end(id.clone())
+                .end(terminal.id.clone())
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -279,9 +265,7 @@ impl Client {
         } else {
             terminal.end();
         }
-        if let Some(link) = terminal.machine.upgrade() {
-            lock(&link.terminals).retain(|t| !Arc::ptr_eq(t, terminal));
-        }
+        lock(&link.terminals).retain(|t| !Arc::ptr_eq(t, terminal));
         Ok(())
     }
 }
@@ -292,6 +276,8 @@ impl Terminal {
         session: &str,
         folder: String,
         (columns, rows): (u16, u16),
+        id: String,
+        opened_at: u64,
     ) -> Self {
         let number = lock(&link.terminals)
             .iter()
@@ -306,8 +292,8 @@ impl Terminal {
             exited: false,
             number,
             folder,
-            id: None,
-            opened_at: None,
+            id,
+            opened_at,
             program: Mutex::default(),
             stop_reader: std::sync::OnceLock::new(),
             input: Mutex::default(),
@@ -326,12 +312,12 @@ impl Terminal {
     pub fn folder(&self) -> &str {
         &self.folder
     }
-    /// The time a kept shell started, in Unix seconds.
-    pub fn opened_at(&self) -> Option<u64> {
+    /// The time this shell started, in Unix seconds.
+    pub fn opened_at(&self) -> u64 {
         self.opened_at
     }
 
-    /// The foreground program of a running kept shell, as the machine last
+    /// The foreground program of a running shell, as the machine last
     /// listed it. Some machines can't name it.
     pub fn listed_program(&self) -> Option<String> {
         lock(&self.program).clone().filter(|_| !self.ended())
@@ -347,7 +333,7 @@ impl Terminal {
         self.finished.send_replace(true);
         self.changed.send_replace(());
     }
-    /// A kept shell can lose input without ending. See [`Self::changes`].
+    /// A shell can lose input without ending. See [`Self::changes`].
     pub fn attached(&self) -> bool {
         lock(&self.input).is_some()
     }
@@ -375,29 +361,18 @@ impl Terminal {
     /// # Errors
     /// If the machine cannot verify the current job, do not close the shell.
     pub async fn check_foreground(&self) -> Result<ShellForeground, String> {
-        let Some(id) = self.id.as_ref() else {
-            return Ok(ShellForeground::Running(self.foreground().await));
-        };
         let link = self.machine.upgrade().ok_or("Machine unavailable")?;
         let daemon = link.daemon(&link.id).map_err(|e| e.to_string())?;
         Ok(daemon
             .shells()
-            .ok_or("Shells unavailable")?
             .list()
             .await
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|s| s.shell.id == *id && s.end.is_none())
+            .find(|s| s.shell.id == self.id && s.end.is_none())
             .map_or(ShellForeground::Gone, |s| {
                 ShellForeground::Running(s.program)
             }))
-    }
-    /// The program at the terminal, when the daemon can tell.
-    pub async fn foreground(&self) -> Option<String> {
-        let Some(ask) = lock(&self.control).as_ref().map(ShellControl::foreground) else {
-            return lock(&self.program).clone();
-        };
-        ask.await
     }
     /// Resize only when the settled cell count changes.
     pub fn resize(&self, columns: u16, rows: u16) {

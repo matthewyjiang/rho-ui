@@ -27,8 +27,7 @@ use rho_ui_core::{
     RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
     SessionContextReport, SessionHooksReport, SessionId, SessionListing, SessionMark,
     SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
-    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -759,33 +758,6 @@ fn cancel_withdraws_the_approval_and_ends_the_turn() {
         until(&mut events, &mut session, |s| !s.state().is_busy()).await;
         assert_eq!(session.state(), &RunState::Cancelled);
         assert_eq!(session.inputs(), []);
-    });
-}
-
-/// A worktree's report names the session it was added for, which the
-/// prune's own answer leaves out, and none for a job the daemon no longer
-/// lists.
-#[test]
-fn checked_worktrees_name_their_sessions() {
-    let fake = FakeDaemon::start(Script::default());
-    fake.add_session_worktree(Some("s1"), "rho/one", WorktreeVerdict::Dirty);
-    fake.add_session_worktree(None, "rho/gone", WorktreeVerdict::Dirty);
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let sessions: Vec<_> = daemon
-            .check_worktrees()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|worktree| (worktree.worktree.branch, worktree.session))
-            .collect();
-        assert_eq!(
-            sessions,
-            [
-                ("rho/gone".to_owned(), None),
-                ("rho/one".to_owned(), Some(SessionId::from("s1"))),
-            ]
-        );
     });
 }
 

@@ -26,8 +26,12 @@ use rho_ui_core::{
 };
 
 use super::{
-    actions::OtherStep, changes::grouped, link::Unlinking, quiet, scroll::TABS_CONTEXT, PrTab,
-    PullRequestSurface,
+    actions::{other_steps, OtherStep},
+    changes::grouped,
+    link::Unlinking,
+    quiet,
+    scroll::TABS_CONTEXT,
+    PrTab, PullRequestSurface,
 };
 use crate::design::{space, CONTENT_WIDTH};
 use crate::{
@@ -160,7 +164,7 @@ impl PullRequestSurface {
         let head = detail
             .map(|detail| detail.head.clone())
             .filter(|head| !head.is_empty());
-        let steps = detail.map_or_default(|detail| self.other_steps(detail, cx));
+        let steps = detail.map_or_default(other_steps);
         let is_acting = self.is_acting();
         let is_drafting =
             self.pr().and_then(|pr| pr.acting.running()) == Some(&ForgePullRequestAction::Draft);

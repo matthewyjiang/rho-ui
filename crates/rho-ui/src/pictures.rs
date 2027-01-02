@@ -175,8 +175,7 @@ pub(crate) enum Load {
     Reading,
     Read(ImagePreview),
     /// It can't be shown, and why: the file isn't an image rho-ui shows, its
-    /// address is of another kind, rho refuses it, or the machine's rho is
-    /// too old to read it.
+    /// address is of another kind, or rho refuses it.
     Failed(SharedString),
     /// It couldn't be read, and why: it isn't there yet, the machine or
     /// the web didn't answer, or the web answered with no image rho-ui
@@ -514,8 +513,7 @@ async fn fetch(
 ) -> (Load, Option<u64>) {
     let host = match host {
         Ok(host) => host,
-        Err(why @ NoHost::Older { .. }) => return (Load::Failed(why.to_string().into()), Some(0)),
-        Err(why @ NoHost::Unconnected) => return (Load::Unread(why.to_string().into()), Some(0)),
+        Err(why) => return (Load::Unread(why.to_string().into()), Some(0)),
     };
     let gh = match &site.signing {
         Signing::With(gh) => Some(gh.as_path()),

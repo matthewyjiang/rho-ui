@@ -272,7 +272,6 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
 #[test]
 fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
     let local = FakeDaemon::start(Script {
-        host: HostMethods::Served,
         ..Script::default()
     });
     local.vouch_on_socket();
