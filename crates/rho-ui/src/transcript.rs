@@ -30,6 +30,7 @@ mod message_actions;
 pub(crate) use message_actions::ChatAction;
 type MessageHandler = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 mod child_card;
+mod code_actions;
 pub(crate) mod find;
 mod finished;
 mod handoff;
@@ -59,10 +60,11 @@ mod viewport;
 mod web_icons;
 
 pub(crate) use chat::Chat;
+pub(crate) use code_actions::code_actions;
 use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
-pub(crate) use turn_rail::{draws_surface, surface_entry, Beside, Goal, RailSource, Way};
+pub(crate) use turn_rail::{draws_surface, surface_entry, Beside, Goal, Landed, RailSource, Way};
 pub(crate) use viewport::Viewport;
 pub(crate) use web_icons::link_icon;
 
@@ -76,11 +78,11 @@ use std::{
 };
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     attachment::Attachment,
     bubble::{Bubble, BubbleVariant},
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
@@ -310,68 +312,6 @@ pub(crate) fn bubble_line(cx: &App) -> Pixels {
 /// How long a copy button shows a check after it copies, as Kit's own
 /// `Clipboard` does.
 pub(crate) const COPIED_FOR: Duration = Duration::from_secs(2);
-
-/// A code block's corner in a message or card: its language, and a button
-/// that copies its code. Kit drops its own language name once a block has
-/// actions, so this sets it, as Kit does.
-pub(crate) fn code_actions(
-    block: &CodeBlock,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let copied = window.use_keyed_state("copy-code-copied", cx, |_, _| false);
-    let shows_check = *copied.read(cx);
-    let code = block.code();
-    // Not Kit's `Clipboard`: that is a ghost button, whose hover is the
-    // theme's accent, the color Kit fills a code block with, so hovering it
-    // showed nothing. This is its button and behavior, with a hover the
-    // block shows.
-    let hover = cx.theme().secondary_active;
-    let copy = Button::new("copy-code")
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .foreground(cx.theme().secondary_foreground)
-                .hover(hover)
-                .active(hover),
-        )
-        .xsmall()
-        .icon(if shows_check {
-            Lucide::Check
-        } else {
-            Lucide::Copy
-        })
-        .tooltip("Copy code")
-        .accessibility_label("Copy code")
-        .when(!shows_check, |button| {
-            button.on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                copied.update(cx, |copied, cx| {
-                    *copied = true;
-                    cx.notify();
-                });
-                let copied = copied.clone();
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(COPIED_FOR).await;
-                    copied.update(cx, |copied, cx| {
-                        *copied = false;
-                        cx.notify();
-                    });
-                })
-                .detach();
-            })
-        });
-    h_flex()
-        .gap_1()
-        .children(block.lang().filter(|lang| !lang.is_empty()).map(|lang| {
-            div()
-                .font_family(cx.theme().font_family.clone())
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(lang)
-        }))
-        .child(copy)
-}
 
 /// The ⋯ button of `kind` message `ix`, whose menu holds Copy and its `moves`,
 /// and the time it `arrived`. Both show once `reach`'s row is reached for, and
@@ -2003,6 +1943,7 @@ impl Transcript {
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
                         departure: self.departure(message),
+                        landed: self.landed_on(message),
                         offer: offer.as_ref(),
                         videos: self.shown_videos(*entry, part),
                         text: self.text(*entry, part),
@@ -2210,6 +2151,7 @@ fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> Any
 /// What a message row draws besides its entry.
 struct Shown<'a> {
     departure: Option<motion::Departure>,
+    landed: Option<Landed>,
     /// The moves it offers, if any.
     offer: Option<&'a Offer<'a>>,
     videos: Option<&'a video::Source>,
@@ -2384,6 +2326,7 @@ fn reply_part(
         attachments: _,
         gap: _,
         departure: _,
+        landed,
         search,
         pictures,
         links,
@@ -2394,6 +2337,7 @@ fn reply_part(
     // The gap Kit would leave after the part's last block, were the reply
     // one text.
     let gap = style.paragraph_gap;
+    let below = (!ends_message).then_some(gap);
     let id = match part {
         0 => format!("reply-{ix}"),
         part => format!("reply-{ix}-{part}"),
@@ -2410,6 +2354,8 @@ fn reply_part(
         .id(SharedString::from(format!("{id}-text")))
         .test_support()
         .min_w_0()
+        .relative()
+        .children(landed.map(|landed| landed.behind(prose_share(room), (part, below), cx)))
         .children(text.map(|text| div().w(relative(prose_share(room))).child(text)));
     // The part they are on: the first, beside its first line, or on a phone's
     // page the last, under its text.
@@ -2429,7 +2375,10 @@ fn reply_part(
             .when(!ends_message, |this| this.pb(gap))
             .child(text)
             .when_some(more, |this, more| {
-                this.mb(-REACH_LINE_IN_GAP).child(reach_line(more))
+                // Clear of the color behind a marked reply.
+                let line =
+                    reach_line(more).when(landed.is_some(), |it| it.relative().top(space::PART));
+                this.mb(-REACH_LINE_IN_GAP).child(line)
             });
         return reach.row(id, row).into_any_element();
     }
@@ -2596,7 +2545,9 @@ fn render_message(
             let body = text
                 .map(|bubble| {
                     let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
-                    motion::bubble(bubble, BubbleVariant::Muted, shown.departure, cx)
+                    let variant = BubbleVariant::Muted;
+                    let bubble = Landed::bubble(shown.landed, bubble, variant, cx);
+                    motion::bubble(bubble, variant, shown.departure, cx)
                 })
                 .or_else(|| {
                     controls.as_ref()?;

@@ -66,7 +66,7 @@ impl Kind {
         }
     }
 
-    fn of(what: &Shared) -> Self {
+    pub(super) fn of(what: &Shared) -> Self {
         match what {
             Shared::Page { .. } => Self::Links,
             Shared::PullRequest { .. } => Self::PullRequests,

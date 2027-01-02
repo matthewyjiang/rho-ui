@@ -15,6 +15,7 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDate, Utc};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     input::{InputEvent, InputState},
     menu::PopupMenu,
@@ -29,14 +30,14 @@ use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Voice};
 use web_time::Instant;
 
 use self::lines::{Item, Kind, Line, RowId, Shown, Way};
-use super::{RightPanel, Surface, Tab, TabKey, TabLinks};
+use super::{PanelLayout, RightPanel, Surface, Tab, TabKey, TabLinks};
 use crate::{
     attachments::Preview,
     copy_image::CopyImage,
     held_menu::HeldMenu,
     lightbox::{self, Picture},
     machines::{Place, SessionKey},
-    motion,
+    menus, motion,
     pictures::{Load, Pictures, Slot},
     pull_requests::PullRequests,
     row_keys::{RowCursor, RowKey},
@@ -84,6 +85,8 @@ pub(super) struct SharedSurface {
     is_stale: bool,
     scroll: ListState,
     cursor: RowCursor<RowId>,
+    /// What the chat is on its way to, as older messages have to come first.
+    going: Option<Item>,
     menu: Entity<HeldMenu>,
     /// Draws the tab again as the session changes.
     watch: Option<Subscription>,
@@ -174,6 +177,7 @@ impl SharedSurface {
             scroll: ListState::new(0, ListAlignment::Top, Pixels::ZERO)
                 .with_uniform_item_height(cx.theme().font_size * 3.25),
             cursor: RowCursor::new(cx),
+            going: None,
             menu: cx.new(|_| HeldMenu::default()),
             watch: Self::watch(view, cx),
             _events: events,
@@ -182,7 +186,10 @@ impl SharedSurface {
 
     fn watch(view: &WeakEntity<SessionView>, cx: &mut Context<'_, Self>) -> Option<Subscription> {
         let view = view.upgrade()?;
-        Some(cx.observe(&view, |_, _, cx| cx.notify()))
+        Some(cx.observe(&view, |this, _, cx| {
+            this.arrive(cx);
+            cx.notify();
+        }))
     }
 
     /// Follows `view`, the session's view now: one made again for the
@@ -195,6 +202,7 @@ impl SharedSurface {
             self.list = SharedList::new(Voice::Replies);
             self.older = Older::Waiting;
             self.is_stale = true;
+            self.going = None;
             cx.notify();
         }
         self.pictures.update(cx, Pictures::retry);
@@ -471,12 +479,74 @@ impl SharedSurface {
                 url
             }
             Shared::Picture { src: path } | Shared::Video { path } => path,
-            Shared::Pasted(_) => return menu,
+            Shared::Pasted(_) => "",
         };
+        if let Some(view) = self.links.view(cx) {
+            menu = view.update(cx, |view, cx| view.address_menu(address, menu, cx));
+        }
+        let (surface, item) = (cx.weak_entity(), item.clone());
+        let show = menus::action("Show in chat", Lucide::MessageSquare);
+        menu.separator().item(show.on_click(move |_, window, cx| {
+            let _ = surface.update(cx, |this, cx| {
+                if !this.goes_to(&item.key) {
+                    this.show_in_chat(&item, window, cx);
+                }
+            });
+        }))
+    }
+
+    /// Has the chat go to the message that shared `item` last, or calls that
+    /// off while it is on its way there.
+    fn show_in_chat(&mut self, item: &Item, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.goes_to(&item.key) {
+            self.call_off(cx);
+            return;
+        }
         let Some(view) = self.links.view(cx) else {
-            return menu;
+            return;
         };
-        view.update(cx, |view, cx| view.address_menu(address, menu, cx))
+        self.going = Some(item.clone());
+        let at = item.shared.message.clone();
+        view.update(cx, |view, cx| view.show_message(at, window, cx));
+        self.arrive(cx);
+        cx.notify();
+    }
+
+    fn goes_to(&self, key: &SharedKey) -> bool {
+        self.going.as_ref().is_some_and(|item| item.key == *key)
+    }
+
+    /// Has the chat stay where it is; whether it was on its way.
+    fn call_off(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.going.take().is_none() {
+            return false;
+        }
+        if let Some(view) = self.links.view(cx) {
+            view.update(cx, |view, cx| view.stay(cx));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Once the chat is where it was sent, a panel that lies over it shuts.
+    fn arrive(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let view = view.read(cx);
+        if view.is_on_its_way() {
+            return;
+        }
+        // The user may have called it off in the chat, or the messages
+        // didn't come.
+        let arrived = self
+            .going
+            .take()
+            .is_some_and(|item| view.session().entry_at(&item.shared.message).is_some());
+        // Another tab may have been picked since.
+        if arrived && PanelLayout::is_over(cx) && self.links.is_showing(Surface::Shared, cx) {
+            PanelLayout::toggle(cx);
+        }
     }
 
     fn toggle(&mut self, day: NaiveDate, cx: &mut Context<'_, Self>) {
@@ -572,6 +642,7 @@ impl SharedSurface {
                 self.reveal();
                 self.cursor.open_menu(window, cx);
             }
+            RowKey::Leave if self.call_off(cx) => {}
             RowKey::Leave if self.query.is_empty() => cx.propagate(),
             RowKey::Leave => self.search(window, cx).update(cx, |input, cx| {
                 input.clean(window, cx);
