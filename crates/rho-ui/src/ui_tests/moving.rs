@@ -124,7 +124,23 @@ fn a_row_moves_with_the_mouse() {
     assert_eq!(order(&mut ui, &ROWS), ROWS);
     ui.act(|window, cx| window.pointer_up(landing.center(), MouseButton::Left, cx));
 
-    let at = drag(&mut ui, PLAIN, -height * 2.);
+    // A quick flick can deliver just one move between the press and release.
+    ui.act(|window, cx| window.hover(PLAIN, cx));
+    ui.settle();
+    assert!(shows(&mut ui, "session-card"));
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
+    let before = ui.bounds_of(FAR).top();
+    let from = ui.bounds_of(PLAIN).center();
+    let at = from - point(Pixels::ZERO, height * 2.);
+    ui.act(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    ui.act(|window, cx| window.pointer_move(at, Some(MouseButton::Left), cx));
+    assert!(shows(&mut ui, "lifted") && !shows(&mut ui, "session-card"));
+    assert_eq!(ui.bounds_of("landing"), landing);
+    assert_eq!(
+        ui.bounds_of(FAR).top(),
+        before,
+        "the neighbour starts where it was"
+    );
     release(&mut ui, at);
     let moved = [TOP, PLAIN, FAR, LOW];
     assert_eq!(order(&mut ui, &ROWS), moved);
@@ -162,6 +178,12 @@ fn a_row_of_an_older_rho_says_it_cant_move() {
     let height = ui.bounds_of(FAR).size.height;
     let at = drag(&mut ui, PLAIN, -height * 2.);
     assert!(shows(&mut ui, "lifted-note"));
+    // Held at the list's end, the row stops there and its note goes on.
+    let end = point(at.x, ui.bounds_of("session-list").bottom());
+    ui.act(|window, cx| window.pointer_move(end, Some(MouseButton::Left), cx));
+    ui.wait_until("the note at the end", |window, _, _| {
+        is_visible(window, "lifted-note")
+    });
     shots(&mut ui, "dragged");
     let landing = ui.bounds_of("landing");
     release(&mut ui, at);
@@ -283,6 +305,24 @@ fn the_keyboard_moves_the_highlighted_row() {
     ui.wait_for_daemon("it unpinned", |fake| {
         matches!(fake.mark("plain"), Some(SessionMark::Kept { .. }))
     });
+}
+
+/// A row let go slides on into its place as the next one is taken.
+#[test]
+fn a_dropped_row_settles_while_another_is_dragged() {
+    let mut ui = start("moving-next", Script::default());
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
+    let height = ui.bounds_of(TOP).size.height;
+    let at = drag(&mut ui, TOP, height * 0.8);
+    ui.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    let dropped = ui.bounds_of(TOP).top();
+    drag(&mut ui, PLAIN, px(12.));
+    assert!(shows(&mut ui, "lifted"));
+    let sliding = ui.bounds_of(TOP).top();
+    ui.settle();
+    let home = ui.bounds_of(TOP).top();
+    assert_ne!(dropped, home, "let go off its place");
+    assert_ne!(sliding, home, "still on its way");
 }
 
 /// A row held at the end of a list longer than its view scrolls it, but one

@@ -287,7 +287,7 @@ impl SidebarView {
                     .children(self.faces.of(&row.element_id))
             })
             .child(inner);
-        let inner = self.liftable(inner, row);
+        let inner = self.liftable(inner, row, cx);
         self.row_frame(row, lines.height(), state, words, inner, cx)
     }
 
