@@ -3,7 +3,7 @@ use std::time::Duration;
 use nsh_base::{button, input, theme};
 use nsh_core::{prelude::*, time};
 
-use crate::design::{BODY, Icon, SIBLING, chat_fill, icon, ink, on_primary, quiet};
+use crate::design::{BODY, Icon, SIBLING, chat_fill, grown, grown_icon, ink, on_primary, quiet};
 use crate::session::Open;
 
 // NSH's editor uses 300 ms for a double tap. Don't let the second tap cancel the send.
@@ -22,11 +22,12 @@ pub(super) fn compact(open: Open) -> bool {
         (h.0.get() + px(24.)).min(px(144.)).max(editor_min())
     });
     keyboard_height() > px(0.)
-        && available(open) < header_height() + px(22. + 48.) + natural + px(88.) * font_scale()
+        && available(open)
+            < header_height() + px(22.) + grown(48.) + natural + px(88.) * font_scale()
 }
 
 fn editor_min() -> Points {
-    px(48.).max(px(22.) * font_scale())
+    grown(48.)
 }
 
 fn available(open: Open) -> Points {
@@ -46,7 +47,7 @@ fn editor_budget(open: Open) -> Points {
 }
 
 pub(super) fn hide_header(open: Open) -> bool {
-    compact(open) && editor_budget(open) < px(44.) + editor_min()
+    compact(open) && editor_budget(open) < grown(44.) + editor_min()
 }
 
 pub(crate) fn composer(open: Open, list: ElementRef, sessions: Owner) -> impl IntoElement {
@@ -124,15 +125,21 @@ pub(crate) fn compose(
         if !chat || box_width == px(0.) {
             return false;
         }
-        let controls = px(44. + 48.) + if eligible() { px(48.) } else { px(0.) };
+        let controls = grown(44. + 48. + if eligible() { 48. } else { 0. });
         metrics.get().width > box_width - controls - px(24.)
     });
     let short = move || open.is_some_and(compact);
     let editor_height = computed(move || {
         let mut limit = px(144.);
         if let Some(open) = open.filter(|_| short()) {
-            limit =
-                limit.min(editor_budget(open) - if hide_header(open) { px(0.) } else { px(44.) });
+            limit = limit.min(
+                editor_budget(open)
+                    - if hide_header(open) {
+                        px(0.)
+                    } else {
+                        grown(44.)
+                    },
+            );
         }
         (height.get() + px(24.)).min(limit).max(editor_min())
     });
@@ -241,7 +248,7 @@ pub(crate) fn compose(
                 .placeholder_color(|| color(quiet()))
                 .caret_color(|| color(ink()))
                 .test_id("composer")
-                .style_when(move || !expanded(), |s| s.flex_1().ml(px(44.)))
+                .style_when(move || !expanded(), |s| s.flex_1().ml(|| grown(44.)))
                 .h(move || editor_height.get())
                 .px(px(12.0))
                 .py(move || {
@@ -264,7 +271,7 @@ pub(crate) fn compose(
             view()
                 .flex_row()
                 .items_center()
-                .style_when(expanded, |s| s.pl(px(44.)))
+                .style_when(expanded, |s| s.pl(|| grown(44.)))
                 .child(when(eligible, move || {
                     crate::settings::picker(settings, focused, summary, editor, choose)
                 }))
@@ -285,14 +292,14 @@ pub(crate) fn compose(
                                 || (empty() && !stoppable())
                         })
                         .active(|s| s.opacity(0.8))
-                        .size(px(48.0))
+                        .size(|| grown(48.))
                         .items_center()
                         .justify_center()
                         .on_press(submit)
                         .child(
                             view()
-                                .size(px(if chat { 34. } else { 40. }))
-                                .rounded(px(if chat { 17. } else { 14. }))
+                                .size(move || grown(if chat { 34. } else { 40. }))
+                                .rounded(move || grown(if chat { 17. } else { 14. }))
                                 .items_center()
                                 .justify_center()
                                 .bg(move || {
@@ -320,7 +327,7 @@ pub(crate) fn compose(
                                     || {
                                         image(asset!("rows/circle-dashed.svg"))
                                             .absolute()
-                                            .size(px(22.))
+                                            .size(|| grown(22.))
                                             .tint_color(on_primary)
                                             .when(!reduce_motion(), |i| i.animate_spin())
                                     },
@@ -337,8 +344,8 @@ pub(crate) fn compose(
                                 .child(
                                     view()
                                         .absolute()
-                                        .size(px(if chat { 12. } else { 14. }))
-                                        .rounded(px(3.0))
+                                        .size(move || grown(if chat { 12. } else { 14. }))
+                                        .rounded(|| grown(3.))
                                         .bg(move || theme().background)
                                         .opacity(move || if stop() { 1.0 } else { 0.0_f32 })
                                         .when(!reduce_motion(), |v| {
@@ -361,7 +368,7 @@ pub(crate) fn compose(
                                         .when(!reduce_motion(), |v| {
                                             v.transition_opacity().duration(crate::design::SWAP_MS)
                                         })
-                                        .child(icon(
+                                        .child(grown_icon(
                                             Icon::Send,
                                             if chat { 20. } else { 22. },
                                             move || {

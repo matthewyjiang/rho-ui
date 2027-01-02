@@ -1,4 +1,4 @@
-use crate::design::{BODY, SIBLING, SMALL, ink, quiet};
+use crate::design::{BODY, Icon, SIBLING, SMALL, grown, grown_icon, ink, quiet};
 use crate::images::Attached;
 use nsh_base::{button, menu, menu_item, theme};
 use nsh_core::{
@@ -337,14 +337,10 @@ impl Attachments {
                     .focusable(false)
                     .disabled(locked)
                     .accessibility_label("Add attachment")
-                    .size(px(44.))
+                    .size(|| grown(44.))
                     .items_center()
                     .justify_center()
-                    .child(
-                        image(asset!("icons/plus.svg"))
-                            .size(px(20.))
-                            .tint_color(quiet),
-                    ),
+                    .child(grown_icon(Icon::Plus, 20., quiet)),
             )
             .child(choice(
                 Source::Library,

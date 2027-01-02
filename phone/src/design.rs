@@ -234,7 +234,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    fn asset(self) -> ImageAsset {
+    pub(crate) fn asset(self) -> ImageAsset {
         match self {
             Self::Reply => asset!("icons/reply.svg"),
             Self::Copy => asset!("icons/copy.svg"),
@@ -281,6 +281,60 @@ pub(crate) fn icon(
         .size(px(size))
         .flex_shrink_0()
         .tint_color(color)
+}
+
+/// `size` at normal text, in a row of controls 48 high that grows with its text.
+pub(crate) fn grown(size: f32) -> Points {
+    // A phone on its side is at most 440 high, and its keyboard takes half.
+    let around = if window().height < px(500.) {
+        px(0.)
+    } else {
+        px(26.)
+    };
+    px(48.).max(px(22.) * font_scale() + around) * (size / 48.)
+}
+
+/// [`icon`], [`grown`].
+pub(crate) fn grown_icon(
+    which: Icon,
+    size: f32,
+    color: impl Fn() -> AdaptiveColor + 'static,
+) -> impl IntoElement {
+    image(which.asset())
+        .size(move || grown(size))
+        .flex_shrink_0()
+        .tint_color(color)
+}
+
+/// A line that says what is going on or went wrong, its icon on the first line.
+pub(crate) fn notice(
+    glyph: nsh_core::element::ImageAsset,
+    tone: impl Fn() -> AdaptiveColor + Copy + 'static,
+    words: Text,
+) -> View {
+    view()
+        .flex_row()
+        .gap(|| SIBLING * font_scale().max(1.))
+        .py(SIBLING)
+        .child(
+            view()
+                .h(|| SMALL_LINE * font_scale())
+                .flex_shrink_0()
+                .justify_center()
+                .child(
+                    image(glyph)
+                        .size(|| px(16.) * font_scale().max(1.))
+                        .tint_color(tone),
+                ),
+        )
+        .child(
+            words
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(SMALL)
+                .line_height(SMALL_LINE)
+                .text_color(tone),
+        )
 }
 
 /// One focus change, not a transition on every edit or transcript update.

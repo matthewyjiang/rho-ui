@@ -130,9 +130,11 @@ jobs:
 
           def find(label):
               for _ in range(10):
-                  shell("uiautomator", "dump", "/sdcard/window.xml")
-                  xml = shell("cat", "/sdcard/window.xml")
-                  for node in ET.fromstring(xml).iter("node"):
+                  # There is no hierarchy while no window has the focus.
+                  xml, end, _ = shell("-tt", "uiautomator", "dump", "/dev/tty").partition("</hierarchy>")
+                  if not end:
+                      continue
+                  for node in ET.fromstring(xml + end).iter("node"):
                       if any(label in node.get(key, "") for key in ("text", "content-desc", "resource-id")):
                           return node
               raise AssertionError(f"Missing {label}")

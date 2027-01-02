@@ -3,7 +3,9 @@
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, icon, ink, on_primary, quiet};
+use crate::design::{
+    BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, grown, grown_icon, icon, ink, on_primary, quiet,
+};
 use crate::live::Live;
 #[derive(Clone, PartialEq)]
 pub enum Filter {
@@ -18,10 +20,13 @@ impl Filter {
     }
 }
 
-const HEIGHT: Points = px(48.0);
-
+/// The height of every control in the row.
 fn field_height() -> Points {
-    HEIGHT.max(px(22.) * font_scale() + px(26.))
+    grown(48.)
+}
+
+fn round() -> Points {
+    grown(24.)
 }
 
 pub fn controls(
@@ -82,7 +87,7 @@ pub fn controls(
                                             .gap(GROUP)
                                             .active(|s| s.opacity(0.7))
                                             .on_press(move || searching.set(true))
-                                            .child(icon(Icon::Search, 20.0, quiet))
+                                            .child(grown_icon(Icon::Search, 20., quiet))
                                             .child(
                                                 text(move || {
                                                     SharedString::from(
@@ -113,14 +118,14 @@ pub fn controls(
                             .child(
                                 button()
                                     .accessibility_label("New session")
-                                    .size(HEIGHT)
-                                    .rounded(HEIGHT * 0.5)
+                                    .size(field_height)
+                                    .rounded(round)
                                     .bg(|| theme().primary)
                                     .items_center()
                                     .justify_center()
                                     .active(|s| s.opacity(0.7))
                                     .on_press(new)
-                                    .child(icon(Icon::Edit, 22., on_primary)),
+                                    .child(grown_icon(Icon::Edit, 22., on_primary)),
                             )
                     }),
                 ),
@@ -132,7 +137,7 @@ fn card() -> View {
     view()
         .flex_row()
         .items_center()
-        .rounded(px(24.))
+        .rounded(round)
         .bg(chat_fill)
 }
 
@@ -144,11 +149,7 @@ fn clear(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
         .justify_center()
         .active(|s| s.opacity(0.7))
         .on_press(action)
-        .child(
-            image(asset!("icons/circle-x.svg"))
-                .size(px(17.0))
-                .tint_color(quiet),
-        )
+        .child(grown_icon(Icon::Failed, 17., quiet))
 }
 
 fn editor(
@@ -204,7 +205,7 @@ fn editor(
                         .items_center()
                         .pl(px(14.0))
                         .gap(GROUP)
-                        .child(icon(Icon::Search, 20.0, quiet))
+                        .child(grown_icon(Icon::Search, 20., quiet))
                         .child(
                             input()
                                 .element_ref(&field)
@@ -245,8 +246,8 @@ fn editor(
                 .child(
                     button()
                         .accessibility_label("Filter")
-                        .size(HEIGHT)
-                        .rounded(HEIGHT * 0.5)
+                        .size(field_height)
+                        .rounded(round)
                         .bg(chat_fill)
                         .items_center()
                         .justify_center()
@@ -257,15 +258,17 @@ fn editor(
                         })
                         .child(
                             image(asset!("search/list-filter.svg"))
-                                .size(px(20.))
+                                .size(|| grown(20.))
                                 .tint_color(ink),
                         ),
                 )
                 .child(
                     button()
                         .accessibility_label("Cancel")
-                        .min_h(HEIGHT)
-                        .min_w(px(44.0))
+                        .min_h(field_height)
+                        .px(|| grown(16.))
+                        .rounded(round)
+                        .bg(chat_fill)
                         .justify_center()
                         .active(|s| s.opacity(0.7))
                         .on_press(move || {
