@@ -285,6 +285,8 @@ impl FilesSurface {
                 })
                 .collect::<Vec<_>>()
         });
+        // Raw GPUI: Kit's `List` makes an entry for every row, and looks a row
+        // up by going through them, for up to every file of the folder.
         let rows = uniform_list("files-found-rows", self.find.files.len(), rows)
             .track_scroll(&self.find.scroll)
             .size_full()
