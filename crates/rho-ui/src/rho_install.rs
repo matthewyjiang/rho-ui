@@ -20,6 +20,8 @@
 //! that refused rho-ui for being older is asked again after a failed
 //! lookup: it names no version to keep the failure with.
 
+mod said;
+
 use std::{collections::BTreeMap, time::Duration};
 
 use futures::channel::mpsc;
@@ -28,16 +30,16 @@ use web_time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert, button::Button, clipboard::Clipboard, h_flex, spinner::Spinner, v_flex,
-    ActiveTheme as _, IconName, Sizable as _, Size,
+    alert::Alert, button::Button, h_flex, spinner::Spinner, v_flex, ActiveTheme as _, IconName,
+    Sizable as _, Size,
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    ParentElement as _, SharedString, Styled as _, Task,
 };
 use rho_ui_core::{
-    platform, DaemonError, DaemonTarget, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall,
-    Unscripted, Update,
+    platform, DaemonError, DaemonTarget, DaemonUpdate, PendingUpgrade, ReleaseChannel, RhoCheck,
+    RhoInstall, RhoSwitch, Unscripted, Update,
 };
 
 use crate::{
@@ -45,6 +47,8 @@ use crate::{
     machines::{MachineId, MachineStatus, Machines},
     workspaces::tilde,
 };
+
+pub(crate) use said::{last_lines, render_by_hand, render_said};
 
 /// How long a check that found rho stays fresh. Each check asks GitHub's
 /// API once, which allows 60 unauthenticated requests an hour from one
@@ -56,7 +60,10 @@ const CHECK_EVERY: Duration = Duration::from_hours(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     Install,
-    Update,
+    /// Its update, or the `switch` to other releases.
+    Update {
+        switch: Option<ReleaseChannel>,
+    },
 }
 
 /// What is known of one machine's rho.
@@ -321,7 +328,10 @@ impl Installs {
     /// runs aside to update it, from rho 3.10, and the daemon restarts as
     /// on Unix.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
-        self.states.get(machine) == Some(&State::Changing(Change::Update))
+        matches!(
+            self.states.get(machine),
+            Some(State::Changing(Change::Update { .. }))
+        )
     }
 
     /// Whether rho-ui is installing or updating `machine`'s rho. One
@@ -441,9 +451,43 @@ impl Installs {
     }
 
     /// Updates `machine`'s rho; its daemon upgrades in place once nothing
-    /// would be cut short.
+    /// would be cut short. After a switch that failed, switches it again.
     pub(crate) fn update(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        self.change(machine, Change::Update, cx);
+        let change = match self.states.get(machine) {
+            Some(State::Failed {
+                change: change @ Change::Update { .. },
+                ..
+            }) => *change,
+            _ => Change::Update { switch: None },
+        };
+        self.change(machine, change, cx);
+    }
+
+    /// Switches `machine`'s rho to the releases of `to`, as an update,
+    /// through its daemon, which saves the choice once it is done.
+    pub(crate) fn switch(
+        &mut self,
+        machine: &MachineId,
+        to: ReleaseChannel,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change(machine, Change::Update { switch: Some(to) }, cx);
+    }
+
+    /// What switching `machine`'s rho to the releases of `to` would do.
+    pub(crate) fn check_switch(
+        &self,
+        machine: &MachineId,
+        to: ReleaseChannel,
+        cx: &App,
+    ) -> LocalBoxFuture<'static, Result<RhoSwitch, DaemonError>> {
+        match (self.rho(machine, cx), self.bridge(machine, cx)) {
+            (Some(rho), _) => async move { rho.check_switch(to).await }.boxed_local(),
+            (None, Some(bridge)) => {
+                rho_ui_core::check_switch_through_bridge(bridge, to).boxed_local()
+            }
+            (None, None) => futures::future::ready(Ok(RhoSwitch::TooOld)).boxed_local(),
+        }
     }
 
     /// Records the upgrade `machine`'s daemon waits to run, from its
@@ -553,13 +597,13 @@ impl Installs {
                 (Change::Install, Some(rho), _) => {
                     async move { rho.install().await.map(|()| Changed::MOVED) }.boxed_local()
                 }
-                (Change::Update, Some(rho), _) => async move {
-                    let update = rho.update(sender).await?;
+                (Change::Update { switch }, Some(rho), _) => async move {
+                    let update = rho.update(switch, sender).await?;
                     Ok(update.as_ref().map_or(Changed::MOVED, Changed::by_daemon))
                 }
                 .boxed_local(),
-                (Change::Update, None, Some(bridge)) => async move {
-                    let update = rho_ui_core::update_through_bridge(bridge, sender).await?;
+                (Change::Update { switch }, None, Some(bridge)) => async move {
+                    let update = rho_ui_core::update_through_bridge(bridge, switch, sender).await?;
                     Ok(Changed::by_daemon(&update))
                 }
                 .boxed_local(),
@@ -646,7 +690,7 @@ impl Installs {
                 if moved {
                     cx.emit(match change {
                         Change::Install => InstallsEvent::Installed(machine.clone()),
-                        Change::Update => InstallsEvent::Updated(machine.clone(), waits),
+                        Change::Update { .. } => InstallsEvent::Updated(machine.clone(), waits),
                     });
                 }
                 if !found {
@@ -895,77 +939,6 @@ pub(crate) fn render_check_failed(
         )
 }
 
-/// The newest line an update of `machine`'s rho `said`, on one line, among
-/// what `place` names.
-pub(crate) fn render_said(
-    place: &str,
-    machine: &MachineId,
-    said: &SharedString,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    div()
-        .id(SharedString::from(format!("{place}-progress-{machine}")))
-        .test_support()
-        .aria_label(said.clone())
-        .w_full()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .font_family(cx.theme().mono_font_family.clone())
-        .truncate()
-        .child(said.clone())
-}
-
-/// That `command` updates rho on `machine` in a terminal there, with Copy,
-/// named `copy` for assistive technology.
-pub(crate) fn render_by_hand(
-    machine: &MachineId,
-    command: &SharedString,
-    copy: SharedString,
-    cx: &App,
-) -> Div {
-    v_flex()
-        .gap(space::PART)
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child("Update it in a terminal there:")
-        .child(render_command(machine, command, copy, cx))
-}
-
-/// `command`, which updates rho in a terminal, with a button to copy it,
-/// named `copy` for assistive technology.
-fn render_command(
-    machine: &MachineId,
-    command: &SharedString,
-    copy: SharedString,
-    cx: &App,
-) -> impl IntoElement {
-    h_flex()
-        .gap_1()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(command.clone()),
-        )
-        .child(
-            Clipboard::new(SharedString::from(format!("copy-rho-update-{machine}")))
-                .value(command.clone())
-                .tooltip("Copy")
-                .accessibility_label(copy),
-        )
-}
-
-/// The last lines of a long error, as an install script's output is: the
-/// part that says what went wrong.
-pub(crate) fn last_lines(why: &str) -> SharedString {
-    /// About as many as a small alert shows before it grows tall.
-    const SHOWN: usize = 6;
-    let lines: Vec<&str> = why.trim().lines().collect();
-    lines[lines.len().saturating_sub(SHOWN)..].join("\n").into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,9 +1023,9 @@ mod tests {
                 Some(restart.clone()),
             ),
             (
-                Some(State::Changing(Change::Update)),
+                Some(State::Changing(Change::Update { switch: None })),
                 Some(&upgrade),
-                Some(Offer::Changing(Change::Update)),
+                Some(Offer::Changing(Change::Update { switch: None })),
             ),
             (
                 Some(State::Failed {

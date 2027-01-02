@@ -18,7 +18,10 @@
 
 mod through_daemon;
 
-pub use self::through_daemon::{check_through_bridge, update_through_bridge, Unscripted};
+use self::through_daemon::Told;
+pub use self::through_daemon::{
+    check_switch_through_bridge, check_through_bridge, update_through_bridge, Unscripted,
+};
 
 #[cfg(local)]
 use std::{
@@ -29,6 +32,7 @@ use std::{
 };
 
 use futures::channel::mpsc::UnboundedSender;
+use rho_protocol::ReleaseChannel;
 use serde::Deserialize;
 #[cfg(local)]
 use tokio::sync::oneshot;
@@ -99,6 +103,28 @@ pub enum Update {
     /// rho can't look: it is from before `update --check`, or, through its
     /// daemon, before `rho/daemon/update/check`. It may be the newest.
     CantCheck,
+}
+
+/// What switching a machine's rho to other releases would do, as its daemon
+/// says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RhoSwitch {
+    /// rho there is from before 3.46, and knows no such choice.
+    TooOld,
+    /// rho was installed with `installer`, a package manager that has only
+    /// Stable.
+    OnlyStable {
+        /// Its name.
+        installer: &'static str,
+    },
+    /// It would change rho `current` as `update` says: to an older version
+    /// perhaps, back to Stable. With none out, it only saves the choice.
+    Would {
+        /// The version the daemon runs.
+        current: String,
+        /// What it would install.
+        update: Update,
+    },
 }
 
 /// What updating rho through its daemon did.
@@ -172,6 +198,10 @@ pub enum UpdateProgress {
     },
 }
 
+fn cant_switch() -> DaemonError {
+    DaemonError::Unreachable("Rho there can't switch between releases".into())
+}
+
 impl RhoInstall {
     /// Finds out whether rho is there and a newer release is out. Asks
     /// GitHub, through rho, once, and through the daemon once more for what
@@ -200,7 +230,9 @@ impl RhoInstall {
                         current,
                         update: update @ Update::Unknown(_),
                     }) => {
-                        let told = through_daemon::check_through_link(link, rho.to_owned()).await;
+                        let told = through_daemon::check_through_link(link, rho.to_owned(), None)
+                            .await
+                            .and_then(Told::check);
                         let update = as_told(update, told, &current);
                         Ok(RhoCheck::Installed { current, update })
                     }
@@ -264,7 +296,8 @@ impl RhoInstall {
     /// with `rho update`, which says nothing more, and whose daemon
     /// upgrades in place as that one would. `rho update` runs only when no
     /// daemon answers there, or it is from before rho 3.11, or, in a
-    /// browser, when the daemon refuses rho-ui for being older.
+    /// browser, when the daemon refuses rho-ui for being older; and never
+    /// for a `switch` to other releases, which it may not know.
     ///
     /// # Errors
     ///
@@ -272,18 +305,23 @@ impl RhoInstall {
     /// a daemon that listens couldn't be asked, as one that didn't answer
     /// its hello in time, or one newer than rho-ui
     /// ([`DaemonError::Incompatible`]); or with [`DaemonError::Offline`]
-    /// once the link there went quiet.
+    /// once the link there went quiet; or as no daemon there can `switch`.
     pub async fn update(
         &self,
+        switch: Option<ReleaseChannel>,
         progress: UnboundedSender<UpdateProgress>,
     ) -> Result<Option<DaemonUpdate>, DaemonError> {
         match self.place().await? {
             #[cfg(local)]
             Place::Here(rho, daemon) => {
                 let daemon = daemon.clone();
-                if let Some(update) = through_daemon::update_through_local(daemon, progress).await?
+                if let Some(update) =
+                    through_daemon::update_through_local(daemon, switch, progress).await?
                 {
                     return Ok(Some(update));
+                }
+                if switch.is_some() {
+                    return Err(cant_switch());
                 }
                 let rho = rho.to_owned();
                 on_own_thread(move || update_here(&find_rho(&rho)))
@@ -292,16 +330,41 @@ impl RhoInstall {
             }
             Place::There(link, rho) => {
                 let link = link.watched();
-                let update =
-                    through_daemon::update_through_link(link.clone(), rho.to_owned(), progress);
+                let update = through_daemon::update_through_link(
+                    link.clone(),
+                    rho.to_owned(),
+                    switch,
+                    progress,
+                );
                 if let Some(update) = update.await? {
                     return Ok(Some(update));
+                }
+                if switch.is_some() {
+                    return Err(cant_switch());
                 }
                 link.run_long_script(UPDATE_SCRIPT, &[rho])
                     .await
                     .map(|_| None)
             }
         }
+    }
+
+    /// What switching the machine to the releases of `channel` would do.
+    ///
+    /// # Errors
+    ///
+    /// Why its daemon couldn't be asked, or its lookup failed.
+    pub async fn check_switch(&self, channel: ReleaseChannel) -> Result<RhoSwitch, DaemonError> {
+        let told = match self.place().await? {
+            #[cfg(local)]
+            Place::Here(_, daemon) => {
+                through_daemon::check_through_local(daemon.clone(), Some(channel)).await?
+            }
+            Place::There(link, rho) => {
+                through_daemon::check_through_link(link, rho.to_owned(), Some(channel)).await?
+            }
+        };
+        Told::switch(told, channel)
     }
 
     /// Restarts the machine's daemon with `rho daemon restart`, which
@@ -610,7 +673,9 @@ async fn refine(found: RhoCheck, daemon: &DaemonTarget) -> RhoCheck {
     else {
         return found;
     };
-    let told = through_daemon::check_through_local(daemon.clone()).await;
+    let told = through_daemon::check_through_local(daemon.clone(), None)
+        .await
+        .and_then(Told::check);
     let update = as_told(update, told, &current);
     RhoCheck::Installed { current, update }
 }

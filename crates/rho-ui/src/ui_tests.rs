@@ -249,6 +249,7 @@ mod streaming;
 mod suggestion;
 mod surface_pictures;
 mod surfaces;
+mod switch_releases;
 mod sync;
 mod tab_row;
 mod terminal;

@@ -26,7 +26,7 @@ use crate::{
         last_lines, render_by_hand, render_check_failed, render_said, Change, Installs, Offer,
         Progress,
     },
-    updates::when_tasks_end,
+    words::when_tasks_end,
 };
 
 /// What a bridge machine's Rho row shows.
@@ -79,7 +79,7 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
     let updates = installs.updates_through_daemon(machine, cx);
     Some(
         match (installs.offer(machine, cx), machines.status(machine)) {
-            (Some(Offer::Changing(Change::Update)), _) => match installs.progress(machine) {
+            (Some(Offer::Changing(Change::Update { .. })), _) => match installs.progress(machine) {
                 Some(Progress::Restarts {
                     version,
                     waiting_for,
@@ -94,7 +94,7 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
             },
             (
                 Some(Offer::Failed {
-                    change: Change::Update,
+                    change: Change::Update { .. },
                     why,
                 }),
                 _,

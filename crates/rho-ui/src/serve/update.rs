@@ -329,8 +329,10 @@ async fn run(
     let current = program.version.to_string();
     let checked = updates.clone();
     tokio::spawn(async move {
-        let send = |found| checked.send(Event::Checked(found));
-        release::watch(&current, tokio::time::sleep, send).await;
+        let send = |_, found| checked.send(Event::Checked(found));
+        // The desktop app on this machine may switch them.
+        let follows = || crate::settings::Settings::load().releases;
+        release::watch(&current, follows, tokio::time::sleep, send).await;
     });
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let mut scripts = updates.scripts.0.subscribe();

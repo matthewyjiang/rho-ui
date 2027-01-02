@@ -32,7 +32,7 @@ Rho UI requires Rho 3+. [Update Rho](./update-rho).
 | 3.43 | Switching an open [lead](./leads#on-claude-code) to Claude Code, and [sessions on Claude Code back to Rho](./switching-models#switching-to-claude-code-or-antigravity). |
 | 3.44 | Names and live output for [background work](./background-work). Whether an [MCP key](./mcp-keys) is stored. [Limits](./limits) in a paired browser. [Forms](./replies) kept after reconnecting. |
 | 3.45 | [Per-runtime defaults](./runtimes#starting-with-an-agent). Claude Code [account status and sign-out](./runtimes). [Extensions](./project-trust#extensions). |
-| 3.46 | [Agent discovery](./runtimes) after `PATH` changes. Managing [extensions](./project-trust#extensions). [Ordering leads](./session-list). |
+| 3.46 | [Agent discovery](./runtimes) after `PATH` changes. Managing [extensions](./project-trust#extensions). [Ordering leads](./session-list). [Betas](./releases). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32, the others 3.19.
 

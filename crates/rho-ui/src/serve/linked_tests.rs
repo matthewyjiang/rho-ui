@@ -193,7 +193,7 @@ fn a_page_updates_rho_on_a_linked_machine() {
     devbox.daemon.answer_updates(answer);
     let (progress, _said) = futures::channel::mpsc::unbounded();
     let target = linked(&server.target, &id);
-    let update = block_on(rho_ui_core::update_through_bridge(target, progress));
+    let update = block_on(rho_ui_core::update_through_bridge(target, None, progress));
     assert!(
         matches!(&update, Ok(DaemonUpdate::Installed { to, .. }) if to == "10.0.0"),
         "{update:?}"

@@ -18,4 +18,4 @@ A page updates the [`rho-ui serve`](./browser) it came from, and every page of i
 - **Waited for:** also other files, text the browser has no room for, a download, a sign-in, and what another tab has. **Restart Rho UI** goes ahead anyway.
 - **Ended:** open terminals.
 
-Rho updates on its own track: see [Updating Rho](./update-rho).
+Rho updates on its own track: see [Updating Rho](./update-rho). To get betas, see [Stable and the 4.0 beta](./releases).

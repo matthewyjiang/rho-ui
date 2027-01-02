@@ -16,6 +16,8 @@
 //! `Client::handshake_or_refused` takes no handshake options, so this
 //! connection asks for no zstd; it carries the updater's output alone.
 
+mod told;
+
 #[cfg(local)]
 use std::path::Path;
 use std::{
@@ -30,8 +32,8 @@ use futures::{channel::mpsc::UnboundedSender, future::BoxFuture, FutureExt as _}
 use rho_protocol::{
     methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
     DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, Handshaken, HostStreamId,
-    HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection, UpdateOutcome,
-    UpdateRestarting, VersionFix,
+    HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection, ReleaseChannel,
+    UpdateOutcome, UpdateRestarting, VersionFix,
 };
 #[cfg(local)]
 use rho_protocol::{LocalDaemon, LocalDaemonError};
@@ -40,7 +42,9 @@ use tokio::{
     sync::watch,
 };
 
-use super::{CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
+pub(super) use told::Told;
+
+use super::{DaemonUpdate, RhoCheck, RhoSwitch, UpdateProgress};
 #[cfg(not(target_family = "wasm"))]
 use crate::{bridge, BridgeTarget};
 use crate::{
@@ -70,7 +74,8 @@ type Opened = Option<(Hello, Closed)>;
 type Stalls = Option<watch::Receiver<Option<Duration>>>;
 
 /// Updates rho through the daemon that `opened` reaches, `where_` in words
-/// for an error, sending its progress to `progress`. `None` when none can.
+/// for an error, sending its progress to `progress`, and switches it to the
+/// releases of `switch`, if any. `None` when none can.
 /// The caller keeps the link whose `stalls` these are.
 ///
 /// # Errors
@@ -81,13 +86,14 @@ async fn update_over(
     opened: impl Future<Output = Result<Opened, DaemonError>>,
     stalls: Stalls,
     where_: &str,
+    switch: Option<ReleaseChannel>,
     progress: &UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
     let updated = async {
         let Some((hello, closed)) = opened.await? else {
             return Ok(None);
         };
-        let ran = update(hello, progress).await?;
+        let ran = update(hello, switch, progress).await?;
         Ok(ran.map(|ran| (ran, closed)))
     };
     let updated = tokio::select! {
@@ -106,8 +112,9 @@ async fn update_over(
     Ok(Some(ran.moved(closed, progress).await))
 }
 
-/// Asks the daemon that `opened` reaches whether a newer rho is out, as
-/// [`update_over`] has it update.
+/// Asks the daemon that `opened` reaches whether a newer rho is out, or
+/// what switching to the releases of `switch` would install, as
+/// [`update_over`] has it update. `None` when none answers there.
 ///
 /// # Errors
 ///
@@ -116,12 +123,13 @@ async fn check_over(
     opened: impl Future<Output = Result<Opened, DaemonError>>,
     stalls: Stalls,
     where_: &str,
-) -> Result<Option<RhoCheck>, DaemonError> {
+    switch: Option<ReleaseChannel>,
+) -> Result<Option<Told>, DaemonError> {
     let checked = async {
-        match opened.await? {
-            Some((hello, _)) => check(hello).await,
-            None => Ok(None),
-        }
+        Ok(match opened.await? {
+            Some((hello, _)) => Some(check(hello, switch).await),
+            None => None,
+        })
     };
     tokio::select! {
         checked = checked => checked,
@@ -129,7 +137,8 @@ async fn check_over(
     }
 }
 
-/// Updates the rho the daemon behind `target`'s bridge runs, sending its
+/// Updates the rho the daemon behind `target`'s bridge runs, or switches it
+/// to the releases of `switch`, sending its
 /// progress to `progress` as it comes. Returns once the daemon said what
 /// the update did, and, when it restarts onto the new rho at once, or
 /// refused rho-ui for being older, has closed the connection: rho-ui then
@@ -144,13 +153,14 @@ async fn check_over(
 /// link went quiet; else why the bridge couldn't be reached.
 pub async fn update_through_bridge(
     target: impl Into<Unscripted>,
+    switch: Option<ReleaseChannel>,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<DaemonUpdate, DaemonError> {
     let target = target.into();
     exec::on_io(async move {
         let where_ = target.where_();
         let (opened, wire) = target.hello(&where_).await?;
-        update_over(opened, wire.stalls(), &where_, &progress)
+        update_over(opened, wire.stalls(), &where_, switch, &progress)
             .await?
             .ok_or_else(|| {
                 DaemonError::Unreachable("Rho there is too old to update from here".into())
@@ -171,13 +181,14 @@ pub async fn update_through_bridge(
 pub(super) async fn update_through_link(
     link: Link,
     rho: String,
+    switch: Option<ReleaseChannel>,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
     exec::on_io(async move {
         let where_ = format!("on {}", link.name());
         // Boxed, as what holds it moves it: it is some 16 kB.
         let opened = Box::pin(hello_there(&link, &rho));
-        update_over(opened, link.stalls(), &where_, &progress).await
+        update_over(opened, link.stalls(), &where_, switch, &progress).await
     })
     .await?
 }
@@ -193,10 +204,13 @@ pub(super) async fn update_through_link(
 #[cfg(local)]
 pub(super) async fn update_through_local(
     daemon: DaemonTarget,
+    switch: Option<ReleaseChannel>,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
-    exec::on_io(async move { update_over(hello_here(&daemon), None, "here", &progress).await })
-        .await?
+    exec::on_io(
+        async move { update_over(hello_here(&daemon), None, "here", switch, &progress).await },
+    )
+    .await?
 }
 
 /// Asks the daemon behind `target`'s bridge whether a newer rho is out.
@@ -215,18 +229,38 @@ pub(super) async fn update_through_local(
 pub async fn check_through_bridge(
     target: impl Into<Unscripted>,
 ) -> Result<Option<RhoCheck>, DaemonError> {
-    let target = target.into();
+    Told::check(ask_bridge(target.into(), None).await?)
+}
+
+/// Asks the daemon behind `target`'s bridge what switching its machine to
+/// the releases of `channel` would do.
+///
+/// # Errors
+///
+/// As [`check_through_bridge`]'s, and why its lookup failed.
+pub async fn check_switch_through_bridge(
+    target: impl Into<Unscripted>,
+    channel: ReleaseChannel,
+) -> Result<RhoSwitch, DaemonError> {
+    Told::switch(ask_bridge(target.into(), Some(channel)).await?, channel)
+}
+
+/// What the daemon behind `target`'s bridge says to a check.
+async fn ask_bridge(
+    target: Unscripted,
+    switch: Option<ReleaseChannel>,
+) -> Result<Option<Told>, DaemonError> {
     exec::on_io(async move {
         let where_ = target.where_();
         let (opened, wire) = target.hello(&where_).await?;
-        check_over(opened, wire.stalls(), &where_).await
+        check_over(opened, wire.stalls(), &where_, switch).await
     })
     .await?
 }
 
 /// Asks the daemon of the rho `rho` names on the machine `link` reaches
-/// whether a newer rho is out, as [`check_through_bridge`] asks one over a
-/// bridge; `None` too when none answers there.
+/// whether a newer rho is out, or what switching to the releases of `switch`
+/// would do; `None` when none answers there.
 ///
 /// # Errors
 ///
@@ -234,19 +268,20 @@ pub async fn check_through_bridge(
 pub(super) async fn check_through_link(
     link: Link,
     rho: String,
-) -> Result<Option<RhoCheck>, DaemonError> {
+    switch: Option<ReleaseChannel>,
+) -> Result<Option<Told>, DaemonError> {
     exec::on_io(async move {
         let link = link.watched();
         let where_ = format!("on {}", link.name());
         let opened = Box::pin(hello_there(&link, &rho));
-        check_over(opened, link.stalls(), &where_).await
+        check_over(opened, link.stalls(), &where_, switch).await
     })
     .await?
 }
 
 /// Asks this machine's daemon, at `daemon`'s rho home or socket, whether a
-/// newer rho is out, as [`check_through_bridge`] asks one over a bridge;
-/// `None` too when nothing listens there.
+/// newer rho is out, or what switching to the releases of `switch` would do;
+/// `None` when nothing listens there.
 ///
 /// # Errors
 ///
@@ -254,44 +289,25 @@ pub(super) async fn check_through_link(
 #[cfg(local)]
 pub(super) async fn check_through_local(
     daemon: DaemonTarget,
-) -> Result<Option<RhoCheck>, DaemonError> {
-    exec::on_io(async move { check_over(hello_here(&daemon), None, "here").await }).await?
+    switch: Option<ReleaseChannel>,
+) -> Result<Option<Told>, DaemonError> {
+    exec::on_io(async move { check_over(hello_here(&daemon), None, "here", switch).await }).await?
 }
 
-/// Asks the daemon that answered `hello` whether a newer rho is out.
-async fn check(hello: Hello) -> Result<Option<RhoCheck>, DaemonError> {
+/// Asks the daemon that answered `hello` whether a newer rho is out, or
+/// what switching to the releases of `switch` would install.
+async fn check(hello: Hello, switch: Option<ReleaseChannel>) -> Told {
     let current = match &hello {
         Hello::Accepted { version, .. } => Some(version.clone()),
         _ => None,
     };
-    let Some(checker) = Updater::of(hello, Asks::Check) else {
-        return Ok(current.map(|current| RhoCheck::Installed {
-            current,
-            update: Update::CantCheck,
-        }));
+    let Some(checker) = Updater::of(hello, Asks::Check, switch) else {
+        return Told::CantTell { current };
     };
-    match (checker.check().await, current) {
-        (Ok(check), _) => Ok(Some(found(check))),
-        // Its lookup failed, as one over ssh can.
-        (Err(ClientError::Rpc { error, .. }), Some(current)) => Ok(Some(RhoCheck::Installed {
-            current,
-            update: Update::Unknown(error.message),
-        })),
-        (Err(error), _) => Err(error.into()),
+    match checker.check(switch).await {
+        Ok(check) => Told::Found(check),
+        Err(error) => Told::Failed { current, error },
     }
-}
-
-/// What a check of rho finds, from the daemon's `check`, which has the
-/// fields `rho update --check --json` prints.
-fn found(check: DaemonUpdateCheck) -> RhoCheck {
-    CheckJson {
-        current: check.current,
-        latest: check.latest,
-        update_available: check.update_available,
-        command: check.command,
-        needs_terminal: check.needs_terminal,
-    }
-    .found()
 }
 
 /// Resolves once a link's heartbeat, whose `stalls` these are, finds it
@@ -392,14 +408,14 @@ type Closed = BoxFuture<'static, ()>;
 /// app's own connection is: on Windows it refuses a pipe another user made,
 /// and waits out one whose instances are all taken. `LocalDaemon` keeps no
 /// connection the daemon refused, though, so for one that refused rho-ui
-/// for being older, which may still serve the update, this connects to the
+/// for its version, which may still serve the update, this connects to the
 /// pipe again itself, without those, moments after `LocalDaemon` found it
 /// this user's.
 ///
 /// # Errors
 ///
 /// Why a daemon there couldn't be reached, or answered as one newer than
-/// rho-ui.
+/// rho-ui that serves it nothing.
 #[cfg(local)]
 async fn hello_here(daemon: &DaemonTarget) -> Result<Opened, DaemonError> {
     let home = match daemon {
@@ -421,9 +437,7 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Opened, DaemonError> {
             Ok(Some((Hello::Accepted { client, version }, closed.boxed())))
         }
         Ok(None) => Ok(None),
-        Err(LocalDaemonError::Handshake(ClientError::VersionMismatch(mismatch)))
-            if mismatch.fix == VersionFix::RestartDaemon =>
-        {
+        Err(LocalDaemonError::Handshake(ClientError::VersionMismatch(_))) => {
             hello_at(&endpoint.socket).await
         }
         Err(LocalDaemonError::Handshake(error)) => read_hello(Err(error)).map(|_| None),
@@ -552,8 +566,8 @@ async fn handshake(stream: impl DaemonStream, where_: &str) -> Result<Hello, Dae
 enum Hello {
     /// It accepted rho-ui, and runs rho `version`.
     Accepted { client: Client, version: String },
-    /// It refused rho-ui for being older, keeping the connection for what
-    /// `serves` says.
+    /// It refused rho-ui for its version, keeping the connection for what
+    /// `serves` says: one older than rho-ui, or, from rho 4.0, newer.
     Refused {
         client: RefusedClient,
         serves: RefusedConnection,
@@ -567,7 +581,8 @@ enum Hello {
 ///
 /// # Errors
 ///
-/// The refusal of a daemon newer than rho-ui; else why the hello failed.
+/// The refusal of a daemon newer than rho-ui that serves it nothing; else
+/// why the hello failed.
 fn read_hello(handshaken: Result<Handshaken, ClientError>) -> Result<Hello, DaemonError> {
     match handshaken {
         Ok(Handshaken::Accepted(client, _, hello)) => Ok(Hello::Accepted {
@@ -586,16 +601,17 @@ fn read_hello(handshaken: Result<Handshaken, ClientError>) -> Result<Hello, Daem
 }
 
 /// Runs the update on the connection to the daemon that answered `hello`,
-/// sending its output to `progress`. `None` when the daemon can't update
-/// rho, as before 3.11.
+/// switching it to the releases of `switch`, if any, and sending its output
+/// to `progress`. `None` when the daemon can't, as before rho 3.11.
 async fn update(
     hello: Hello,
+    switch: Option<ReleaseChannel>,
     progress: &UnboundedSender<UpdateProgress>,
 ) -> Result<Option<Ran>, DaemonError> {
-    let Some(updater) = Updater::of(hello, Asks::Update) else {
+    let Some(updater) = Updater::of(hello, Asks::Update, switch) else {
         return Ok(None);
     };
-    let started = updater.start().await?;
+    let started = updater.start(switch).await?;
     follow(&updater, &started.progress, progress).await?;
     let outcome = updater.result(started.progress).await?;
     let (update, moves) = read_outcome(outcome, started.from)?;
@@ -766,33 +782,52 @@ enum Updater {
 
 impl Updater {
     /// The connection to the daemon that answered `hello`, if it serves
-    /// what it `asks`.
-    fn of(hello: Hello, asks: Asks) -> Option<Self> {
+    /// what it `asks`, and knows releases to `switch` to, if any: an
+    /// earlier one would take that for a plain update.
+    fn of(hello: Hello, asks: Asks, switch: Option<ReleaseChannel>) -> Option<Self> {
         match hello {
             Hello::Accepted { client, .. }
-                if client.daemon_features().contains(&asks.feature()) =>
+                if client.daemon_features().contains(&asks.feature())
+                    && (switch.is_none()
+                        || client
+                            .daemon_features()
+                            .contains(&DaemonFeature::ReleaseChannels)) =>
             {
                 Some(Self::Accepted(client))
             }
-            Hello::Refused { client, serves } if asks.served(serves) => Some(Self::Refused(client)),
+            Hello::Refused { client, serves }
+                if asks.served(serves) && (switch.is_none() || serves.release_channels) =>
+            {
+                Some(Self::Refused(client))
+            }
             Hello::Accepted { .. } | Hello::Refused { .. } | Hello::Nothing => None,
         }
     }
 
-    /// Whether a newer rho is out, which the daemon looks up now.
-    async fn check(&self) -> Result<DaemonUpdateCheck, ClientError> {
+    /// Whether a newer rho is out, or what switching to the releases of
+    /// `switch` would install, which the daemon looks up now.
+    async fn check(
+        &self,
+        switch: Option<ReleaseChannel>,
+    ) -> Result<DaemonUpdateCheck, ClientError> {
+        let params = switch.map_or_default(DaemonUpdateCheckParams::switching_to);
         match self {
-            Self::Accepted(client) => client
-                .request::<methods::DaemonUpdateCheckMethod>(&DaemonUpdateCheckParams::default())
-                .await,
-            Self::Refused(client) => client.update_check().await,
+            Self::Accepted(client) => {
+                client
+                    .request::<methods::DaemonUpdateCheckMethod>(&params)
+                    .await
+            }
+            Self::Refused(client) => client.update_check_with(&params).await,
         }
     }
 
-    /// Starts the update, which restarts the daemon once nothing would be
-    /// cut short.
-    async fn start(&self) -> Result<DaemonUpdateResponse, ClientError> {
-        let params = DaemonUpdateParams::default();
+    /// Starts the update, or the switch to the releases of `switch`, which
+    /// restarts the daemon once nothing would be cut short.
+    async fn start(
+        &self,
+        switch: Option<ReleaseChannel>,
+    ) -> Result<DaemonUpdateResponse, ClientError> {
+        let params = switch.map_or_default(|to| DaemonUpdateParams::default().switching_to(to));
         match self {
             Self::Accepted(client) => client.request::<methods::DaemonUpdateMethod>(&params).await,
             Self::Refused(client) => client.update(&params).await,

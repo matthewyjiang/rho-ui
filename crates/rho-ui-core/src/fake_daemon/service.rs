@@ -1711,6 +1711,9 @@ impl Service for Fake {
         if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
             features.insert(DaemonFeature::DaemonUpdateCheck);
         }
+        if state.host.releases.is_some() {
+            features.insert(DaemonFeature::ReleaseChannels);
+        }
         if state.devices.methods != DeviceMethods::Missing {
             features.insert(DaemonFeature::Devices);
             features.insert(DaemonFeature::DevicesInBridgeStore);

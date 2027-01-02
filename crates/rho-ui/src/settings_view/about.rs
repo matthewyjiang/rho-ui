@@ -15,15 +15,17 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, AxisExt as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, rems, AnyElement, App, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, rems, Anchor, AnyElement, App, Entity, IntoElement as _,
+    ParentElement as _, Rems, SharedString, Styled as _,
 };
+use rho_ui_core::ReleaseChannel;
 
 use super::{value, Tone};
 use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
     machines::{self, DaemonAction, Fit, MachineId, MachineStatus, Machines},
+    menus::{self, DropdownMenu as _},
     rho_install::{render_install, Installs, Offer},
     settings::{self, Settings},
     updates::{self, UpdateRho, Updates},
@@ -31,6 +33,9 @@ use crate::{
 
 /// rho-ui's source, from its `Cargo.toml`.
 const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The Releases menu's width: the mockup's 112 px at a 16 px rem.
+const RELEASES_WIDTH: Rems = rems(7.);
 
 /// A button of a machine's row: element ID `about-{name}-{machine}`, and
 /// what it asks of the machine's daemon.
@@ -44,21 +49,23 @@ struct DaemonButton {
 fn app_section(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> Section {
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
     let updates_item = updates_item(updates, machines, cx);
-    Section::named("About")
-        .about("Rho UI")
-        .items([version, updates_item].into_iter().chain([
-            SettingItem::new(
-                "Source",
-                SettingField::render(|options, _, _| {
-                    Button::new("about-source")
-                        .link()
-                        .with_size(options.size())
-                        .label(SOURCE.trim_start_matches("https://"))
-                        .on_click(|_, _, cx| cx.open_url(SOURCE))
-                }),
-            ),
-            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-        ]))
+    Section::named("About").about("Rho UI").items(
+        [version, updates_item, releases_item(updates, machines, cx)]
+            .into_iter()
+            .chain([
+                SettingItem::new(
+                    "Source",
+                    SettingField::render(|options, _, _| {
+                        Button::new("about-source")
+                            .link()
+                            .with_size(options.size())
+                            .label(SOURCE.trim_start_matches("https://"))
+                            .on_click(|_, _, cx| cx.open_url(SOURCE))
+                    }),
+                ),
+                SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+            ]),
+    )
 }
 
 /// The About page: rho-ui, with how `updates` are doing under its
@@ -204,6 +211,53 @@ fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App
         }),
     )
     .description(summary)
+}
+
+/// Which releases Rho UI follows, with a menu that switches it and Rho on
+/// every machine. The choice in use opens the dialog too, as a machine may
+/// have been left out. A Rho UI without a choice names none: each machine
+/// has its own.
+fn releases_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> SettingItem {
+    let chooses = updates.read(cx).chooses(cx);
+    let (updates, machines) = (updates.clone(), machines.clone());
+    SettingItem::new(
+        "Releases",
+        SettingField::render(move |options, _, cx| {
+            let (updates, machines) = (updates.clone(), machines.clone());
+            let followed = chooses.then(|| updates::followed(cx));
+            let label = followed.map_or("Switch…", updates::label);
+            Button::new("about-releases")
+                .outline()
+                .with_size(options.size())
+                .w(RELEASES_WIDTH)
+                .justify_between()
+                .child(label)
+                .accessibility_label(format!("Releases: {label}"))
+                .dropdown_caret(true)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    [ReleaseChannel::Stable, ReleaseChannel::Beta]
+                        .into_iter()
+                        .fold(menu, |menu, channel| {
+                            let (updates, machines) = (updates.clone(), machines.clone());
+                            menu.item(
+                                menus::choice(updates::label(channel))
+                                    .checked(Some(channel) == followed)
+                                    .on_click(move |_, window, cx| {
+                                        updates::open_switch(
+                                            &updates, &machines, channel, window, cx,
+                                        );
+                                    }),
+                            )
+                        })
+                })
+        }),
+    )
+    .description(if chooses {
+        "For Rho UI and Rho on your machines"
+    } else {
+        "For Rho on your machines"
+    })
+    .keywords(["beta"])
 }
 
 /// The switch for whether the sidebar warns of a development build of

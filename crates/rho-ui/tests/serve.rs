@@ -1163,7 +1163,7 @@ fn an_update_through_the_server_goes_through_the_daemon_and_needs_the_key() {
     let server = Server::start(&home);
     let update = |target: ServerTarget| {
         let (progress, said) = mpsc::unbounded();
-        let updated = block_on(RhoInstall::Server(target).update(progress));
+        let updated = block_on(RhoInstall::Server(target).update(None, progress));
         (updated, block_on(said.collect::<Vec<_>>()))
     };
 
@@ -1202,7 +1202,7 @@ fn an_update_whose_heartbeat_ends_ends() {
     fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tell.send(block_on(RhoInstall::Server(target).update(progress)));
+        let _ = tell.send(block_on(RhoInstall::Server(target).update(None, progress)));
     });
     assert!(block_on(said.next()).is_some(), "the update is under way");
     // The heartbeat's is the first.

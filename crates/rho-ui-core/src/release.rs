@@ -15,6 +15,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use rho_protocol::ReleaseChannel;
+use serde::Deserialize;
 use tempfile::TempDir;
 
 #[cfg(unix)]
@@ -36,6 +38,11 @@ const CHECK_EVERY: Duration = Duration::from_hours(1);
 /// uses none of the 60 API requests an hour that rho's own update checks
 /// share.
 const LATEST: &str = "https://github.com/matthewyjiang/rho-ui/releases/latest";
+
+/// The newest releases, betas included, which [`LATEST`] never names: only
+/// GitHub's API lists them, so only someone on the beta spends its requests.
+/// A release is listed once its files are all there.
+const RELEASES: &str = "https://api.github.com/repos/matthewyjiang/rho-ui/releases?per_page=30";
 
 /// How long `curl` may take to ask for [`LATEST`], or fetch an install
 /// script or a release's `needs-rho`, in seconds: each took under half a
@@ -347,17 +354,27 @@ fn lock_file(dir: &Path) -> io::Result<File> {
         .open(dir.join("rho-ui.exe.lock"))
 }
 
-/// Checks for a release newer than `current`, this rho-ui's version, now and
+/// Checks for a release newer than `current`, this rho-ui's version, of the
+/// releases `follows` names then, now and
 /// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped, and
-/// hands `checked` what each check found. One that failed, as when GitHub is
+/// hands `checked` the releases each check looked at and what it found. One that failed, as when GitHub is
 /// out of reach, has said why on stderr.
 pub async fn watch<S: Future<Output = ()>>(
     current: &str,
+    follows: impl Fn() -> ReleaseChannel,
     sleep: impl Fn(Duration) -> S,
-    mut checked: impl FnMut(Result<Option<NewerRelease>, DaemonError>),
+    mut checked: impl FnMut(ReleaseChannel, Result<Option<NewerRelease>, DaemonError>),
 ) {
     loop {
-        let found = check(current).await;
+        let channel = follows();
+        let found = match newest(channel).await.and_then(|newest| {
+            let newer = newest > version_of(current)?;
+            Ok(newer.then_some(newest))
+        }) {
+            Ok(Some(version)) => Ok(Some(with_needs(&version).await)),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
         let failed = match &found {
             Ok(newer) => newer
                 .as_ref()
@@ -367,46 +384,96 @@ pub async fn watch<S: Future<Output = ()>>(
         if let Some(error) = failed {
             platform::say(format_args!("rho-ui: {error}"));
         }
-        checked(found);
+        checked(channel, found);
         sleep(CHECK_EVERY).await;
     }
 }
 
-/// The release newer than `current`, if one is out, and the Rho it needs.
-async fn check(current: &str) -> Result<Option<NewerRelease>, DaemonError> {
-    let Some(version) = newer_release(current).await? else {
-        return Ok(None);
-    };
-    let needs_rho = rho_needed(&version).await;
-    Ok(Some(NewerRelease { version, needs_rho }))
+/// The release that switching rho-ui, `current` on disk, to the releases of
+/// `channel` installs: back on Stable, an older one than a beta. `None` if
+/// that one, or a newer one that isn't a beta, is there already.
+///
+/// # Errors
+///
+/// As [`watch`]'s checks.
+pub async fn switch_to(
+    current: &str,
+    channel: ReleaseChannel,
+) -> Result<Option<NewerRelease>, DaemonError> {
+    let newest = newest(channel).await?;
+    Ok(if switches(&version_of(current)?, &newest, channel) {
+        Some(with_needs(&newest).await)
+    } else {
+        None
+    })
 }
 
-/// Finds out whether a release newer than `current`, this rho-ui's
-/// version, is out, and returns its version, such as `0.1.2`. Runs `curl`,
-/// which Linux, macOS and Windows 10 and later have.
+/// Whether a switch to `channel` takes rho-ui from `current` to `newest`.
+#[must_use]
+pub fn switches(
+    current: &semver::Version,
+    newest: &semver::Version,
+    channel: ReleaseChannel,
+) -> bool {
+    let leaves_beta = channel == ReleaseChannel::Stable && !current.pre.is_empty();
+    newest > current || (leaves_beta && newest != current)
+}
+
+/// `version`, this rho-ui's, read.
+fn version_of(version: &str) -> Result<semver::Version, DaemonError> {
+    semver::Version::parse(version)
+        .map_err(|error| DaemonError::Unreachable(format!("version {version}: {error}")))
+}
+
+/// Release `version` with the Rho it needs.
+async fn with_needs(version: &semver::Version) -> NewerRelease {
+    let version = version.to_string();
+    let needs_rho = rho_needed(&version).await;
+    NewerRelease { version, needs_rho }
+}
+
+/// The newest release of `channel`. Runs `curl`, which Linux, macOS and
+/// Windows 10 and later have.
 ///
 /// # Errors
 ///
 /// Fails if `curl` can't run or reach GitHub, or GitHub names no release.
-async fn newer_release(current: &str) -> Result<Option<String>, DaemonError> {
-    let current = current.to_owned();
+async fn newest(channel: ReleaseChannel) -> Result<semver::Version, DaemonError> {
     on_own_thread(move || {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let output = output(platform::background_command("curl").args([
-            "-fsS",
-            "--max-time",
-            FETCH_LIMIT_SECS,
-            "-o",
-            null,
-            "-w",
-            "%{redirect_url}",
-            LATEST,
-        ]))?;
+        let mut curl = platform::background_command("curl");
+        curl.args(["-fsS", "--max-time", FETCH_LIMIT_SECS]);
+        let read = if channel == ReleaseChannel::Beta {
+            curl.arg(RELEASES);
+            newest_listed
+        } else {
+            let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            curl.args(["-o", null, "-w", "%{redirect_url}", LATEST]);
+            named
+        };
+        let output = output(&mut curl)?;
         succeeded(&output, &output.stderr)?;
-        newer(&String::from_utf8_lossy(&output.stdout), &current)
+        read(&String::from_utf8_lossy(&output.stdout))
             .map_err(|why| DaemonError::Unreachable(format!("Rho UI's update check failed: {why}")))
     })
     .await?
+}
+
+/// The newest version among `releases`, GitHub's list. Drafts aren't out.
+fn newest_listed(releases: &str) -> Result<semver::Version, String> {
+    #[derive(Deserialize)]
+    struct Listed {
+        tag_name: String,
+        #[serde(default)]
+        draft: bool,
+    }
+    let releases: Vec<Listed> =
+        serde_json::from_str(releases).map_err(|error| format!("GitHub's releases: {error}"))?;
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| semver::Version::parse(release.tag_name.strip_prefix('v')?).ok())
+        .max()
+        .ok_or_else(|| "GitHub listed no release".to_owned())
 }
 
 /// The version `redirect`, where GitHub sends [`LATEST`], names.
@@ -418,18 +485,10 @@ pub(crate) fn named(redirect: &str) -> Result<semver::Version, String> {
     semver::Version::parse(tag).map_err(|error| format!("release v{tag}: {error}"))
 }
 
-/// The version `redirect` names ([`named`]), if it is newer than `current`.
-fn newer(redirect: &str, current: &str) -> Result<Option<String>, String> {
-    let latest = named(redirect)?;
-    let current =
-        semver::Version::parse(current).map_err(|error| format!("version {current}: {error}"))?;
-    Ok((latest > current).then(|| latest.to_string()))
-}
-
 /// Which Rho release `version` needs, from the `needs-rho` file at its tag:
 /// the Rho whose `rho-protocol` it was built against, so the oldest that
 /// takes every request it makes. `None` for a release from before the file.
-/// Runs `curl`, as [`newer_release`] does.
+/// Runs `curl`, as [`newest`] does.
 ///
 /// # Errors
 ///
@@ -571,7 +630,9 @@ mod install_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{needed, newer};
+    use rho_protocol::ReleaseChannel;
+
+    use super::{named, needed, newest_listed, switches};
 
     /// A release names the Rho it needs, one from before the file names
     /// none, and anything else GitHub answers is an error.
@@ -586,27 +647,56 @@ mod tests {
         assert!(needed("\n500").is_err());
     }
 
-    /// Versions compare as versions, not strings, and a build newer than
-    /// the latest release, as a build from main is, is offered nothing.
+    /// The beta's newest is the highest version listed, whatever its place,
+    /// and no draft: never an older one than 0.43.0 once that is out.
     #[test]
-    fn only_a_newer_release_is_offered() {
-        let tag = |version: &str| {
-            format!("https://github.com/matthewyjiang/rho-ui/releases/tag/v{version}\n")
+    fn the_beta_follows_the_highest_version_listed() {
+        let list = |releases: &[(&str, bool)]| {
+            let releases: Vec<_> = releases
+                .iter()
+                .map(|(tag, draft)| serde_json::json!({ "tag_name": tag, "draft": draft }))
+                .collect();
+            newest_listed(&serde_json::json!(releases).to_string()).map(|found| found.to_string())
         };
-        let cases = [
-            ("0.1.2", "0.1.1", Some("0.1.2")),
-            ("0.1.10", "0.1.9", Some("0.1.10")),
-            ("0.1.1", "0.1.1", None),
-            ("0.1.1", "0.2.0", None),
+        let betas = [
+            ("v0.42.1", false),
+            ("v0.43.0-beta.2", false),
+            ("v0.43.0-beta.10", false),
+            ("v0.44.0", true),
+            ("nightly", false),
         ];
-        for (latest, current, offered) in cases {
+        assert_eq!(list(&betas).as_deref(), Ok("0.43.0-beta.10"));
+        let out = [betas.as_slice(), &[("v0.43.0", false)]].concat();
+        assert_eq!(list(&out).as_deref(), Ok("0.43.0"));
+        assert!(list(&[]).is_err());
+        assert!(newest_listed("rate limited").is_err());
+    }
+
+    /// Only a switch back from a beta installs an older version. Versions
+    /// compare as versions, not strings, and a build newer than the latest
+    /// release, as one from main is, stays.
+    #[test]
+    fn only_leaving_the_beta_installs_an_older_release() {
+        use ReleaseChannel::{Beta, Stable};
+        let cases = [
+            ("0.42.0", "0.43.0-beta.1", Beta, true),
+            ("0.43.0-beta.1", "0.43.0-beta.1", Beta, false),
+            ("0.43.0-beta.2", "0.42.1", Beta, false),
+            ("0.43.0-beta.2", "0.43.0", Beta, true),
+            ("0.43.0-beta.2", "0.42.0", Stable, true),
+            ("0.42.9", "0.42.10", Stable, true),
+            ("0.42.0", "0.42.0", Stable, false),
+            ("0.43.0", "0.42.0", Stable, false),
+        ];
+        for (current, newest, channel, installs) in cases {
+            let version = |version| semver::Version::parse(version).expect("a version");
             assert_eq!(
-                newer(&tag(latest), current),
-                Ok(offered.map(str::to_owned)),
-                "latest {latest}, current {current}"
+                switches(&version(current), &version(newest), channel),
+                installs,
+                "{current} to {newest}, {channel:?}"
             );
         }
-        assert!(newer("", "0.1.1").is_err(), "no redirect names no release");
+        assert!(named("").is_err(), "no redirect names no release");
     }
 
     /// An update installs where the scripts put the running program, and

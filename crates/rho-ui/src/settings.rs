@@ -24,7 +24,7 @@ use rho_ui_core::server::settings::with_changes;
 use rho_ui_core::server::wire::SettingsFile;
 #[cfg(target_family = "wasm")]
 use rho_ui_core::server::{wire::StateWrite, StateWriter, NO_SERVER};
-use rho_ui_core::{BridgeAddress, LocalNetwork};
+use rho_ui_core::{BridgeAddress, LocalNetwork, ReleaseChannel};
 
 use crate::{
     attention::Call,
@@ -39,6 +39,8 @@ use crate::{
 pub(crate) mod follow;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use follow::follow;
+mod scale;
+pub(crate) use scale::UiScale;
 
 /// Why nothing is saved without a config folder.
 #[cfg(not(target_family = "wasm"))]
@@ -65,42 +67,6 @@ pub(crate) const SYSTEM_FONT: &str = ".SystemUIFont";
 /// the rem, so every rem-based length follows it.
 const BASE_UI_SIZE: f32 = 16.;
 const BASE_CODE_SIZE: f32 = 13.;
-
-/// How large text and controls are, in percent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UiScale(u16);
-
-impl UiScale {
-    /// The scales on offer.
-    pub(crate) const CHOICES: [UiScale; 7] = [
-        UiScale(80),
-        UiScale(90),
-        UiScale(100),
-        UiScale(110),
-        UiScale(125),
-        UiScale(150),
-        UiScale(175),
-    ];
-
-    /// One of [`Self::CHOICES`], if `percent` is.
-    pub(crate) fn from_percent(percent: u16) -> Option<Self> {
-        Self::CHOICES.into_iter().find(|scale| scale.0 == percent)
-    }
-
-    pub(crate) fn percent(self) -> u16 {
-        self.0
-    }
-
-    fn factor(self) -> f32 {
-        f32::from(self.0) / 100.
-    }
-}
-
-impl Default for UiScale {
-    fn default() -> Self {
-        UiScale(100)
-    }
-}
 
 /// Whether rho-ui shows its light or dark theme.
 ///
@@ -376,6 +342,8 @@ pub(crate) struct Settings {
     /// Whether the sidebar warns where Rho or rho-ui is a development build
     /// ([`crate::machines::Fit::Unordered`]).
     pub(crate) warn_other_builds: bool,
+    /// The releases rho-ui itself updates to, apart from each machine's Rho.
+    pub(crate) releases: ReleaseChannel,
     /// The keys of the [`FEATURES`] switched on; see [`Self::is_on`].
     experimental: HashSet<&'static str>,
     /// What the sidebar calls this machine.
@@ -430,6 +398,7 @@ impl Default for Settings {
             ui_font: DEFAULT_UI_FONT.into(),
             code_font: DEFAULT_CODE_FONT.into(),
             warn_other_builds: true,
+            releases: ReleaseChannel::Stable,
             experimental: HashSet::new(),
             local_label: LOCAL.into(),
             local_icon: None,
@@ -755,6 +724,9 @@ impl Settings {
         line("ui_font", &self.ui_font);
         line("code_font", &self.code_font);
         line("warn_other_builds", &self.warn_other_builds);
+        if self.releases == ReleaseChannel::Beta {
+            line("releases", &"beta");
+        }
         for feature in FEATURES {
             if self.is_on(feature) {
                 line(&format!("experimental.{}", feature.key), &true);
@@ -1066,6 +1038,7 @@ fn parse(text: &str) -> Settings {
                     settings.warn_other_builds = warn;
                 }
             }
+            "releases" if value == "beta" => settings.releases = ReleaseChannel::Beta,
             "local.label" if !value.is_empty() => settings.local_label = value.to_owned().into(),
             "local.icon" => settings.local_icon = MachineIcon::from_name(value),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
@@ -1189,7 +1162,10 @@ mod tests {
             "appearance = light\nui_scale = 125\ncode_font = Fira Code\nui_font =\nbogus = 1\n",
         );
         assert_eq!(settings.appearance, Appearance::Light);
-        assert_eq!(settings.ui_scale, UiScale(125));
+        assert_eq!(
+            settings.ui_scale,
+            UiScale::from_percent(125).expect("a scale on offer")
+        );
         assert_eq!(settings.code_font, "Fira Code");
         assert_eq!(settings.ui_font, DEFAULT_UI_FONT);
         assert_eq!(settings.dark_theme, themes::DEFAULT_DARK);
@@ -1259,6 +1235,7 @@ mod tests {
             send_key: SendKey::ModEnter,
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
+            releases: ReleaseChannel::Beta,
             local_label: "laptop".into(),
             local_icon: Some(MachineIcon::Desktop),
             local_clone_folder: "~/code".to_owned(),
@@ -1296,6 +1273,7 @@ mod tests {
         assert_eq!(read.send_key, SendKey::ModEnter);
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);
+        assert_eq!(read.releases, ReleaseChannel::Beta);
         assert_eq!(read.local_label, "laptop");
         assert_eq!(read.local_icon, Some(MachineIcon::Desktop));
         assert_eq!(read.local_clone_folder, "~/code");

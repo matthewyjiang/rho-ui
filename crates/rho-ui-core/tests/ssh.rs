@@ -125,7 +125,7 @@ fn an_update_over_ssh_goes_through_the_daemon_that_can() {
         fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
         let sshd = FakeSshd::start(home);
         let (progress, said) = mpsc::unbounded();
-        let updated = block_on(RhoInstall::Ssh(sshd.target()).update(progress));
+        let updated = block_on(RhoInstall::Ssh(sshd.target()).update(None, progress));
         let said: Vec<UpdateProgress> = block_on(said.collect());
         let runs = std::fs::read_to_string(home.join("rho-runs")).unwrap_or_default();
         let by_hand = runs.lines().any(|run| run == "update");
@@ -182,7 +182,7 @@ fn an_update_over_a_link_that_stalls_ends() {
     let rho = RhoInstall::Ssh(sshd.target());
     let (updated, ()) = block_on(async {
         futures::join!(
-            within(WAIT, "the update's end", rho.update(progress)),
+            within(WAIT, "the update's end", rho.update(None, progress)),
             async {
                 poll_until(WAIT, "the update", || fake.waiting(Answers::Updates) == 1).await;
                 sshd.stall();
