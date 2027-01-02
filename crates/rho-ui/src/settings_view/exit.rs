@@ -11,9 +11,9 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogEntrance, DialogId},
     WindowExt as _,
 };
-use gpui_kit::{App, Context, Entity, ParentElement as _, Render, Window};
+use gpui_kit::{App, Context, Entity, Render, SharedString, Window};
 
-use crate::confirm::{open_dialog, Confirmation, Stakes};
+use crate::confirm::{open_dialog, titled, Confirmation, Stakes};
 
 /// Where a dialog stands with its ways out.
 #[derive(Default)]
@@ -67,17 +67,18 @@ pub(super) trait Leaves: Render + Sized {
     fn stop(&mut self) {}
 }
 
-/// Opens the dialog that shows `view`, as `build` lays it out.
+/// Opens the dialog that shows `view` under `title`, as `build` lays it out.
 pub(super) fn open<T: Leaves>(
     view: Entity<T>,
+    title: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) {
-    let opened = view.downgrade();
+    let (opened, title) = (view.downgrade(), title.into());
     let id = open_dialog(window, cx, move |dialog, window, cx| {
         let (content, closing, leaving) = (view.clone(), view.downgrade(), view.downgrade());
-        build(dialog, window, cx)
+        let dialog = build(dialog, window, cx)
             .entrance(DialogEntrance::Fade)
             // Escape, the × and a click outside; Cancel is the dialog's own.
             .on_cancel(move |_, window, cx| {
@@ -90,8 +91,8 @@ pub(super) fn open<T: Leaves>(
                     this.stop();
                     this.exit().closed = true;
                 });
-            })
-            .child(content)
+            });
+        titled(dialog, title.clone(), content)
     });
     let _ = opened.update(cx, |this, _| this.exit().dialog = Some(id));
 }

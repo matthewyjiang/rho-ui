@@ -119,11 +119,10 @@ pub(super) fn open(
         let content_now = content.read(cx);
         let title = content_now.title(&content_now.mesh(cx), cx);
         let content = content.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title)
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content)
+            .w(window.rem_size() * WIDTH_REMS);
+        crate::confirm::titled(dialog, title, content)
     });
     if let Some(confirm) = confirm {
         confirm.focus(window, cx);

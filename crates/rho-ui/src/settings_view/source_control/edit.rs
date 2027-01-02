@@ -105,13 +105,11 @@ fn show(
     let view = cx.new(|cx| ForgeForm::new(target, draft, linked, window, cx));
     let focus = view.read(cx).first_focus();
     let initial_focus = Cell::new(true);
-    exit::open(view, window, cx, move |dialog, window, cx| {
+    exit::open(view, title, window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
-        dialog
-            .title(title.clone())
-            .w(window.rem_size() * WIDTH_REMS)
+        dialog.w(window.rem_size() * WIDTH_REMS)
     });
 }
 

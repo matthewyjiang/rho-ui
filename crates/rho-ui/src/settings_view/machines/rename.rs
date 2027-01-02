@@ -105,11 +105,10 @@ fn open(
             input.focus_handle(cx).focus(window, cx);
         }
         let content = content.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title("Rename machine")
-            .w(window.rem_size() * 24.)
-            .child(content)
+            .w(window.rem_size() * 24.);
+        crate::confirm::titled(dialog, "Rename machine", content)
     });
 }
 

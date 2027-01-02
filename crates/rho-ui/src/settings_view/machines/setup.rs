@@ -910,11 +910,10 @@ fn choose_items(
     });
     crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let content = content.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title("Choose items")
-            .w(window.rem_size() * CHOOSE_REMS)
-            .child(content)
+            .w(window.rem_size() * CHOOSE_REMS);
+        crate::confirm::titled(dialog, "Choose items", content)
     });
 }
 

@@ -112,9 +112,8 @@ pub(super) fn open(
     let cancel = shown.cancel.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let page = Rc::clone(&shown);
-        crate::confirm::holding(dialog, move || Preview(Rc::clone(&page)))
+        crate::confirm::titled_holding(dialog, title(&shown), move || Preview(Rc::clone(&page)))
             .entrance(DialogEntrance::Fade)
-            .title(title(&shown))
             .w(window.rem_size() * WIDTH_REMS)
             // In the middle of the window, as Settings is.
             .centered()

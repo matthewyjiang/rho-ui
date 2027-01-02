@@ -38,7 +38,7 @@ use none_answers::NoneAnswers;
 
 use super::{experimental, narrow::Front, SettingsView, Tab, CLOSE_ROOM_REMS, CONTROL_REMS};
 use crate::{
-    confirm::{open_dialog, opened_on, Confirmation, Extras, Stakes},
+    confirm::{open_dialog, opened_on, titled, Confirmation, Extras, Stakes},
     design::{space, ROW_LINE},
     experimental::SYNC_SETTINGS,
     machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
@@ -1043,34 +1043,31 @@ fn ask_to_sync(
         } else {
             (None, Some(footer))
         };
-        dialog
-            .entrance(DialogEntrance::Fade)
-            .width(window.rem_size() * CONFIRM_WIDTH_REMS)
-            .title(format!("Sync {count} machines?"))
+        let body = v_flex()
+            .gap(space::GROUP)
+            .text_sm()
+            .when(!changes.is_empty() || !later.is_empty(), |this| {
+                this.child(list)
+            })
+            // Below the list, so that it shows however long that is.
+            .children(bypass.clone().map(|text| {
+                div()
+                    .id("sync-bypass")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_color(cx.theme().warning)
+                    .child(text)
+            }))
             .child(
-                v_flex()
-                    .gap(space::GROUP)
-                    .text_sm()
-                    .when(!changes.is_empty() || !later.is_empty(), |this| {
-                        this.child(list)
-                    })
-                    // Below the list, so that it shows however long that is.
-                    .children(bypass.clone().map(|text| {
-                        div()
-                            .id("sync-bypass")
-                            .test_support()
-                            .aria_label(text.clone())
-                            .text_color(cx.theme().warning)
-                            .child(text)
-                    }))
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child("Later changes sync both ways."),
-                    )
-                    .children(within),
+                div()
+                    .text_color(muted)
+                    .child("Later changes sync both ways."),
             )
-            .when_some(below, Dialog::footer)
+            .children(within);
+        let dialog = dialog
+            .entrance(DialogEntrance::Fade)
+            .width(window.rem_size() * CONFIRM_WIDTH_REMS);
+        titled(dialog, format!("Sync {count} machines?"), body).when_some(below, Dialog::footer)
     });
     cancel.focus(window, cx);
 }

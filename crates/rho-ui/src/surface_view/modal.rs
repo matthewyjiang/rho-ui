@@ -161,14 +161,14 @@ pub(super) fn open_modal(
     });
     let caption = title.clone();
     let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
-        let dialog = dialog.entrance(DialogEntrance::Fade).title(caption.clone());
+        let dialog = dialog.entrance(DialogEntrance::Fade);
         if !anchored {
-            return dialog.child(body.clone());
+            return crate::confirm::titled(dialog, caption.clone(), body.clone());
         }
         // Kit scrolls children itself, but doesn't expose the handle a
         // section needs to scroll into view on opening.
         let (body, scroll) = (body.clone(), scroll.clone());
-        crate::confirm::holding(dialog, move || {
+        crate::confirm::titled_holding(dialog, caption.clone(), move || {
             v_flex()
                 .id("waiting-dialog")
                 .min_h_0()

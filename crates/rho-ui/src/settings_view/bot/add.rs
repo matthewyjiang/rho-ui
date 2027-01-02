@@ -23,7 +23,7 @@ use super::look::Editor;
 use crate::{
     bot::{BotKey, Bots},
     bot_face::{self, face, FACES},
-    confirm::{holding, open_dialog},
+    confirm::{open_dialog, titled, titled_holding},
     design::{scrolls, space},
     machines::{MachineId, Machines},
     pull_requests::not_connected,
@@ -200,19 +200,19 @@ fn ask(
     let content = view.clone();
     let id = open_dialog(window, cx, move |dialog, window, cx| {
         let looks = content.read(cx).looks;
+        let title = match asks {
+            Asks::Add => "Add bot",
+            Asks::Rename => "Rename bot",
+            Asks::Edit => "Edit bot",
+        };
         let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(match asks {
-                Asks::Add => "Add bot",
-                Asks::Rename => "Rename bot",
-                Asks::Edit => "Edit bot",
-            })
             .w(window.rem_size() * if looks { WIDTH_REMS } else { 28. });
         if looks {
             let content = content.clone();
-            holding(dialog, move || content.clone())
+            titled_holding(dialog, title, move || content.clone())
         } else {
-            dialog.child(content.clone())
+            titled(dialog, title, content.clone())
         }
     });
     view.update(cx, |this, _| this.dialog = Some(id));
@@ -562,6 +562,8 @@ impl Render for AddForm {
                     &self.scroll,
                     div().px(space::SIBLING).py_1().child(page),
                 )
+                // The page's own room for focus rings isn't part of the gap.
+                .mt(-space::PART)
                 .mx(-space::SIBLING),
             )
             .children(self.picture_checkbox(cx))

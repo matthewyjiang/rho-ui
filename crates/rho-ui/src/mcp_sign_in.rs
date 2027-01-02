@@ -173,14 +173,13 @@ pub(crate) fn open(
             focus.focus(window, cx);
         }
         let (content, closing) = (view.clone(), view.downgrade());
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, McpSignIn::cancel);
-            })
-            .child(content)
+            });
+        crate::confirm::titled(dialog, title.clone(), content)
     });
     // Subscribed first, so a sign-in refused at once still closes it.
     let back = match cx.try_global::<ReturnPage>() {

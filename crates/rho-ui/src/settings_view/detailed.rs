@@ -224,17 +224,15 @@ impl DetailedRow {
                     })
                     .collect(),
             };
-            dialog
+            let body = v_flex()
+                .gap(space::SIBLING)
+                .text_sm()
+                .children(warnings)
+                .children(rest);
+            let dialog = dialog
                 .entrance(DialogEntrance::Fade)
-                .w(window.rem_size() * DIALOG_REMS)
-                .title(row.title.clone())
-                .child(
-                    v_flex()
-                        .gap(space::SIBLING)
-                        .text_sm()
-                        .children(warnings)
-                        .children(rest),
-                )
+                .w(window.rem_size() * DIALOG_REMS);
+            crate::confirm::titled(dialog, row.title.clone(), body)
         });
     }
 }
