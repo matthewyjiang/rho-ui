@@ -11,7 +11,7 @@ title: Requirements
 
 ## Rho
 
-Rho runs your sessions. Rho UI works with Rho 3 or later, and each newer Rho adds to what it can do. [Rho versions](./versions) lists what each release adds.
+Rho runs your sessions. Rho UI works with Rho 4 or later, and each newer Rho adds to what it can do. Rho UI 0.42 and older work with Rho 3. [Rho versions](./versions) lists what each release adds.
 
 - **Rho UI doesn't need Rho to start.** On a machine without it, Rho UI's setup starts with **Install Rho**, which runs [Rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. Rho UI starts the daemon itself when none is running.
 - **Files, git and `gh` go through the daemon.** Files and Changes, file links, browsing folders to add a project, cloning one, leads and **No project** read a machine's files through its daemon, this machine's too. So do the sidebar's branches and project icons. A pull request's comments and merges run the machine's `gh` through it, and its pictures are fetched there. With a Rho too old for them (see [Older Rho versions](./versions-older)), sessions work without them, and the sidebar names projects by their folders.
