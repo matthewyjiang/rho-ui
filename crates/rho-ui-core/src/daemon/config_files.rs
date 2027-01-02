@@ -9,7 +9,7 @@ use rho_protocol::{
     HooksFileGetParams, HooksFileSetParams, TableChange, TableEntry,
 };
 
-use super::{Daemon, DaemonError};
+use super::{Daemon, DaemonError, OpenSessions};
 
 /// One table as [`Daemon::config_table`] read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,11 +104,12 @@ impl Daemon {
         &self,
         revision: ConfigRevision,
         text: Option<String>,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<OpenSessions, DaemonError> {
         let params = HooksFileSetParams::new(revision, text);
-        self.client
+        let saved = self
+            .client
             .request::<methods::HooksFileSet>(&params)
             .await?;
-        Ok(())
+        Ok(OpenSessions::answered(saved.needs_reopen.as_deref()))
     }
 }

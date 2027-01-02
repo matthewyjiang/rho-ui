@@ -153,7 +153,7 @@ pub use devices::{DeviceError, KeyThere, PairedDevice};
 pub use forges::ForgeEditError;
 pub use history::HistoryError;
 pub use hook_trust::HookTrust;
-pub use hooks_config::HookEditError;
+pub use hooks_config::{HookEditError, OpenSessions};
 use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};

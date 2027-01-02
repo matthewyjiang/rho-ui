@@ -3,6 +3,8 @@
 //! file that doesn't load as text. The fake daemon seeds the user's file
 //! with `notify`, and a project's with `fmt` (`fake_daemon/hooks_files.rs`).
 
+use rho_ui_core::fake_daemon::TakesHooks;
+
 use super::*;
 
 /// A hook added to an untrusted project's file names its program by path,
@@ -163,6 +165,83 @@ fn a_hook_row_edits_turns_off_and_removes_its_hook() {
             .unwrap_or_default()
             .contains("notify"),
         "the daemon removed it"
+    );
+}
+
+/// A change open sessions don't take says so where it was saved: at the
+/// hook, or at its file once the hook is gone or the file was saved whole.
+/// The next change to that file they take says nothing, and one to another
+/// file leaves it be.
+#[test]
+fn a_change_open_sessions_do_not_take_says_so() {
+    const KEPT: &str = "Open sessions won't pick up this change until Rho restarts.";
+    let mut ui = open_with_s1("configured-hooks-kept", Script::default());
+    let says = |ui: &mut Harness, row: &str| {
+        let row = SharedString::from(row.to_owned());
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                label_of(window, row).is_some_and(|it| it.contains(KEPT))
+            })
+            .expect("window is open")
+    };
+    click_label(&mut ui, "Hooks");
+    let (hook, file) = (
+        "hook-details-user:notify-shown-0",
+        "hooks-file-user-details-shown-0",
+    );
+    for (takes, status, kept) in [
+        (TakesHooks::NotS1, "Off", true),
+        (TakesHooks::All, "Active", false),
+    ] {
+        ui.fake().open_sessions_take_hooks(takes);
+        reveal(&mut ui, "hook-enabled-user:notify");
+        ui.click("hook-enabled-user:notify");
+        ui.wait_for_label("hook-user:notify", &format!("user:notify: {status}"));
+        assert_eq!(says(&mut ui, hook), kept, "{takes:?}");
+        shots(&mut ui, &format!("{takes:?}"));
+    }
+    assert!(!says(&mut ui, file));
+
+    ui.fake().open_sessions_take_hooks(TakesHooks::Unserved);
+    ui.click("hook-menu-user:notify");
+    click_menu_item(&mut ui, "Remove…");
+    click_label(&mut ui, "Remove");
+    ui.wait_until("the row gone", |window, _, _| {
+        window.try_find("hook-user:notify").is_none()
+    });
+    assert!(says(&mut ui, file), "its file's row says it");
+    ui.shot("removed");
+
+    // Turns the project's hook off, then on.
+    for (takes, on) in [(TakesHooks::All, false), (TakesHooks::NotS1, true)] {
+        ui.fake().open_sessions_take_hooks(takes);
+        reveal(&mut ui, "hook-enabled-project:fmt");
+        ui.click("hook-enabled-project:fmt");
+        ui.wait_until("the switch", |window, _, _| {
+            let switch = window.find("hook-enabled-project:fmt");
+            switch.checked() == Some(on) && switch.disabled() != Some(true)
+        });
+        assert!(says(&mut ui, file), "{takes:?}: the other file's change");
+    }
+    let says_at_project = |ui: &mut Harness| {
+        // Under what it warns of anyway, if it does.
+        ["0", "1"].map(|line| says(ui, &format!("hook-details-project:fmt-shown-{line}")))
+    };
+    assert!(says_at_project(&mut ui).contains(&true));
+
+    ui.fake().open_sessions_take_hooks(TakesHooks::All);
+    reveal(&mut ui, "hooks-file-edit");
+    ui.click("hooks-file-edit");
+    ui.wait_until("the file's text", |window, _, _| {
+        window.find("hooks-file-save").disabled() != Some(true)
+    });
+    retype(&mut ui, "hooks-file-text", FIXED);
+    ui.click("hooks-file-save");
+    wait_gone(&mut ui, "hooks-file");
+    assert!(!says(&mut ui, file), "they took the file's latest change");
+    assert!(
+        says_at_project(&mut ui).contains(&true),
+        "the project's file didn't change"
     );
 }
 

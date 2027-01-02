@@ -573,7 +573,9 @@ fn status_item(
     let controls = move |_: &RenderOptions, _: &mut Window, cx: &mut App| {
         status_mark(id.clone(), label.clone(), mark, status, cx)
     };
-    DetailedRow::new(details, title, lines, [], controls).item()
+    DetailedRow::new(details, title, lines, [], controls)
+        .wrap_warnings()
+        .item()
 }
 
 /// A section that couldn't be read: `failed`'s reason, or that the rho is

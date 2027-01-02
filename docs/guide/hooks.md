@@ -14,8 +14,10 @@ Hooks run programs at points in a session, such as before a tool runs. Each mach
 
 ## When a change applies
 
-An edited hooks file doesn't apply to open sessions by itself. Each keeps running the hooks it loaded, and a session started after the change gets the new file. To reload an open session's hooks, or to see which hooks it runs and how their latest runs went, open it in Rho's terminal UI and run `/hooks`.
+A change you make in Settings also applies to the machine's open sessions, each once its running turn ends.
+
+A hooks file changed any other way, such as by an agent, applies only to new sessions, so an agent can't remove a hook that's there to stop it. To reload an open session's hooks, or see which it runs and how their latest runs went, open it in Rho's terminal UI and run `/hooks`.
 
 - **`/hooks` is refused during a turn.** Run it once the turn ends.
 - **Rho refuses a reload while a hook that can stop a tool has a mistake**, and the session keeps the hooks it ran.
-- **A new kind of hook needs the session reopened.** If the file adds a blocking hook to a session that started without one, or an observing hook to one without those, Rho refuses the whole reload. The session keeps the hooks it ran until it's opened again.
+- **A new kind of hook waits for Rho to restart.** A session that started without hooks that can stop a tool, or without ones that only watch, can't take its first while open. Settings says so where you saved it.

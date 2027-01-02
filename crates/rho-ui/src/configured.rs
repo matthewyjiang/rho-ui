@@ -176,6 +176,9 @@ struct MachineConfig {
     mcp_tests: BTreeSet<String>,
     /// The latest change to each hook of its hooks files.
     hook_changes: Changes<HookKey, HookChange>,
+    /// What to say at a hooks file of its latest change, when open sessions
+    /// don't take it and no hook's row says so.
+    hooks_files_left: Vec<(HooksConfigScope, SharedString)>,
     /// The latest change to each agent, by the workspace it was asked for.
     agent_changes: Changes<AgentKey, AgentChange>,
     /// The latest deletion of each global file.
@@ -297,6 +300,7 @@ impl Configured {
             mcp_notice: None,
             mcp_tests: BTreeSet::new(),
             hook_changes: Changes::default(),
+            hooks_files_left: Vec::new(),
             agent_changes: Changes::default(),
             deletions: Changes::default(),
             skill_deletions: Changes::default(),
@@ -456,16 +460,16 @@ impl Configured {
     /// written or found changed, reads it all again, as a change for `workspace` does. It
     /// isn't tracked as a row's change is: the file's dialog stays open and
     /// busy until it lands.
-    fn save_file<E: Into<Unsaved>>(
+    fn save_file<O: 'static, E: Into<Unsaved>>(
         machine: &MachineId,
         workspace: Option<PathBuf>,
-        saved: impl Future<Output = Result<(), E>> + 'static,
+        saved: impl Future<Output = Result<O, E>> + 'static,
         cx: &mut Context<'_, Self>,
-    ) -> Task<Result<(), Unsaved>> {
+    ) -> Task<Result<O, Unsaved>> {
         let machine = machine.clone();
         cx.spawn(async move |this, cx| {
             let saved = saved.await.map_err(Into::into);
-            if matches!(saved, Ok(()) | Err(Unsaved::Changed)) {
+            if matches!(saved, Ok(_) | Err(Unsaved::Changed)) {
                 let _ = this.update(cx, |this, cx| this.read_again(&machine, workspace, cx));
             }
             saved
