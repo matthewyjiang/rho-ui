@@ -31,18 +31,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The About screen shows the crate's version, so a tag must name it.
+      # The About screen shows the crate's version, so a tag must name it. A
+      # beta must be that version, as its updates and guest pack go by it.
       - &check-tag
         name: Check the tag against rho-ui's version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/rho-ui/Cargo.toml)
-          case "$GITHUB_REF_NAME" in
-            "v$version" | "v$version"-*) ;;
-            *)
-              echo "::error::the tag $GITHUB_REF_NAME doesn't name rho-ui's version, $version (crates/rho-ui/Cargo.toml)"
-              exit 1
-              ;;
-          esac
+          # As `contains` in the install job's condition.
+          shopt -s nocasematch
+          if [[ $GITHUB_REF_NAME != "v$version" &&
+                ($GITHUB_REF_NAME != "v$version"-* || $GITHUB_REF_NAME == *-beta.*) ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME doesn't name rho-ui's version, $version (crates/rho-ui/Cargo.toml)"
+            exit 1
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - run: python3 scripts/check-rho.py --release
@@ -224,6 +225,7 @@ jobs:
           cd dist
           sha256sum -- * > SHA256SUMS
           as=()
+          shopt -s nocasematch
           case "$TAG" in
             *-beta.*) as=(--prerelease) ;;
             *-*) as=(--draft) ;;
