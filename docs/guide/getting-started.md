@@ -21,7 +21,7 @@ With neither argument, Rho UI reopens your last session without restarting work.
 
 If the machine changes, Rho UI keeps pending input in a local draft. Check the original conversation before resending: the message may have arrived.
 
-Opened from the Finder, the macOS app gets the system's `PATH`, not your shell's. It finds `rho` only in `~/.local/bin`, where Rho's installer puts it, or in `/usr/bin` and the other folders of that `PATH`. Opened from a Linux app menu, it gets the menu's `PATH`. For a `rho` in neither, such as Homebrew's, link it into `~/.local/bin`:
+Opened from the Finder, the macOS app gets the system's `PATH`, not your shell's. It finds `rho` only in `~/.local/bin`, where Rho's installer puts it, or in `/usr/bin` and the other folders of that `PATH`. Opened from a Linux app menu, it gets the menu's `PATH`. For a `rho` in neither, such as mise's, link it into `~/.local/bin`:
 
 ```bash
 mkdir -p ~/.local/bin && ln -s "$(command -v rho)" ~/.local/bin/rho

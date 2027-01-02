@@ -78,7 +78,7 @@ fn newer(version: &str) -> NewerRelease {
 }
 
 /// What `with` does to, or finds of, rho-ui's own update.
-fn app_update<R>(
+pub(super) fn app_update<R>(
     ui: &mut Harness,
     with: impl FnOnce(&mut AppUpdate, &mut gpui_kit::Context<'_, AppUpdate>) -> R,
 ) -> R {
@@ -285,6 +285,35 @@ fn a_failed_switch_saves_nothing_and_retries_the_switch() {
     ui.wait_until("rho-ui's choice", |_, cx, _| {
         cx.global::<Settings>().releases == ReleaseChannel::Beta
     });
+}
+
+/// The release a beta of rho-ui led to brings it back to Stable; the next
+/// beta doesn't.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn the_beta_ends_with_the_release_it_led_to() {
+    for (latest, follows) in [
+        ("0.99.0-beta.2", ReleaseChannel::Beta),
+        ("0.99.0", ReleaseChannel::Stable),
+    ] {
+        let dir = tempfile::tempdir().expect("a folder for the fake rho");
+        let local = daemon("3.46.0", UpdateMethod::Script, "3.46.0");
+        let (mut ui, app_ends) = open("beta-ends", dir.path(), local, &[], None);
+        ui.cx.update(|cx| {
+            crate::settings::update(cx, |settings| settings.releases = ReleaseChannel::Beta);
+        });
+        app_update(&mut ui, |update, cx| {
+            update.pretend_before(APP_BETA);
+            update.checked(ReleaseChannel::Beta, Ok(Some(newer(latest))), cx);
+            update.install(cx);
+        });
+        app_ends.unbounded_send(Ok(())).expect("the install");
+        ui.wait_until("the install", |_, cx, app| {
+            let update = app.updates().read(cx).app_update().read(cx);
+            update.installed() == latest
+        });
+        assert_eq!(followed(&mut ui), follows, "{latest}");
+    }
 }
 
 /// A machine left on the beta, whose newer daemon refuses this rho-ui, goes

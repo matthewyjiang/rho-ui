@@ -9,11 +9,11 @@ mod server;
 use futures::future::LocalBoxFuture;
 #[cfg(not(target_family = "wasm"))]
 use futures::FutureExt as _;
-use gpui_kit::Context;
 #[cfg(test)]
 use gpui_kit::SharedString;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
+use gpui_kit::{Context, Entity};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::release::{self, Installation, Replaced};
 use rho_ui_core::{
@@ -21,9 +21,12 @@ use rho_ui_core::{
     ServerTarget,
 };
 
-use crate::settings;
 #[cfg(not(target_family = "wasm"))]
 use crate::updates;
+use crate::{
+    machines::{MachineStatus, Machines},
+    settings,
+};
 
 pub(crate) use self::server::{Loses, Restart, Server};
 
@@ -62,6 +65,8 @@ pub(crate) struct AppUpdate {
     /// The version on disk before the offer's, if an install put it there
     /// since this rho-ui started.
     before: Option<String>,
+    /// Whether some machine's Rho refuses this rho-ui as too old.
+    refused: bool,
     source: Source,
 }
 
@@ -97,6 +102,7 @@ impl AppUpdate {
             offer: None,
             switching: None,
             before: None,
+            refused: false,
             source: match server {
                 Some(server) => Source::Server(Server::follow(server, cx)),
                 #[cfg(not(target_family = "wasm"))]
@@ -156,6 +162,24 @@ impl AppUpdate {
             Source::Server(server) => server.check_now(),
         }
         cx.notify();
+    }
+
+    /// Checks now once the Rho on one of `machines` refuses this rho-ui as
+    /// too old: only an update helps then, and the next hourly check may be
+    /// far.
+    pub(crate) fn check_if_refused(
+        &mut self,
+        machines: &Entity<Machines>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let machines = machines.read(cx);
+        let refused = machines
+            .iter()
+            .any(|machine| machines.status(&machine.id) == Some(&MachineStatus::NewerDaemon));
+        if refused && !self.refused {
+            self.check_now(cx);
+        }
+        self.refused = refused;
     }
 
     /// A check started: names the releases it looks at.
@@ -321,6 +345,12 @@ impl AppUpdate {
         self.pretend_release(release, cx);
     }
 
+    /// Has the next install replace rho-ui `version`: for UI tests.
+    #[cfg(test)]
+    pub(crate) fn pretend_before(&mut self, version: &str) {
+        self.before = Some(version.to_owned());
+    }
+
     /// Updates as a release build does, with nothing newer out: for UI tests.
     #[cfg(test)]
     pub(crate) fn pretend_release(&mut self, release: FakeRelease, cx: &mut Context<'_, Self>) {
@@ -346,7 +376,10 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if installed.is_ok() {
                     let switched = this.switching.take().filter(|(to, _)| *to == latest);
-                    if let Some((_, releases)) = switched {
+                    let ended = || {
+                        release::ends_beta(this.before(), &latest).then_some(ReleaseChannel::Stable)
+                    };
+                    if let Some(releases) = switched.map(|(_, to)| to).or_else(ended) {
                         settings::update(cx, |settings| settings.releases = releases);
                     }
                 }

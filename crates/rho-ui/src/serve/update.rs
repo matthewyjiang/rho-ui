@@ -10,9 +10,10 @@ use axum::{
     response::Response,
 };
 use rho_ui_core::{
+    platform,
     release::{self, ProgramFile},
     server::wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
-    AppOffer, DaemonError, NewerRelease, OfferState,
+    AppOffer, DaemonError, NewerRelease, OfferState, ReleaseChannel,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -483,6 +484,16 @@ async fn install(program: &Program, version: &str) -> Result<Tried, Failure> {
     match program.try_out().await {
         Ok(tried) => {
             replaced.accept();
+            if release::ends_beta(&program.version.to_string(), version) {
+                let mut settings = crate::settings::Settings::load();
+                settings.releases = ReleaseChannel::Stable;
+                settings.save();
+                if let Some(why) = &settings.unsaved {
+                    platform::say(format_args!(
+                        "rho-ui: couldn't save the switch back to Stable, so it still gets betas: {why}"
+                    ));
+                }
+            }
             Ok(tried)
         }
         Err(why) => {
