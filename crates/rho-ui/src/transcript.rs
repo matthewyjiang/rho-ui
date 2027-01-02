@@ -1687,8 +1687,7 @@ impl Transcript {
                 row,
                 fold: Fold::Steps,
             } => {
-                let steps = self.steps.get_mut(row)?;
-                steps.toggle();
+                self.steps.get_mut(row)?.toggle();
                 row..row + 1
             }
             Action::Fold {
@@ -1706,7 +1705,7 @@ impl Transcript {
                 if self.is_unfolded(turn) && !says_less {
                     self.worked[turn] = Working::Folded;
                 } else {
-                    self.open_working(turn);
+                    self.worked[turn] = Working::Open;
                 }
                 self.timeline.turn_rows(turn)
             }
@@ -2030,7 +2029,7 @@ impl Transcript {
                         release: self.release.as_ref(),
                         start: self.ix(run.start),
                         name: self.names.run(run),
-                        steps: self.steps[row],
+                        steps: self.step_fold(row),
                         details: &self.details[run.clone()],
                         images: &self.attachments[run.clone()],
                         diffs: &self.diffs,
@@ -2048,7 +2047,6 @@ impl Transcript {
                         },
                         whole: &handlers.whole,
                         lines: Lines::new(&self.keys, row),
-                        said_above: self.is_said_above(row),
                         on_fold,
                     },
                     cx,

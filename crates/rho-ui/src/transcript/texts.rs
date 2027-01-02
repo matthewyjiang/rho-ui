@@ -38,7 +38,7 @@ impl Transcript {
                     .into_iter()
                     .collect()
             }
-            Some(Row::Work(run)) if run.len() == 1 || self.steps[row].is_open() => run
+            Some(Row::Work(run)) if self.lists_steps(row) => run
                 .clone()
                 .filter(|&ix| is_open(ix))
                 .filter(|&ix| {
@@ -64,7 +64,7 @@ impl Transcript {
             return false;
         }
         let run = match self.timeline.rows().get(row) {
-            Some(Row::Work(run)) if run.len() == 1 || self.steps[row].is_open() => run.clone(),
+            Some(Row::Work(run)) if self.lists_steps(row) => run.clone(),
             _ => return self.surface_row(row, entries).is_some(),
         };
         run.filter(|&ix| self.details.get(ix).is_some_and(|shows| shows.is_open()))

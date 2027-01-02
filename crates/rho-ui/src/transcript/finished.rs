@@ -2,7 +2,7 @@
 //! its steps and folds them, if it took any, or says that it was cut short.
 //! Opened, it says whole why the turn failed.
 
-use std::{borrow::Cow, ops::Range, rc::Rc};
+use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _};
@@ -23,12 +23,11 @@ use crate::work::{self, Disclosure, Height};
 pub(super) enum Working {
     /// Behind the turn's line.
     Folded,
-    /// The same, folded out of the person's sight.
+    /// Folded without motion, off screen or in place of a folded row.
     Past,
     /// The person opened it.
     Open,
-    /// The turn ended as the person read there: it stays as it was, under
-    /// its line.
+    /// The turn ended as the person read there: show its steps without motion.
     Kept,
     /// The same, with its prompt in view: the line waits, as it would push
     /// down what they read.
@@ -164,6 +163,12 @@ impl Transcript {
             let mut after = prompt + 1..rows.end;
             let working = if !self.scroll.is_read(cx) {
                 Working::Folded
+            } else if self.lone_summary(turn) {
+                if !self.steps[prompt + 1].is_open() || !reads(prompt + 1) {
+                    Working::Past
+                } else {
+                    Working::Kept
+                }
             } else if reads(prompt) && after.clone().any(reads) {
                 Working::Unsaid
             } else if after.any(|row| reads(row) && self.folds(row, entries).is_some()) {
@@ -171,6 +176,9 @@ impl Transcript {
             } else {
                 Working::Past
             };
+            if matches!(working, Working::Kept | Working::Past) {
+                self.keep_steps(turn, working, cx);
+            }
             self.worked[turn] = working;
         }
         self.ending_changed(turn, entries, cx);
@@ -192,33 +200,68 @@ impl Transcript {
             if in_view && self.scroll.is_read(cx) {
                 continue;
             }
-            self.worked[turn] = Working::Kept;
-            self.remeasure(prompt..prompt + 1, cx);
-        }
-    }
-
-    /// Opens `turn`'s working. All in one row, it opens as that row's steps,
-    /// which the turn's line sums up already.
-    pub(super) fn open_working(&mut self, turn: usize) {
-        self.worked[turn] = Working::Open;
-        if let Some(Range { start, end }) = self.timeline.working(turn) {
-            if start + 1 == end {
-                self.steps[start] = Disclosure::Open;
+            if self.scroll.is_read(cx) {
+                self.keep_steps(turn, Working::Kept, cx);
             }
+            self.worked[turn] = Working::Kept;
+            self.remeasure(self.timeline.turn_rows(turn), cx);
         }
     }
 
-    /// Whether the line of `row`'s turn sums up just what its own would.
-    pub(super) fn is_said_above(&self, row: usize) -> bool {
-        self.timeline.turn_of(row).is_some_and(|turn| {
-            self.clock.is_finished(turn)
-                && !matches!(
-                    self.worked[turn],
-                    Working::Kept | Working::Unsaid | Working::Joined
-                )
-                && self.steps[row].is_open()
-                && self.timeline.working(turn) == Some(row..row + 1)
-        })
+    /// A turn line can replace a lone summary in place, open or closed.
+    pub(super) fn lone_summary(&self, turn: usize) -> bool {
+        self.timeline
+            .working(turn)
+            .is_some_and(|rows| rows.len() == 1 && self.has_summary(rows.start))
+    }
+
+    /// If the top item loses its summary, hold the first step below it,
+    /// or the following answer when the whole row folds away.
+    fn keep_steps(&self, turn: usize, working: Working, cx: &mut App) {
+        let top = self.scroll.top(cx);
+        if let Some(down) = self.after_summary(turn, top.item_ix, -top.offset_in_item, working, cx)
+        {
+            self.scroll.put(top.item_ix, down, cx);
+        }
+    }
+
+    /// Where the same item starts after the turn takes over its summary.
+    pub(super) fn after_summary(
+        &self,
+        turn: usize,
+        item: usize,
+        down: Pixels,
+        working: Working,
+        cx: &App,
+    ) -> Option<Pixels> {
+        let row = self.items.borrow().locate(item)?.row;
+        if self.timeline.turn_of(row) != Some(turn) || !self.has_summary(row) {
+            return None;
+        }
+        if working == Working::Past {
+            return Some(self.scroll.down(item + 1, cx));
+        }
+        self.steps[row]
+            .is_open()
+            .then(|| down + cx.theme().font_size * work::ICON_REMS)
+    }
+
+    pub(super) fn has_summary(&self, row: usize) -> bool {
+        matches!(self.timeline.rows().get(row), Some(Row::Work(run)) if run.len() > 1)
+    }
+
+    pub(super) fn lists_steps(&self, row: usize) -> bool {
+        self.step_fold(row).is_none_or(Disclosure::is_open)
+    }
+
+    /// Only a run with several steps and no turn line has its own fold.
+    pub(super) fn step_fold(&self, row: usize) -> Option<Disclosure> {
+        let summed = !self.is_plain_chat()
+            && self
+                .timeline
+                .turn_of(row)
+                .is_some_and(|turn| self.clock.is_finished(turn) && self.worked[turn].is_said());
+        (self.has_summary(row) && !summed).then(|| self.steps[row])
     }
 
     /// Whether `turn` has a line that opens its working, or why it failed.
@@ -380,8 +423,11 @@ impl Transcript {
                 },
             ))
         });
+        // When this replaces a running summary, move the gap from above
+        // the line to below it so the steps stay where they were.
+        let replaces = self.worked[turn] == Working::Kept && self.lone_summary(turn);
         div()
-            .pt_3()
+            .when(!replaces, gpui_kit::Styled::pt_3)
             .child(div().flex().child(line))
             .children(whole)
             .into_any_element()

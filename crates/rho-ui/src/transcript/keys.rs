@@ -126,18 +126,17 @@ impl Transcript {
     /// The lines row `row` of the steps `run` draws that open or fold.
     fn lines_of(&self, row: usize, run: Range<usize>, entries: &[Entry]) -> Vec<Action> {
         let line = |fold| Action::Fold { row, fold };
-        let details = run.clone().filter(|&ix| {
+        let details = run.filter(|&ix| {
             Step::shown(&entries[ix], ix, self.release.as_ref()).is_some_and(|step| {
                 work::opens(step, self.attachments.get(ix).map_or(&[], Vec::as_slice))
             })
         });
         let details = details.map(|ix| line(Fold::Details(ix)));
-        if run.len() == 1 || self.is_said_above(row) {
+        let Some(listed) = self.step_fold(row) else {
             return details.collect();
-        }
-        let listed = self.steps.get(row).is_some_and(|steps| steps.is_open());
+        };
         std::iter::once(line(Fold::Steps))
-            .chain(details.filter(|_| listed))
+            .chain(details.filter(|_| listed.is_open()))
             .collect()
     }
 

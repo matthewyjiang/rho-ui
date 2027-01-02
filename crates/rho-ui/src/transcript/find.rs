@@ -1039,7 +1039,7 @@ impl Transcript {
         let folds = self.folds(row, entries);
         let folded = |turn: &usize| self.clock.is_finished(*turn) && !self.worked[*turn].is_open();
         if let Some(turn) = folds.filter(folded) {
-            self.open_working(turn);
+            self.worked[turn] = super::finished::Working::Open;
             opened = self.timeline.turn_rows(turn);
         }
         let open = |shows: Option<&mut Disclosure>| {

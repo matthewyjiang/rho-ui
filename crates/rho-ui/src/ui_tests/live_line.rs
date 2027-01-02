@@ -268,3 +268,71 @@ fn the_mark_of_a_turn_at_work_turns() {
         ui.settle();
     }
 }
+
+/// Opening the turn reveals the steps on both sides of an update without
+/// asking the reader to open each group separately.
+#[test]
+fn one_line_opens_work_across_an_update() {
+    let mut ui = Harness::start("work-update", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    let id = SessionId::from(SESSION);
+    ui.fake()
+        .stream(&id, StreamPart::Thought("Check the path."));
+    ui.fake().stream(&id, StreamPart::Tool);
+    ui.fake()
+        .stream(&id, StreamPart::Reply("I'll check the callers too."));
+    ui.fake().work(SESSION, 1);
+    end(&mut ui, StreamPart::Done(""));
+    ui.toggle_turn("worked-0");
+    ui.act(|window, _| {
+        for id in ["step-2", "reply-3", "step-4"] {
+            assert!(is_visible(window, id), "missing {id}");
+        }
+        assert!(!is_visible(window, "work-summary"));
+    });
+}
+
+/// The turn line replaces the running summary without moving the answer or
+/// undoing the reader's choice to close the steps.
+#[test]
+fn the_turn_line_takes_over_the_running_fold() {
+    for open in [false, true] {
+        let mut ui = Harness::start("work-reading", Script::default());
+        new_session_with(&mut ui, "stream");
+        ui.wait_for_session("the turn", |session| session.state().is_busy());
+        let id = SessionId::from(SESSION);
+        ui.fake().work(SESSION, 1);
+        let answer = long("Answer");
+        ui.fake().stream(&id, StreamPart::Reply(&answer));
+        ui.wait_for_session("the answer", |session| {
+            matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text() == answer)
+        });
+        ui.settle();
+        super::surfaces::scroll(&mut ui, |list, cx| {
+            list.scroll_to_item(0, cx);
+        });
+        ui.settle();
+        ui.click("work-summary");
+        ui.settle();
+        if !open {
+            ui.click("work-summary");
+            ui.settle();
+        }
+        if !open {
+            super::surfaces::scroll(&mut ui, |list, cx| {
+                list.scroll_to_item(1, cx);
+            });
+            ui.settle();
+            assert!(!is_seen(&mut ui, "user-0"));
+        }
+        let was = ui.bounds_of("reply-6").top();
+        end(&mut ui, StreamPart::Done(&answer));
+        assert_eq!(ui.bounds_of("reply-6").top(), was);
+        assert!(is_seen(&mut ui, "worked-0"));
+        assert!(!is_seen(&mut ui, "work-summary"));
+        assert_eq!(is_seen(&mut ui, "step-1"), open);
+        ui.toggle_turn("worked-0");
+        assert_eq!(is_seen(&mut ui, "step-1"), !open);
+    }
+}

@@ -152,7 +152,13 @@ impl Transcript {
         // The page's last turn finished, and folds now that its prompt is
         // here: not under the user, who reads its working.
         if let (Some(turn), Some((_, _, true))) = (joined_turn, read) {
-            self.worked[turn] = Working::Kept;
+            self.worked[turn] = if self.lone_summary(turn)
+                && !self.steps[self.timeline.turns()[turn] + 1].is_open()
+            {
+                Working::Past
+            } else {
+                Working::Kept
+            };
         }
         let counts: Vec<usize> = (0..front)
             .map(|row| self.item_count(row, entries))
@@ -168,6 +174,10 @@ impl Transcript {
         let joined = joined_turn.map_or(first, |joined| self.timeline.turn_rows(joined));
         self.remeasure(joined, cx);
         if let Some((item, down)) = read {
+            let down = joined_turn
+                .filter(|&turn| self.worked[turn] == Working::Kept)
+                .and_then(|turn| self.after_summary(turn, item, down, Working::Kept, cx))
+                .unwrap_or(down);
             self.scroll.keep(item, down, cx);
         }
         // Laid out anew, the older-history row asks for the next page once
