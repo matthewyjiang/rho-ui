@@ -180,6 +180,9 @@ impl ChannelModel {
             return;
         }
         self.problem = None;
+        // One that couldn't follow the session would refuse this pick too,
+        // with what was so before.
+        self.kept = None;
         self.picked = Some((change, cx.entity()));
         cx.notify();
         let opened = self.sessions.open(&self.key, &self.channel, window, cx);

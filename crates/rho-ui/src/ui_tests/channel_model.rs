@@ -245,7 +245,7 @@ fn a_switch_that_fails_after_settings_close_lets_the_session_go() {
 }
 
 /// Rho won't open the session: the row goes back to the model it has, with
-/// why, and the next pick goes through.
+/// why, and the next pick goes through, whatever the refused view does.
 #[test]
 fn a_channels_model_stays_where_its_session_wont_open() {
     let local = keeper();
@@ -259,7 +259,18 @@ fn a_channels_model_stays_where_its_session_wont_open() {
     wait_for_model(&mut ui, "Small");
     shots(&mut ui, "refused");
     local.take_attaches(&SessionId::from(SESSION));
+    local.hold(Answers::BotCalls);
     pick(&mut ui, "model-fake/large");
+    ui.wait_until("the session asked for", |_, _, _| {
+        local.waiting(Answers::BotCalls) == 1
+    });
+    // The view that was refused is told of each change of focus.
+    ui.blur();
+    ui.act(|window, _| {
+        window.activate_window();
+        assert!(!is_visible(window, TROUBLE), "refused for the last pick");
+    });
+    local.release(Answers::BotCalls);
     confirm_switch(&mut ui);
     wait_for_model(&mut ui, "Large");
     ui.act(|window, _| assert!(!is_visible(window, TROUBLE)));
