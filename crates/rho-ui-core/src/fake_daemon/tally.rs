@@ -199,7 +199,7 @@ fn tally_extensions() -> Vec<rho_protocol::ExtensionEntry> {
 
     let mut rtk = ExtensionEntry::new(
         "user/rtk".into(),
-        "rtk".into(),
+        "RTK".into(),
         ExtensionOrigin::User,
         ExtensionStatus::Enabled,
     );
@@ -234,7 +234,7 @@ fn tally_extensions() -> Vec<rho_protocol::ExtensionEntry> {
     ));
     let mut advisor = ExtensionEntry::new(
         "user/advisor".into(),
-        "advisor".into(),
+        "Advisor".into(),
         ExtensionOrigin::User,
         ExtensionStatus::Disabled,
     );

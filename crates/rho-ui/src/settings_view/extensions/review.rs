@@ -42,15 +42,48 @@ struct Permission {
     before: Option<String>,
 }
 
+/// What is known of an extension's permissions before a change.
+#[derive(Default)]
+struct Before<'a> {
+    runs: Option<&'a [String]>,
+    writes: Option<&'a [String]>,
+    definition: Option<&'a ExtensionDefinition>,
+}
+
+/// The width that fits every row's label and the facts below them.
+fn label_width(rows: &[Permission], window: &Window) -> gpui_kit::Pixels {
+    let width = |label| text_width(label, rems(0.875), window);
+    rows.iter()
+        .map(|row| width(row.label))
+        .fold(width("Applies to"), gpui_kit::Pixels::max)
+}
+
 impl Permission {
     fn new(label: &'static str, now: &[String], before: Option<&[String]>) -> Self {
         Self {
             label,
             value: permissions(now),
-            before: before
-                .filter(|old| *old != now)
-                .map(|old| format!("was {}", permissions(old))),
+            before: before.filter(|old| *old != now).map(|old| match old {
+                [] => "was nothing".to_owned(),
+                old => format!("was {}", permissions(old)),
+            }),
         }
+    }
+
+    /// What `now` may do, next to what it could do before. Git hosts and
+    /// checks show only for an extension that has them, or had.
+    fn all(now: &ExtensionDefinition, before: &Before<'_>) -> Vec<Self> {
+        let old = before.definition.map(|old| old.git_hosts.as_slice());
+        let connects = !now.git_hosts.is_empty() || old.is_some_and(|old| !old.is_empty());
+        connects
+            .then(|| Self::new(CONNECTS, &now.git_hosts, old))
+            .into_iter()
+            .chain([
+                Self::new("Runs", &now.runs, before.runs),
+                Self::new("Writes to", &now.writes, before.writes),
+            ])
+            .chain(Self::checks(now, before.definition))
+            .collect()
     }
 
     /// Only where the extension checks commands, or did before an update.
@@ -93,27 +126,27 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
     let (Some(d), Some(revision)) = (&entry.definition, &entry.revision) else {
         return;
     };
-    let (why, runs, writes) = match &entry.status {
-        Status::Disabled => (None, None, None),
+    let (why, before) = match &entry.status {
+        Status::Disabled => (None, Before::default()),
         Status::NeedsApproval => (
             Some("Its earlier approval didn't cover this exact file."),
-            None,
-            None,
+            Before::default(),
         ),
         Status::Changed => (
             Some("It changed since you turned it on. Earlier permissions are unknown."),
-            None,
-            None,
+            Before::default(),
         ),
         Status::CodeChanged => (
             Some("The code changed since you turned it on. Permissions are unchanged."),
-            None,
-            None,
+            Before::default(),
         ),
         Status::PermissionsChanged { runs, writes } => (
             Some("It changed since you turned it on."),
-            Some(runs.as_slice()),
-            Some(writes.as_slice()),
+            Before {
+                runs: Some(runs),
+                writes: Some(writes),
+                definition: None,
+            },
         ),
         _ => return,
     };
@@ -134,12 +167,16 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         entry.id.clone(),
         revision.clone(),
     );
-    let mut rows = vec![
-        Permission::new("Runs", &d.runs, runs),
-        Permission::new("Writes to", &d.writes, writes),
-    ];
-    rows.extend(Permission::checks(d, None));
-    let widest = if d.guard { CHECKS } else { "Writes to" };
+    let mut rows = Permission::all(d, &before);
+    // Anyone can give an extension any name.
+    if let Some(path) = &entry.path {
+        let file = Permission {
+            label: FILE,
+            value: path.display().to_string(),
+            before: None,
+        };
+        rows.insert(0, file);
+    }
     let warnings = warnings(d);
     Review {
         stakes: crate::confirm::Stakes::Change,
@@ -152,7 +189,7 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         window,
         cx,
         move |window, cx| {
-            let width = text_width(widest, rems(0.875), window);
+            let width = label_width(&rows, window);
             v_flex()
                 .gap(space::GROUP)
                 .text_sm()
@@ -182,7 +219,9 @@ use rho_ui_core::{
 };
 
 const WARNING: &str =
-    "These programs run with your permissions before command approval. They are not sandboxed.";
+    "These programs run with your permissions, without asking first. They are not sandboxed.";
+pub(super) const FILE: &str = "File";
+pub(super) const CONNECTS: &str = "Connects to";
 pub(super) const CHECKS: &str = "Checks commands";
 pub(super) const CHECKS_VALUE: &str = "Can stop them or ask you";
 const CHECKS_WARNING: &str = "Reads each shell command Rho is about to run, not other tools. If it breaks or its file changes, those commands are blocked until you review it or turn it off.";
@@ -209,16 +248,22 @@ pub(super) fn change(
         Action::Remove { .. } => ("Remove", Stakes::Loss, Lucide::Trash),
         _ => return,
     };
-    let name = preview
-        .id
-        .split_once('/')
-        .map_or(preview.id.as_str(), |(_, name)| name);
+    let name = &preview.definition.name;
     let title = format!("{confirm} {name}?").into();
     let id = preview.id.clone();
     let change = ExtensionsApplyParams::new(request, preview.revision.clone());
     let removing = stakes == Stakes::Loss;
     let previous = preview.update.as_ref().map(|u| &u.previous);
-    let checks = Permission::checks(&preview.definition, previous).filter(|_| !removing);
+    let before = Before {
+        runs: previous.map(|old| old.runs.as_slice()),
+        writes: previous.map(|old| old.writes.as_slice()),
+        definition: previous,
+    };
+    let rows = if removing {
+        Vec::new()
+    } else {
+        Permission::all(&preview.definition, &before)
+    };
     Review {
         icon,
         stakes,
@@ -230,8 +275,7 @@ pub(super) fn change(
         window,
         cx,
         move |window, cx| {
-            let widest = checks.as_ref().map_or("Applies to", |row| row.label);
-            let width = text_width(widest, rems(0.875), window);
+            let width = label_width(&rows, window);
             let mut body = v_flex()
                 .text_sm()
                 .gap(space::GROUP)
@@ -255,7 +299,7 @@ pub(super) fn change(
                 );
             } else {
                 body = body
-                    .child(declaration(&preview, checks.as_ref(), width, cx))
+                    .child(declaration(&preview, &rows, width, cx))
                     .child(metadata(&preview, width, cx));
             }
             let scope = match origin {
@@ -271,16 +315,18 @@ pub(super) fn change(
 
 fn declaration(
     preview: &ExtensionReview,
-    checks: Option<&Permission>,
+    rows: &[Permission],
     width: gpui_kit::Pixels,
     cx: &App,
 ) -> Div {
     let d = &preview.definition;
-    let before = preview.update.as_ref().map(|u| &u.previous);
     let mut body = v_flex().gap(space::PART);
     if let Some(update) = &preview.update {
         let old = &update.previous;
-        let changed = old.runs != d.runs || old.writes != d.writes || old.guard != d.guard;
+        let changed = old.runs != d.runs
+            || old.writes != d.writes
+            || old.guard != d.guard
+            || old.git_hosts != d.git_hosts;
         let permissions = if changed {
             "Permissions changed."
         } else {
@@ -303,13 +349,10 @@ fn declaration(
     } else if !d.description.is_empty() {
         body = body.child(d.description.clone());
     }
-    body = body
-        .child(Permission::new("Runs", &d.runs, before.map(|d| d.runs.as_slice())).row(width, cx))
-        .child(
-            Permission::new("Writes to", &d.writes, before.map(|d| d.writes.as_slice()))
-                .row(width, cx),
-        )
-        .children(checks.map(|row| row.row(width, cx).id("extension-checks").test_support()));
+    body = body.children(
+        rows.iter()
+            .map(|row| row.row(width, cx).id(row.label).test_support()),
+    );
     let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
     let warnings = if enabled { warnings(d) } else { Vec::new() };
     v_flex()

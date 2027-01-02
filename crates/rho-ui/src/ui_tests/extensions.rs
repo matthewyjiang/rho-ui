@@ -9,7 +9,7 @@ use rho_ui_core::{
 fn changed() -> ExtensionEntry {
     let mut build = ExtensionEntry::new(
         "project/build".into(),
-        "build".into(),
+        "Build".into(),
         ExtensionOrigin::Project,
         ExtensionStatus::PermissionsChanged {
             runs: vec!["cargo".into()],
@@ -247,10 +247,11 @@ fn add_a_project_extension_from_a_repository() {
     assert_eq!(ui.fake().extensions(), [build]);
 }
 
-/// An update that only starts checking commands changes what the extension may
-/// do, which its review must say before the new copy is approved.
+/// An update that only starts checking commands or connects another Git host
+/// changes what the extension may do, which its review must say before the new
+/// copy is approved.
 #[test]
-fn an_update_that_starts_checking_commands_says_so() {
+fn an_update_that_may_do_more_says_so() {
     let mut build = changed();
     build.status = ExtensionStatus::Enabled;
     build.install = Some(ExtensionInstall::new(
@@ -260,7 +261,9 @@ fn an_update_that_starts_checking_commands_says_so() {
         Some("83cc454".into()),
     ));
     let mut next = build.clone();
-    next.definition.as_mut().unwrap().guard = true;
+    let definition = next.definition.as_mut().unwrap();
+    definition.guard = true;
+    definition.git_hosts = vec!["git.example.com".into()];
     let mut preview = review(&next);
     preview.update = Some(ExtensionUpdate::new(
         build.definition.clone().unwrap(),
@@ -286,8 +289,48 @@ fn an_update_that_starts_checking_commands_says_so() {
     ui.wait_for_label("extension-update", "Check for updates");
     ui.click("extension-update");
     ui.wait_for_label("confirm-ok", "Update");
-    ui.act(|window, _| assert!(is_visible(window, "extension-checks")));
+    ui.act(|window, _| {
+        for row in ["Checks commands", "Connects to"] {
+            assert!(is_visible(window, row), "{row}");
+        }
+    });
     shots(&mut ui, "update");
     ui.click("confirm-ok");
     ui.wait_for_daemon("the update", |fake| fake.extensions() == [next.clone()]);
+}
+
+/// What ships with Rho is turned off and on with its switch alone, without the
+/// review that someone else's script gets.
+#[test]
+fn a_built_in_extension_needs_no_review() {
+    let mut gitea = ExtensionEntry::new(
+        "built-in/gitea".into(),
+        "Gitea and Codeberg".into(),
+        ExtensionOrigin::BuiltIn,
+        ExtensionStatus::Enabled,
+    );
+    gitea.revision = Some("shipped".into());
+    gitea.definition = Some(ExtensionDefinition::new(
+        "Gitea and Codeberg".into(),
+        "Show pull requests from codeberg.org and gitea.com".into(),
+        "0.1.0".into(),
+        "experimental-1".into(),
+        vec!["tea".into()],
+        vec![],
+    ));
+    let mut ui = super::configured::open_with_s1("extension-built-in", Script::default());
+    ui.fake().set_extensions(vec![changed(), gitea]);
+    ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    let toggle = "extension-toggle-built-in/gitea";
+    ui.wait_until("the switch", |w, _, _| is_usable(w, toggle));
+    shots(&mut ui, "built-in");
+    for status in [ExtensionStatus::Disabled, ExtensionStatus::Enabled] {
+        ui.wait_until("the switch", |w, _, _| is_usable(w, toggle));
+        ui.click(toggle);
+        let on = status == ExtensionStatus::Enabled;
+        ui.wait_until("switched", |w, _, _| w.find(toggle).checked() == Some(on));
+        assert_eq!(ui.fake().extensions()[1].status, status);
+    }
 }
