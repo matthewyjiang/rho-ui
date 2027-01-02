@@ -354,19 +354,20 @@ fn lock_file(dir: &Path) -> io::Result<File> {
         .open(dir.join("rho-ui.exe.lock"))
 }
 
-/// Checks for a release newer than `current`, this rho-ui's version, of the
-/// releases `follows` names then, now and
-/// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped, and
-/// hands `checked` the releases each check looked at and what it found. One that failed, as when GitHub is
-/// out of reach, has said why on stderr.
+/// Checks for a release newer than `current`, this rho-ui's version, now and
+/// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped. Each
+/// check starts with `starts`, which names the releases it looks at, and
+/// hands `checked` those and what it found. One that failed, as when GitHub
+/// is out of reach, has said why on stderr. To check sooner, drop it while
+/// it waits and watch anew.
 pub async fn watch<S: Future<Output = ()>>(
     current: &str,
-    follows: impl Fn() -> ReleaseChannel,
+    starts: impl Fn() -> ReleaseChannel,
     sleep: impl Fn(Duration) -> S,
     mut checked: impl FnMut(ReleaseChannel, Result<Option<NewerRelease>, DaemonError>),
 ) {
     loop {
-        let channel = follows();
+        let channel = starts();
         let found = match newest(channel).await.and_then(|newest| {
             let newer = newest > version_of(current)?;
             Ok(newer.then_some(newest))

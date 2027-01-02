@@ -492,7 +492,7 @@ pub struct UpdateStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
-    /// None ended yet.
+    /// It is under way.
     #[default]
     Pending,
     /// It found out whether one is out.
@@ -540,6 +540,8 @@ pub enum RestartState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UpdateAsk {
+    /// Check for a newer release now, unless a check is under way.
+    Check,
     /// Install the release on offer.
     Install,
     /// Restart into the program installed.

@@ -14,7 +14,10 @@ use rho_ui_core::{
     server::wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
     AppOffer, DaemonError, NewerRelease, OfferState,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
 
 use super::{
     auth::Token,
@@ -71,6 +74,10 @@ impl Drop for Counted {
 /// Something that moves the update along.
 #[derive(Debug)]
 enum Event {
+    /// A page asked to check for a newer release now.
+    Check,
+    /// A check for a newer release started.
+    Checking,
     /// A check for a newer release ended.
     Checked(Result<Option<NewerRelease>, DaemonError>),
     /// See whether another rho-ui is installed in this one's place.
@@ -98,6 +105,8 @@ enum Event {
 /// What an [`Event`] calls for.
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
+    /// Check for a newer release.
+    Check,
     /// Install this release.
     Install(String),
     /// Try the program installed, for its version alone.
@@ -123,6 +132,17 @@ struct Course {
 impl Course {
     fn follow(&mut self, event: Event) -> Option<Next> {
         match event {
+            Event::Check => {
+                let ended = matches!(self.status.check, Check::Done | Check::Failed);
+                ended.then(|| {
+                    self.status.check = Check::Pending;
+                    Next::Check
+                })
+            }
+            Event::Checking => {
+                self.status.check = Check::Pending;
+                None
+            }
             Event::Checked(Ok(newer)) => {
                 self.status.check = Check::Done;
                 AppOffer::check_found(&mut self.status.offer, newer);
@@ -318,6 +338,20 @@ impl Updates {
     }
 }
 
+/// Checks for a release newer than `program`, now and hourly after.
+fn watch_releases(program: &Program, updates: &Updates) -> JoinHandle<()> {
+    let (current, updates) = (program.version.to_string(), updates.clone());
+    tokio::spawn(async move {
+        let starts = || {
+            updates.send(Event::Checking);
+            // The desktop app on this machine may switch them.
+            crate::settings::Settings::load().releases
+        };
+        let checked = |_, found| updates.send(Event::Checked(found));
+        release::watch(&current, starts, tokio::time::sleep, checked).await;
+    })
+}
+
 /// Carries out the update of `program` until the server may hand over.
 async fn run(
     mut program: Program,
@@ -326,14 +360,7 @@ async fn run(
     mut events: mpsc::UnboundedReceiver<Event>,
     leave: oneshot::Sender<Leaving>,
 ) {
-    let current = program.version.to_string();
-    let checked = updates.clone();
-    tokio::spawn(async move {
-        let send = |_, found| checked.send(Event::Checked(found));
-        // The desktop app on this machine may switch them.
-        let follows = || crate::settings::Settings::load().releases;
-        release::watch(&current, follows, tokio::time::sleep, send).await;
-    });
+    let mut checks = watch_releases(&program, &updates);
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let mut scripts = updates.scripts.0.subscribe();
     // The file last known to be there: at first, the one that runs.
@@ -366,6 +393,10 @@ async fn run(
         });
         match next {
             None => {}
+            Some(Next::Check) => {
+                checks.abort();
+                checks = watch_releases(&program, &updates);
+            }
             Some(Next::Look) => {
                 let Some(now) = program.installation.program_file() else {
                     continue;
@@ -503,6 +534,7 @@ async fn serve_page(updates: Updates, mut socket: WebSocket) {
             Some(Ok(Message::Close(_)) | Err(_)) | None => return,
         };
         match serde_json::from_str(&text) {
+            Ok(UpdateAsk::Check) => updates.send(Event::Check),
             Ok(UpdateAsk::Install) => updates.send(Event::Install),
             Ok(UpdateAsk::Restart { now }) => updates.send(Event::Restart { now }),
             Ok(UpdateAsk::Ready) if status.borrow().restart == RestartState::Restarting => {
@@ -580,6 +612,19 @@ mod tests {
         }
         let (updates, _) = Updates::start(None, None);
         assert_eq!(updates.status.borrow().check, Check::Never);
+    }
+
+    /// Pages that ask for a check share one, also one that the hour started.
+    #[test]
+    fn pages_asking_for_a_check_share_the_one_under_way() {
+        let mut course = offered();
+        assert_eq!(course.follow(Event::Check), Some(Next::Check));
+        assert_eq!(course.status.check, Check::Pending);
+        assert!(offer(&course).is_some(), "what is known stays");
+        assert_eq!(course.follow(Event::Check), None);
+        course.follow(Event::Checked(Ok(None)));
+        course.follow(Event::Checking);
+        assert_eq!(course.follow(Event::Check), None);
     }
 
     /// Two pages that press Install, then Restart, at the same moment start

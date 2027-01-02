@@ -56,6 +56,9 @@ pub(crate) const RESTART_COUNTDOWN: Duration = Duration::from_secs(5);
 /// shows a notification (`gpui-component` 1.1.0, `NotificationList::push`).
 const DONE_SHOWN: Duration = Duration::from_secs(5);
 
+/// What says that checks are under way.
+const CHECKING: &str = "Checking for updates…";
+
 /// How often it looks whether the countdown has ended, or what holds it
 /// has.
 const TICK: Duration = Duration::from_secs(1);
@@ -416,12 +419,8 @@ impl Updates {
             let id = &machine.id;
             let ran = self.run.as_ref().and_then(|run| run.rho.get(id));
             let together = app_installed && ran.is_some();
-            let (mut from, mut to) = ran.cloned().unwrap_or_else(|| {
-                let installed = installs
-                    .installed(id)
-                    .map(|version| version.to_owned().into());
-                (installed, None)
-            });
+            let installed = || installs.installed(id).map(|found| found.to_owned().into());
+            let (mut from, mut to) = ran.cloned().unwrap_or_else(|| (installed(), None));
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
             let state = match (offer, status) {
@@ -460,12 +459,13 @@ impl Updates {
                         tasks => RowState::Waits { tasks },
                     }
                 }
+                // Also newer than what an earlier run installed.
                 (Some(Offer::Update { latest }), _) => {
-                    to = Some(latest);
+                    (from, to) = (installed(), Some(latest));
                     RowState::Available
                 }
                 (Some(Offer::InTerminal { latest, command }), _) => {
-                    to = Some(latest);
+                    (from, to) = (installed(), Some(latest));
                     RowState::InTerminal { command }
                 }
                 (_, Some(MachineStatus::Connecting)) if installing && ran.is_some() => {
@@ -850,17 +850,37 @@ impl Updates {
         }
     }
 
+    /// Checks rho-ui and the Rho of each connected machine now, for a person
+    /// who opens the Updates dialog. The rows of a run that ended before go:
+    /// they say nothing of what is out now.
+    fn check_now(&mut self, cx: &mut Context<'_, Self>) {
+        let now = cx.background_executor().now();
+        (self.run).take_if(|run| matches!(run.stage, Stage::Done(until) if until <= now));
+        self.app_update.update(cx, AppUpdate::check_now);
+        self.installs.update(cx, Installs::check_connected);
+        cx.notify();
+    }
+
+    /// Whether a check of rho-ui or of a connected machine's Rho is under
+    /// way.
+    pub(crate) fn checking(&self, cx: &App) -> bool {
+        self.app_update.read(cx).check() == Check::Pending
+            || self.installs.read(cx).checking_connected(cx)
+    }
+
     /// What to say while no update is out: that there is nothing to update
-    /// only once rho-ui's check ended and none of Rho's failed.
+    /// only once every check ended and none failed.
     pub(crate) fn none_out(&self, cx: &App) -> &'static str {
-        let check = if self.check_failed(cx) {
+        let check = if self.checking(cx) {
+            Check::Pending
+        } else if self.check_failed(cx) {
             Check::Failed
         } else {
             self.app_update.read(cx).check()
         };
         match check {
             Check::Done => "Nothing to update",
-            Check::Pending => "Checking for updates…",
+            Check::Pending => CHECKING,
             Check::Failed => "Couldn't check for updates",
             Check::Never => "This Rho UI doesn't update itself",
         }

@@ -243,25 +243,39 @@ impl RhoInstall {
         checked.map_err(|why| DaemonError::Unreachable(format!("Rho's update check {why}")))
     }
 
-    /// Installs the newest rho with its installer, where the program is if
-    /// it is a path, else in the installer's own folder
-    /// ([`crate::platform::rho_install_dir`] here, `~/.local/bin` on a remote
-    /// machine).
+    /// Installs the newest rho of `releases`, which it then follows, with
+    /// its installer, where the program is if it is a path, else in the
+    /// installer's own folder ([`crate::platform::rho_install_dir`] here,
+    /// `~/.local/bin` on a remote machine). The installer has only Stable,
+    /// so for the beta the rho it installed switches itself ([`TO_BETA`]).
     ///
     /// # Errors
     ///
-    /// Fails, with what the installer printed, if it fails or can't run; or
-    /// with [`DaemonError::Offline`] once the link there went quiet.
-    pub async fn install(&self) -> Result<(), DaemonError> {
+    /// Fails, with what the installer or the switch printed, if one fails or
+    /// can't run; or with [`DaemonError::Offline`] once the link there went
+    /// quiet.
+    pub async fn install(&self, releases: ReleaseChannel) -> Result<(), DaemonError> {
+        let beta = releases == ReleaseChannel::Beta;
         match self.place().await? {
             #[cfg(local)]
             Place::Here(rho, _) => {
                 let rho = rho.to_owned();
-                on_own_thread(move || install_here(&rho)).await?
+                on_own_thread(move || {
+                    install_here(&rho)?;
+                    if beta {
+                        update_here(&find_rho(&rho), &[TO_BETA])?;
+                    }
+                    Ok(())
+                })
+                .await?
             }
             Place::There(link, rho) => {
                 let link = link.watched();
-                link.run_long_script(INSTALL_SCRIPT, &[rho]).await.map(drop)
+                link.run_long_script(INSTALL_SCRIPT, &[rho]).await?;
+                if beta {
+                    link.run_long_script(UPDATE_SCRIPT, &[rho, TO_BETA]).await?;
+                }
+                Ok(())
             }
         }
     }
@@ -324,7 +338,7 @@ impl RhoInstall {
                     return Err(cant_switch());
                 }
                 let rho = rho.to_owned();
-                on_own_thread(move || update_here(&find_rho(&rho)))
+                on_own_thread(move || update_here(&find_rho(&rho), &[]))
                     .await?
                     .map(|()| None)
             }
@@ -479,14 +493,15 @@ fn run(command: &mut Command) -> Result<(), DaemonError> {
 }
 
 #[cfg(local)]
-/// Runs `rho update` with the program `rho` here. Blocks until it ends.
+/// Runs `rho update` with `args` and the program `rho` here. Blocks until
+/// it ends.
 ///
 /// # Errors
 ///
 /// Fails, with all rho printed, stdout and then stderr, if it fails or
 /// can't start, as [`UPDATE_SCRIPT`] reports both.
-fn update_here(rho: &Path) -> Result<(), DaemonError> {
-    let output = output(platform::background_command(rho).arg("update"))?;
+fn update_here(rho: &Path, args: &[&str]) -> Result<(), DaemonError> {
+    let output = output(platform::background_command(rho).arg("update").args(args))?;
     succeeded(
         &output,
         &[output.stdout.as_slice(), output.stderr.as_slice()].concat(),
@@ -607,13 +622,17 @@ printf '%s\n' "$script" | sh
 #[cfg(all(local, windows))]
 const INSTALL_PS1: &str = "https://matthewyjiang.github.io/rho/install.ps1";
 
-/// Runs `rho update` on a remote machine, with no terminal. Output goes
-/// to stderr, which a failure reports.
+/// Runs `rho update`, with the arguments after the program, on a remote
+/// machine, with no terminal. Output goes to stderr, which a failure reports.
 const UPDATE_SCRIPT: &str = concat!(
-    "exec 1>&2\nrho=$1\n",
+    "exec 1>&2\nrho=$1\nshift\n",
     find_rho_sh!(),
-    "exec \"$rho\" update </dev/null\n"
+    "exec \"$rho\" update \"$@\" </dev/null\n"
 );
+
+/// Has `rho update` switch to the beta: it installs the newest one, if one
+/// is newer, and follows the beta from then on.
+const TO_BETA: &str = "--beta";
 
 /// Runs `rho daemon restart` on a remote machine. Output goes to stderr,
 /// which a failure reports.

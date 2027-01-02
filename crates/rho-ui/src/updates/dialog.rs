@@ -14,6 +14,7 @@ use gpui_kit::component::{
     dialog::{DialogDescription, DialogEntrance, DialogFooter, DialogTitle},
     h_flex,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
@@ -28,12 +29,12 @@ use rho_ui_core::{ReleaseChannel, RESTART_DEADLINE};
 use self::line::{Line, Said};
 use super::{
     switch::Switch, AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together,
-    UpdateRho, Updates,
+    UpdateRho, Updates, CHECKING,
 };
 use crate::{
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
-    rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},
+    rho_install::{last_lines, render_by_hand, render_said, Progress},
     words::{counted, when_tasks_end},
 };
 
@@ -77,10 +78,12 @@ fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let installs = updates.read(cx).installs.clone();
+    // A switch looks up what it would do by itself.
+    if switch.is_none() {
+        updates.update(cx, Updates::check_now);
+    }
     let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, switch, cx));
     let width = switch.map_or(WIDTH_REMS, |_| switch_question::WIDTH_REMS);
-    installs.update(cx, Installs::check_bridges);
     crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
@@ -191,7 +194,24 @@ impl UpdatesDialog {
         let together = updates.together(&rows, cx);
         let grouped = together.as_ref().filter(|together| together.grouped());
         let words = self.words(phase, &rows, cx);
-        let footer = self.render_footer(phase, &rows, chosen);
+        // Beside the buttons, where it takes no room from the rows known
+        // already; with none, the description says it.
+        let checking = matches!(phase, Phase::Choosing | Phase::Settled)
+            && !rows.is_empty()
+            && updates.checking(cx);
+        let checking = checking.then(|| {
+            h_flex()
+                .id("updates-checking")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .gap(design::space::PART)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().small())
+                .child(div().min_w_0().truncate().child(CHECKING))
+        });
+        let footer = self.render_footer(phase, &rows, chosen, checking);
         let header = grouped.map(|together| {
             h_flex()
                 .id("updates-together")
@@ -852,8 +872,14 @@ impl UpdatesDialog {
     }
 
     /// The dialog's buttons in `phase`, with `chosen` what the next run
-    /// would update.
-    fn render_footer(&self, phase: Phase, rows: &[Row], chosen: Chosen) -> DialogFooter {
+    /// would update, after `checking`, which says that checks are under way.
+    fn render_footer(
+        &self,
+        phase: Phase,
+        rows: &[Row],
+        chosen: Chosen,
+        checking: Option<impl IntoElement>,
+    ) -> DialogFooter {
         let close = |id: &'static str, label: &'static str| {
             Button::new(id)
                 .outline()
@@ -880,7 +906,7 @@ impl UpdatesDialog {
         // whatever else the dialog offers, as after Not now.
         let installed = rows.iter().any(|row| row.state == RowState::Installed);
         let restart = installed.then(|| restart_app("updates-restart-app", "Restart Rho UI"));
-        let footer = DialogFooter::new();
+        let footer = DialogFooter::new().children(checking);
         match phase {
             Phase::Choosing => {
                 let label = match chosen.count {

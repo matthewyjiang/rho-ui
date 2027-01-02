@@ -1,6 +1,6 @@
 //! Updating rho-ui itself. A release build looks for a newer release at
-//! start and then hourly; the Updates dialog ([`crate::updates`]) installs
-//! it, then restarts into it. [`rho_ui_core::release`] does both; this
+//! start and then hourly, and when the user opens the Updates dialog
+//! ([`crate::updates`]), which installs it, then restarts into it. [`rho_ui_core::release`] does both; this
 //! keeps the offer the views show. In a browser it is the update of the
 //! server the page came from ([`server`]).
 
@@ -81,10 +81,10 @@ enum Source {
 #[cfg(not(target_family = "wasm"))]
 struct Updater {
     installer: Installer,
-    /// How the last check went.
+    /// How the last check went, or that one is under way.
     check: Check,
-    /// Hourly, for as long as rho-ui runs.
-    _checks: Task<()>,
+    /// Checks now and hourly after; replacing it checks again at once.
+    checks: Task<()>,
     /// The install under way, if one is.
     install: Option<Task<()>>,
 }
@@ -129,30 +129,43 @@ impl AppUpdate {
         if !UPDATES {
             return None;
         }
+        let installer = Installer::Release(installation()?);
         Some(Updater {
-            installer: Installer::Release(installation()?),
             check: Check::Pending,
-            _checks: Self::start_checks(cx),
+            checks: installer.start_checks(cx),
+            installer,
             install: None,
         })
     }
 
-    /// Checks now and hourly after, and offers what each check finds.
+    /// Checks for a newer release now, unless a check is under way, or the
+    /// one on offer is installed or installing, which no check replaces.
+    pub(crate) fn check_now(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.offer.as_ref().is_none_or(AppOffer::installable) {
+            return;
+        }
+        match &mut self.source {
+            Source::Never => {}
+            #[cfg(not(target_family = "wasm"))]
+            Source::Here(updater) => {
+                if updater.check != Check::Pending {
+                    updater.check = Check::Pending;
+                    updater.checks = updater.installer.start_checks(cx);
+                }
+            }
+            Source::Server(server) => server.check_now(),
+        }
+        cx.notify();
+    }
+
+    /// A check started: names the releases it looks at.
     #[cfg(not(target_family = "wasm"))]
-    fn start_checks(cx: &mut Context<'_, Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            let timers = cx.background_executor().clone();
-            let app = cx.clone();
-            release::watch(
-                env!("CARGO_PKG_VERSION"),
-                || app.update(|cx| updates::followed(cx)),
-                |wait| timers.timer(wait),
-                |channel, found| {
-                    let _ = this.update(cx, |this, cx| this.checked(channel, found, cx));
-                },
-            )
-            .await;
-        })
+    fn checking(&mut self, cx: &mut Context<'_, Self>) -> ReleaseChannel {
+        if let Source::Here(updater) = &mut self.source {
+            updater.check = Check::Pending;
+        }
+        cx.notify();
+        updates::followed(cx)
     }
 
     /// Offers what a check of the releases of `channel` `found`, unless
@@ -314,7 +327,7 @@ impl AppUpdate {
         self.source = Source::Here(Updater {
             installer: Installer::Fake(std::rc::Rc::new(release)),
             check: Check::Done,
-            _checks: Task::ready(()),
+            checks: Task::ready(()),
             install: None,
         });
         cx.notify();
@@ -364,6 +377,45 @@ enum Installer {
 
 #[cfg(not(target_family = "wasm"))]
 impl Installer {
+    /// Checks now and hourly after, and offers what each check finds.
+    fn start_checks(&self, cx: &Context<'_, AppUpdate>) -> Task<()> {
+        match self {
+            Self::Release(_) => cx.spawn(async move |this, cx| {
+                let timers = cx.background_executor().clone();
+                let app = cx.clone();
+                release::watch(
+                    env!("CARGO_PKG_VERSION"),
+                    || {
+                        let mut app = app.clone();
+                        this.update(&mut app, AppUpdate::checking)
+                            .unwrap_or(ReleaseChannel::Stable)
+                    },
+                    |wait| timers.timer(wait),
+                    |channel, found| {
+                        let _ = this.update(cx, |this, cx| this.checked(channel, found, cx));
+                    },
+                )
+                .await;
+            }),
+            #[cfg(test)]
+            Self::Fake(release) => {
+                let release = std::rc::Rc::clone(release);
+                cx.spawn(async move |this, cx| {
+                    let found = release.check().await;
+                    let _ = this.update(cx, |this, cx| {
+                        let found = found.unwrap_or_else(|| {
+                            Ok(this.offer.as_ref().map(|offer| NewerRelease {
+                                version: offer.latest.clone(),
+                                needs_rho: Ok(offer.needs_rho.clone()),
+                            }))
+                        });
+                        this.checked(updates::followed(cx), found, cx);
+                    });
+                })
+            }
+        }
+    }
+
     /// Installs release `latest`; why not, in the script's words.
     async fn install(&self, latest: &str) -> Result<(), String> {
         match self {
@@ -428,9 +480,9 @@ impl Installer {
     }
 }
 
-/// What looking a switch up finds.
+/// What a check, or looking a switch up, finds.
 #[cfg(test)]
-type Switches = Result<Option<NewerRelease>, DaemonError>;
+pub(crate) type Switches = Result<Option<NewerRelease>, DaemonError>;
 
 /// A release for UI tests: each install ends as the test sends, and
 /// restarts are counted instead of done.
@@ -440,6 +492,12 @@ pub(crate) struct FakeRelease {
     outcomes: std::cell::RefCell<
         Option<futures::channel::mpsc::UnboundedReceiver<Result<(), SharedString>>>,
     >,
+    /// What each check finds, in order; what is on offer already, at once,
+    /// with none.
+    pub(crate) checks:
+        std::cell::RefCell<Option<futures::channel::mpsc::UnboundedReceiver<Switches>>>,
+    /// How many checks started.
+    pub(crate) checked: std::rc::Rc<std::cell::Cell<usize>>,
     /// How many times rho-ui restarted into it.
     pub(crate) restarts: std::rc::Rc<std::cell::Cell<usize>>,
     /// The newest of the releases it switches to.
@@ -454,9 +512,20 @@ impl FakeRelease {
     ) -> Self {
         Self {
             outcomes: std::cell::RefCell::new(Some(outcomes)),
+            checks: std::cell::RefCell::default(),
+            checked: std::rc::Rc::default(),
             restarts: std::rc::Rc::default(),
             switches_to: std::rc::Rc::new(std::cell::RefCell::new(Ok(None))),
         }
+    }
+
+    async fn check(&self) -> Option<Switches> {
+        use futures::StreamExt as _;
+        self.checked.set(self.checked.get() + 1);
+        let mut checks = self.checks.take()?;
+        let found = checks.next().await;
+        self.checks.replace(Some(checks));
+        found
     }
 
     async fn install(&self) -> Result<(), SharedString> {

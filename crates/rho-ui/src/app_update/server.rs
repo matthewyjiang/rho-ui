@@ -186,6 +186,13 @@ impl Server {
         }
     }
 
+    /// Asks it to check for a newer release, which it says once it does.
+    pub(super) fn check_now(&self) {
+        if matches!(self.check, Check::Done | Check::Failed) {
+            self.ask(UpdateAsk::Check);
+        }
+    }
+
     /// Asks it to install `offer`.
     pub(super) fn install(&self, offer: &mut AppOffer) {
         offer.state = if self.ask(UpdateAsk::Install) {

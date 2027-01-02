@@ -209,6 +209,7 @@ impl Page {
     fn install(&mut self, installed: UpdateStatus) {
         self.hears(Ok(status(OfferState::Available)));
         open_updates(&mut self.ui);
+        assert_eq!(self.asked(), [UpdateAsk::Check], "opening it asks for news");
         self.ui.click("updates-update");
         assert_eq!(self.asked(), [UpdateAsk::Install]);
         self.hears(Ok(installed));
@@ -436,7 +437,8 @@ fn a_retried_install_still_waits_for_the_rho_updated_with_it() {
     page.ui.click("update-retry-app");
     page.hears(Ok(status(OfferState::Installed)));
     page.wait_out_a_countdown();
-    assert_eq!(page.asked(), [UpdateAsk::Install, UpdateAsk::Install]);
+    let installs = [UpdateAsk::Install, UpdateAsk::Install];
+    assert_eq!(page.asked()[1..], installs, "after the check");
 }
 
 /// The countdown waits while the restart would lose something the user

@@ -15,10 +15,13 @@
 //! ([`rho_ui_core::update_through_bridge`]), which Settings › Machines and
 //! the Updates dialog offer. Its check looks the release up on GitHub at
 //! each ask, so rho-ui asks when it connects and when the user opens
-//! either view ([`Installs::check_bridges`]), never on a timer, and
+//! Settings ([`Installs::check_bridges`]), never on a timer, and
 //! within [`CHECK_EVERY`] of an answer only if the daemon moved. A daemon
 //! that refused rho-ui for being older is asked again after a failed
 //! lookup: it names no version to keep the failure with.
+//!
+//! Opening the Updates dialog asks for news, so that checks every connected
+//! machine then, however fresh its last check ([`Installs::check_connected`]).
 
 mod found;
 mod said;
@@ -45,7 +48,8 @@ use rho_ui_core::{
 
 use crate::{
     design::space,
-    machines::{MachineId, MachineStatus, Machines},
+    machines::{Connection, MachineId, MachineStatus, Machines},
+    updates,
     workspaces::tilde,
 };
 
@@ -261,6 +265,43 @@ impl Installs {
         }
     }
 
+    /// Checks the rho of each connected machine now, also one whose daemon
+    /// refused rho-ui, but not where a check or change is under way, or a
+    /// change failed, which stays until tried again: when the user opens the
+    /// Updates dialog.
+    pub(crate) fn check_connected(&mut self, cx: &mut Context<'_, Self>) {
+        let machines = self.machines.read(cx).iter();
+        let connected: Vec<MachineId> = machines
+            .map(|machine| machine.id.clone())
+            .filter(|id| self.is_connected(id, cx))
+            .filter(|id| self.rho(id, cx).is_some() || self.updates_through_daemon(id, cx))
+            .collect();
+        for machine in connected {
+            if !matches!(
+                self.states.get(&machine),
+                Some(State::Checking { .. } | State::Changing(_) | State::Failed { .. })
+            ) {
+                self.run_check(&machine, cx);
+            }
+        }
+    }
+
+    /// Whether `machine`'s daemon answers, if only to refuse rho-ui.
+    fn is_connected(&self, machine: &MachineId, cx: &App) -> bool {
+        let status = self.machines.read(cx).status(machine);
+        matches!(
+            Connection::of(status),
+            Connection::Connected | Connection::Outdated
+        )
+    }
+
+    /// Whether a check of some connected machine's rho is under way.
+    pub(crate) fn checking_connected(&self, cx: &App) -> bool {
+        self.states
+            .keys()
+            .any(|machine| self.checking(machine) && self.is_connected(machine, cx))
+    }
+
     /// The newest line the updater printed, while `machine`'s daemon
     /// updates rho.
     pub(crate) fn progress(&self, machine: &MachineId) -> Option<&Progress> {
@@ -396,7 +437,8 @@ impl Installs {
         }
     }
 
-    /// Installs rho on `machine`, then connects to it again.
+    /// Installs rho on `machine`, of the releases rho-ui follows, then
+    /// connects to it again.
     pub(crate) fn install(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.change(machine, Change::Install, cx);
     }
@@ -547,7 +589,9 @@ impl Installs {
         let run: LocalBoxFuture<'static, Result<Changed, DaemonError>> =
             match (change, self.rho(machine, cx), self.bridge(machine, cx)) {
                 (Change::Install, Some(rho), _) => {
-                    async move { rho.install().await.map(|()| Changed::MOVED) }.boxed_local()
+                    let releases = updates::followed(cx);
+                    async move { rho.install(releases).await.map(|()| Changed::MOVED) }
+                        .boxed_local()
                 }
                 (Change::Update { switch }, Some(rho), _) => async move {
                     let update = rho.update(switch, sender).await?;
@@ -660,7 +704,8 @@ impl Installs {
 }
 
 /// What to offer, from what is known of a machine's rho, the upgrade its
-/// daemon waits to run, and how its connection is doing.
+/// daemon waits to run, and how its connection is doing. What the last check
+/// found stays on offer while another is under way.
 fn offer(
     state: Option<&State>,
     upgrade: Option<&PendingUpgrade>,
@@ -682,7 +727,11 @@ fn offer(
             waiting_for: upgrade.waiting_for,
         });
     }
-    let Some(State::Checked { check, .. }) = state else {
+    let found = match state {
+        Some(State::Checking { last }) => last.as_deref(),
+        state => state,
+    };
+    let Some(State::Checked { check, .. }) = found else {
         return None;
     };
     match check {
@@ -976,6 +1025,15 @@ mod tests {
                 }),
             ),
             (Some(State::CheckFailed("unreachable".into())), None, None),
+            (
+                Some(State::Checking {
+                    last: Some(Box::new(available.clone())),
+                }),
+                None,
+                Some(Offer::Update {
+                    latest: "3.2.0".into(),
+                }),
+            ),
             (Some(available.clone()), Some(&upgrade), Some(restart)),
             (
                 Some(available),
