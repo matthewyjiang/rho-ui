@@ -23,7 +23,7 @@ use rho_mobile_core::{
     HandoffModel, HandoffRow, HandoffStage, Heard, ImageError, ImageRef, InboxActivity, InputForm,
     InputReply, Lead, ListFold, ListItem, ListState, ListToggle, Machine, MarkKind, NoticeLine,
     NoticeTone, OptionKind, Origin, OutgoingAttachment, Part, PromptKey, Resume, RhoNotice,
-    RowSpan, SearchLine, SectionHeader, SessionListing, SessionMove, SessionOrigin,
+    RowSpan, RunningTurn, SearchLine, SectionHeader, SessionListing, SessionMove, SessionOrigin,
     SessionTimeline, SessionWriter, Snooze, StreamKind, TimelineRow, ToolBody, ToolFact, ToolKind,
     Turn, TurnState, UnderMark, Urgency, WorkStep,
 };
@@ -698,71 +698,47 @@ fn a_prompt_carries_an_image_and_a_text_resource() {
     });
 }
 
-/// A steer carries attachments to a daemon whose feature says it reads
-/// them. One from before the feature refuses them in the client, before a
-/// byte goes on the wire.
 #[test]
-fn a_steer_carries_attachments_where_the_daemon_takes_them() {
-    for text_alone in [false, true] {
-        let machine = Machine1::start(Script {
-            tui_job: TuiJob::Running,
-            ..Script::default()
-        });
-        if text_alone {
-            machine.fake.steer_with_text_alone();
-        }
-        let client = Client::new();
+fn a_steer_carries_attachments() {
+    let machine = Machine1::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        connected(&client).await;
         client
-            .connect(&machine.machine(TOKEN))
-            .expect("a valid machine");
-        block_on(async {
-            connected(&client).await;
-            assert_eq!(
-                client.steers_with_attachments("devbox"),
-                !text_alone,
-                "the daemon's feature"
-            );
-            client
-                .attach("devbox", TUI_SESSION)
-                .await
-                .expect("the running session attaches");
-            let attachments = vec![OutgoingAttachment::Image {
-                bytes: PLOT.to_vec(),
-                mime_type: "image/png".to_owned(),
-            }];
-            let result = client
-                .steer(
-                    "devbox",
-                    TUI_SESSION,
-                    "wait",
-                    attachments,
-                    &PromptKey::new(),
-                    None,
-                )
-                .await;
-            if text_alone {
-                assert!(
-                    matches!(result, Err(ClientError::Unsupported { .. })),
-                    "refused before the wire: {result:?}"
-                );
-                assert!(
-                    machine.fake.steers(TUI_SESSION).is_empty(),
-                    "nothing reached the daemon"
-                );
-            } else {
-                result.expect("the steer lands");
-                let steers = machine.fake.steers(TUI_SESSION);
-                let [received] = steers.as_slice() else {
-                    panic!("one steer: {steers:?}");
-                };
-                assert_eq!(received.text(), "wait");
-                let [Attachment::Image(image)] = received.attachments() else {
-                    panic!("the image: {:?}", received.attachments());
-                };
-                assert_eq!(image.bytes(), PLOT);
-            }
-        });
-    }
+            .attach("devbox", TUI_SESSION)
+            .await
+            .expect("the running session attaches");
+        let attachments = vec![OutgoingAttachment::Image {
+            bytes: PLOT.to_vec(),
+            mime_type: "image/png".to_owned(),
+        }];
+        client
+            .steer(
+                "devbox",
+                TUI_SESSION,
+                "wait",
+                attachments,
+                &PromptKey::new(),
+                None,
+            )
+            .await
+            .expect("the steer lands");
+        let steers = machine.fake.steers(TUI_SESSION);
+        let [received] = steers.as_slice() else {
+            panic!("one steer: {steers:?}");
+        };
+        assert_eq!(received.text(), "wait");
+        let [Attachment::Image(image)] = received.attachments() else {
+            panic!("the image: {:?}", received.attachments());
+        };
+        assert_eq!(image.bytes(), PLOT);
+    });
 }
 
 /// A runtime that takes text prompts only refuses attachments in the
@@ -2310,7 +2286,7 @@ fn the_queue_counts_only_your_messages() {
 
 async fn withdraw(fake: &FakeDaemon) {
     let (other, _events) = Daemon::connect(fake.target()).await.expect("second device");
-    let id = SessionId::from(TUI_SESSION);
+    let id = SessionId::from("s1");
     let mut session = rho_ui_core::Session::new(id.clone());
     session.attached(other.attach(&id, None).await.expect("follow"));
     let waiting = &session.queue().messages[0];
@@ -2326,7 +2302,6 @@ fn an_uploaded_prompt_shows_the_picked_name() {
     use rho_mobile_core::UploadPart;
 
     let machine = Machine1::start(Script::default());
-    machine.fake.enable_named_uploads();
     let client = Client::new();
     client.connect(&machine.machine(TOKEN)).unwrap();
     block_on(async {
@@ -2381,7 +2356,6 @@ fn an_upload_right_after_a_reconnect_goes_before_the_roster_is_read() {
         bot: rho_ui_core::fake_daemon::BotMethods::Served,
         ..Script::default()
     });
-    machine.fake.enable_named_uploads();
     let client = Client::new();
     client.connect(&machine.machine(TOKEN)).unwrap();
     block_on(async {
@@ -2444,36 +2418,15 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
             ..Script::default()
         });
-        if kept {
-            machine.fake.enable_named_uploads();
-        } else {
-            machine.fake.enable_uploads();
-            machine.fake.keep_no_steers();
-        }
         let client = Client::new();
         client.connect(&machine.machine(TOKEN)).unwrap();
         block_on(async {
             connected(&client).await;
-            assert!(client.uploads_files("devbox"));
-            client.attach("devbox", "s1").await.unwrap();
-            replaced(&client, "s1").await;
-            client
-                .prompt("devbox", "s1", "flaky", vec![], &PromptKey::new())
-                .await
-                .unwrap();
-            let turn = until(&client, "the first turn starts", |event| match event {
-                ClientEvent::TurnChanged {
-                    state: TurnState::Running { turn },
-                    ..
-                } if turn.key.is_some() => Some(turn),
-                _ => None,
-            })
-            .await;
-            until_fact("the session is writable", || {
-                client.session_settings("devbox", "s1").is_some()
-            })
-            .await;
+            let turn = running(&client, "s1").await;
 
+            if !kept {
+                switch_later(&client, "s1");
+            }
             machine.fake.hold(answers);
             let send = client.upload(
                 "devbox",
@@ -2521,53 +2474,59 @@ fn an_uploaded_steer_cut_mid_send_is_only_looked_up_after_reconnect() {
             else {
                 panic!("expected two files")
             };
-            if kept {
-                assert_eq!(first.name(), "coast-guide.pdf");
-                assert_eq!(second.name(), "coast-guide.pdf");
-                assert!(first.uri().ends_with("/0/coast-guide.pdf"));
-                assert!(second.uri().ends_with("/1/coast-guide.pdf"));
-            } else {
-                assert!(first.uri().ends_with("/0.pdf"));
-                assert!(second.uri().ends_with("/1.pdf"));
-            }
+            assert_eq!(first.name(), "coast-guide.pdf");
+            assert_eq!(second.name(), "coast-guide.pdf");
+            assert!(first.uri().ends_with("/0/coast-guide.pdf"));
+            assert!(second.uri().ends_with("/1/coast-guide.pdf"));
             assert_eq!(machine.fake.steers("s1").len(), 1);
         });
     }
 }
 
-/// An older Rho must not get the message with its file silently dropped.
-#[test]
-fn a_daemon_without_uploads_gets_neither_file_nor_prompt() {
-    use rho_mobile_core::{UploadError, UploadPart};
+/// Attaches `session` and has a turn of it run on, and answers that turn.
+async fn running(client: &Client, session: &str) -> RunningTurn {
+    client.attach("devbox", session).await.expect("attached");
+    replaced(client, session).await;
+    client
+        .prompt("devbox", session, "flaky", vec![], &PromptKey::new())
+        .await
+        .expect("sent");
+    let turn = until(client, "the turn starts", |event| match event {
+        ClientEvent::TurnChanged {
+            state: TurnState::Running { turn },
+            ..
+        } if turn.key.is_some() => Some(turn),
+        _ => None,
+    })
+    .await;
+    until_fact("the session is writable", || {
+        client.session_settings("devbox", session).is_some()
+    })
+    .await;
+    turn
+}
 
-    let machine = Machine1::start(Script::default());
-    let client = Client::new();
-    client.connect(&machine.machine(TOKEN)).unwrap();
-    block_on(async {
-        connected(&client).await;
-        client.attach("devbox", "s1").await.unwrap();
-        assert!(!client.uploads_files("devbox"));
-        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-        std::fs::write(&file, b"fixture").unwrap();
-        let result = client
-            .upload(
-                "devbox",
-                "s1",
-                "look",
-                None,
-                vec![UploadPart::File {
-                    path: file.to_path_buf(),
-                    name: "notes.bin".into(),
-                }],
-                None,
-                std::future::pending(),
-                |_| {},
-                |_| true,
-            )
-            .await;
-        assert!(matches!(result, Err(UploadError::Refused(_))));
-        assert_eq!(machine.fake.prompts("s1"), 0);
-    });
+/// Picks another model for `session` while its turn runs, which waits for
+/// the turn's end. A steer sent meanwhile goes to that turn alone, as the
+/// queue's next turn would run before the switch.
+fn switch_later(client: &Client, session: &str) {
+    let settings = client
+        .session_settings("devbox", session)
+        .expect("its settings");
+    let to = (settings.models.into_iter())
+        .find(|model| model != &settings.model)
+        .expect("another model");
+    let change = rho_mobile_core::Setting::Model {
+        to,
+        confirmed_from: Some(settings.model),
+    };
+    client
+        .change_setting("devbox", session, change)
+        .expect("it waits");
+    let settings = client
+        .session_settings("devbox", session)
+        .expect("its settings");
+    assert!(settings.waiting, "the switch waits for the turn");
 }
 
 /// Losing the answer after staging must not queue a second steer.
@@ -2578,28 +2537,17 @@ fn a_steer_cut_mid_send_is_staged_once() {
         (Answers::PromptAnswers, false),
         (Answers::PromptAnswers, true),
     ] {
-        let machine = Machine1::start(Script {
-            tui_job: TuiJob::Running,
-            ..Script::default()
-        });
-        machine.fake.enable_uploads();
-        if matches!(answers, Answers::Steers) {
-            machine.fake.keep_no_steers();
-        }
+        let machine = Machine1::start(Script::default());
         let client = Arc::new(Client::new());
         client
             .connect(&machine.machine(TOKEN))
             .expect("a valid machine");
         block_on(async {
             connected(&client).await;
-            client
-                .attach("devbox", TUI_SESSION)
-                .await
-                .expect("running session attaches");
-            let (_, timeline) = replaced(&client, TUI_SESSION).await;
-            let TurnState::Running { turn } = timeline.state else {
-                panic!("expected a running turn");
-            };
+            let turn = running(&client, "s1").await;
+            if matches!(answers, Answers::Steers) {
+                switch_later(&client, "s1");
+            }
 
             machine.fake.hold(answers);
             let sending = {
@@ -2608,7 +2556,7 @@ fn a_steer_cut_mid_send_is_staged_once() {
                 std::thread::spawn(move || {
                     block_on(client.steer(
                         "devbox",
-                        TUI_SESSION,
+                        "s1",
                         "wait",
                         Vec::new(),
                         &PromptKey::new(),
@@ -2641,7 +2589,7 @@ fn a_steer_cut_mid_send_is_staged_once() {
             until_fact("the resend answers", || sending.is_finished()).await;
             let result = sending.join().unwrap();
             if matches!(answers, Answers::PromptAnswers) {
-                assert_eq!(machine.fake.steers(TUI_SESSION).len(), 1);
+                assert_eq!(machine.fake.steers("s1").len(), 1);
                 if withdrawn {
                     assert!(matches!(result, Err(ClientError::Busy { .. })));
                 } else {
@@ -2650,30 +2598,8 @@ fn a_steer_cut_mid_send_is_staged_once() {
                 return;
             }
             result.expect("the resent steer answers");
-            assert_eq!(machine.fake.steers(TUI_SESSION).len(), 2);
-            assert_eq!(machine.fake.unread_steers(TUI_SESSION), 1);
-
-            // A different steer delayed before staging must not reach the next turn.
-            client
-                .stop("devbox", TUI_SESSION, Some(turn.clone()))
-                .await
-                .expect("stop");
-            client
-                .prompt("devbox", TUI_SESSION, "flaky", vec![], &PromptKey::new())
-                .await
-                .expect("start another turn");
-            let delayed = client
-                .steer(
-                    "devbox",
-                    TUI_SESSION,
-                    "wait",
-                    vec![],
-                    &PromptKey::new(),
-                    turn.key,
-                )
-                .await;
-            assert!(matches!(delayed, Err(ClientError::Busy { .. })));
-            assert_eq!(machine.fake.unread_steers(TUI_SESSION), 0);
+            assert_eq!(machine.fake.steers("s1").len(), 2);
+            assert_eq!(machine.fake.unread_steers("s1"), 1);
         });
     }
 }

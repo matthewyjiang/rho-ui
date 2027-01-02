@@ -3,14 +3,29 @@
 
 use super::*;
 
-fn open_session(ui: &mut Harness, row: &'static str) {
+pub(super) fn open_session(ui: &mut Harness, row: &'static str) {
     ui.wait_until("saved sessions", |window, _, _| is_visible(window, row));
     ui.click(row);
     ui.wait_for_session("its history", |session| !session.is_replaying());
 }
 
+/// Once a turn runs, leaves a switch to [`FIVE_LEVELS`] waiting for its end,
+/// which no message sent from here may overtake.
+pub(super) fn switch_after_turn(ui: &mut Harness) {
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.click("config-panel");
+    ui.wait_until("the model", |window, _, _| {
+        is_usable(window, "model-fake/five-levels")
+    });
+    ui.click("model-fake/five-levels");
+    confirm_switch(ui);
+    ui.wait_until("the switch waiting", |window, _, _| {
+        is_usable(window, "config-queued")
+    });
+}
+
 /// Sends `text` for after the turn, with the key that does.
-fn queue(ui: &mut Harness, text: &str, row: &'static str) {
+pub(super) fn queue(ui: &mut Harness, text: &str, row: &'static str) {
     ui.wait_for_answer();
     ui.type_in(text);
     ui.act(|window, cx| window.press("alt-enter", cx));
@@ -214,29 +229,6 @@ fn unread_steers_come_back_after_a_reopen_and_a_stop() {
     shots(&mut ui, "stopped");
 }
 
-/// A steer the turn completed without reading is still sent, by a Rho that
-/// keeps none.
-#[test]
-fn a_steer_a_completed_turn_never_read_runs_after_it() {
-    let mut ui = Harness::start_before_kept_steers(
-        "queue-steer",
-        Script {
-            tui_job: TuiJob::Running,
-            ..Script::default()
-        },
-        &[],
-    );
-    open_session(&mut ui, "session-local-tui-1");
-    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.send("wait");
-    ui.wait_until("the steer", |window, _, _| {
-        is_visible(window, "edit-unread-0")
-    });
-    ui.fake().finish(TUI_SESSION);
-    ui.wait_for_daemon("its own turn", |fake| fake.prompts(TUI_SESSION) == 1);
-    assert_eq!(ui.composer_text(), "");
-}
-
 /// A message sent behind a model switch waits here only until the turn
 /// ends: the queue's next turn may run before the switch, and leaves it
 /// neither held up nor the app's alone.
@@ -248,15 +240,7 @@ fn a_message_behind_a_switch_joins_the_queue_at_the_turns_end() {
     ui.send("list files");
     asks(&mut ui);
     queue(&mut ui, "one", "unread-0");
-    ui.click("config-panel");
-    ui.wait_until("the model", |window, _, _| {
-        is_usable(window, "model-fake/five-levels")
-    });
-    ui.click("model-fake/five-levels");
-    confirm_switch(&mut ui);
-    ui.wait_until("the switch waiting", |window, _, _| {
-        is_usable(window, "config-queued")
-    });
+    switch_after_turn(&mut ui);
     queue(&mut ui, "two", "unread-0");
     ui.fake().hold(Answers::Configures);
     ui.click("approval-allow-once");
@@ -278,16 +262,7 @@ fn an_unread_steer_does_not_overtake_a_switch() {
     ui.fake().add_models("fake", &[FIVE_LEVELS]);
     open_session(&mut ui, "session-local-s1");
     ui.send("stream");
-    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.click("config-panel");
-    ui.wait_until("the model", |window, _, _| {
-        is_usable(window, "model-fake/five-levels")
-    });
-    ui.click("model-fake/five-levels");
-    confirm_switch(&mut ui);
-    ui.wait_until("the switch waiting", |window, _, _| {
-        is_usable(window, "config-queued")
-    });
+    switch_after_turn(&mut ui);
     ui.send("Wait for the tests");
     ui.wait_until("the steer", |window, _, _| {
         is_visible(window, "edit-unread-0")

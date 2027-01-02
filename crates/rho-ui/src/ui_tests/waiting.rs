@@ -365,48 +365,6 @@ fn a_stopped_message_does_not_wait_for_the_connection() {
     assert!(ui.label("unread-0").is_none(), "nothing waits to go");
 }
 
-/// Sent again once reconnected, such a message may be refused as busy, as
-/// when the daemon restarted and runs another turn: it comes back with
-/// the warning rather than wait to go a second time, as this daemon is from
-/// before Rho kept such messages. The message sent behind it comes back
-/// after it, above what was typed since.
-#[cfg(unix)]
-#[test]
-fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
-    use rho_ui_core::{fake_daemon::Pose, REDIAL_WAIT};
-
-    let (_dir, remote, sshd, mut ui) =
-        super::reconnect::open_old_on_box("waiting-unanswered-busy", Script::default());
-    remote.keep_no_queue();
-    remote.hold(Answers::Prompts);
-    ui.send("deploy it");
-    ui.wait_until("the prompt with the daemon", |_, _, _| {
-        remote.waiting(Answers::Prompts) == 1
-    });
-    send_behind(&mut ui, "then tell me");
-    ui.type_in("typed since");
-    sshd.unreachable();
-    sshd.cut();
-    wait_until_unanswered(&mut ui);
-    remote.pose("old", Pose::Working);
-    remote.release(Answers::Prompts);
-    sshd.reachable();
-    ui.poll(
-        WAIT,
-        "the message back",
-        |ui| {
-            ui.cx.advance_clock(REDIAL_WAIT);
-            ui.frame();
-            ui.composer_text() == "deploy it\nthen tell me\n\ntyped since"
-        },
-        Harness::labels_seen,
-    );
-    assert!(ui.composer_refusal().is_some(), "it warns");
-    assert_eq!(ui.session().held(), None);
-    assert_eq!(remote.prompts("old"), 0);
-    assert_eq!(remote.steers("old"), []);
-}
-
 /// A message sent behind a settings change the daemon is slow to answer
 /// shows as waiting, and goes after it.
 #[test]

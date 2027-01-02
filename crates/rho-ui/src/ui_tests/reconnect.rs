@@ -424,7 +424,6 @@ fn a_stalled_link_nothing_redials_offers_reconnect() {
 fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
     let remote = FakeDaemon::start(Script::default());
     // It then remembers every prompt's key, not the last turn's alone.
-    remote.enable_uploads();
     let (_dir, remote, sshd, mut ui) = open_old_on("reconnect-ended", remote);
     remote.hold(Answers::PromptAnswers);
     ui.send("report");

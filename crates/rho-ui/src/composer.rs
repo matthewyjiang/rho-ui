@@ -81,10 +81,8 @@ use crate::{
     attachments::{self, Picked, Preview},
     design::{space, touch_size, Touch as _, CHROME, FINGER},
     keys::{by_touch, main_modifier},
-    machines::MachineId,
     session_settings::SessionSettings,
     settings::{SendKey, Settings},
-    updates::UpdateRho,
     usage::UsageRing,
     view_focus::secret_over,
     window_fit::{self, Room},
@@ -163,7 +161,6 @@ pub(crate) struct ComposerState {
     refusal: Option<SharedString>,
     /// Only dismissal or an explicit new send clears a lost receipt.
     delivery: Option<Delivery>,
-    unsupported: bool,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
     /// Serializes batches from successive drops, picks and pastes.
@@ -385,7 +382,6 @@ impl ComposerState {
             next_id: 0,
             refusal: None,
             delivery: None,
-            unsupported: false,
             reads: Vec::new(),
             files: VecDeque::new(),
             commands: Vec::new(),
@@ -652,17 +648,10 @@ impl ComposerState {
         cx.notify();
     }
 
-    pub(crate) fn reconnected(&mut self, cx: &mut Context<'_, Self>) {
-        if std::mem::take(&mut self.unsupported) {
-            cx.notify();
-        }
-    }
-
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         // Also asked as anything else about a machine changes: a notice of
         // that would take what the view says of this message for old news.
         if self.remote != remote {
-            self.unsupported = false;
             self.remote = remote;
             cx.notify();
         }
@@ -670,24 +659,6 @@ impl ComposerState {
 
     pub(crate) fn remote(&self) -> Option<&SharedString> {
         self.remote.as_ref()
-    }
-
-    pub(crate) fn accepts(
-        &mut self,
-        prompt: &Prompt,
-        daemon: &rho_ui_core::Daemon,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        self.unsupported = false;
-        if self.remote.is_some()
-            && paths(prompt).next().is_some()
-            && !daemon.info().uploads_attachments()
-        {
-            self.unsupported = true;
-            cx.notify();
-            return false;
-        }
-        true
     }
 
     pub(crate) fn upload_failed(
@@ -701,10 +672,9 @@ impl ComposerState {
             return;
         }
         self.delivery = None;
-        self.unsupported = matches!(error, RemoteSendError::Unsupported);
         let target = self.remote.as_deref().unwrap_or("the other machine");
         self.refusal = match error {
-            RemoteSendError::Unsupported | RemoteSendError::Cancelled => None,
+            RemoteSendError::Cancelled => None,
             RemoteSendError::Uncertain => {
                 self.uncertain(cx);
                 None
@@ -749,23 +719,6 @@ impl ComposerState {
         cx.notify();
     }
 
-    fn update_warning(&self) -> Option<SharedString> {
-        if !self.unsupported {
-            return None;
-        }
-        let mut files = self
-            .attachments
-            .iter()
-            .filter_map(|item| path_name(&item.attachment));
-        let first = files.next()?;
-        let what = if files.next().is_some() {
-            "the files that need uploading"
-        } else {
-            first
-        };
-        Some(update_required(self.remote.as_ref()?, what).into())
-    }
-
     pub(crate) fn selection(&self) -> u64 {
         self.next_id
     }
@@ -782,7 +735,6 @@ impl ComposerState {
         self.mcp = mcp::Mcp::default();
         self.commands.clear();
         self.attach_refused = None;
-        self.unsupported = false;
         self.menu = None;
         self.set_remote(remote, cx);
         cx.notify();
@@ -906,7 +858,6 @@ impl ComposerState {
         self.quotes.clear();
         self.reply = None;
         self.delivery = None;
-        self.unsupported = false;
         self.refusal = None;
         cx.notify();
         prompt
@@ -1178,14 +1129,6 @@ impl ComposerState {
             self.attachments.remove(at).preview.release(cx);
         }
         self.reads.retain(|read| read.id != id);
-        if self.unsupported
-            && !self
-                .attachments
-                .iter()
-                .any(|item| by_path(&item.attachment))
-        {
-            self.unsupported = false;
-        }
         cx.notify();
     }
 
@@ -1371,8 +1314,6 @@ pub(crate) struct Composer {
     refused: Option<SharedString>,
     /// See [`Self::suggestion`].
     suggestion: Option<SharedString>,
-    /// See [`Self::on_machine`].
-    machine: Option<MachineId>,
     /// The share of a phone's page the box takes at most.
     page_share: f32,
     on_send: Handler,
@@ -1402,7 +1343,6 @@ impl Composer {
             usage: None,
             refused: None,
             suggestion: None,
-            machine: None,
             page_share: PAGE_SHARE,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
@@ -1432,13 +1372,6 @@ impl Composer {
 
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
-        self
-    }
-
-    /// The machine its message goes to, whose Rho may need an update to
-    /// take it.
-    pub(crate) fn on_machine(mut self, machine: &MachineId) -> Self {
-        self.machine = Some(machine.clone());
         self
     }
 
@@ -1850,19 +1783,9 @@ impl Composer {
     /// Why the last attachment or send was refused, with a button to
     /// dismiss it, unless it goes by itself.
     fn render_refusal(&self, composition: Composition, cx: &App) -> Option<impl IntoElement> {
-        let editable = composition == Composition::Editable;
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let warning = composer.delivery.map(|known| known.warning().into());
-        let outdated = if editable && warning.is_none() {
-            composer.update_warning()
-        } else {
-            None
-        };
-        let update = (self.machine.as_ref())
-            .filter(|_| outdated.is_some())
-            .map(|machine| UpdateRho::new("composer", machine));
-        let delivery: Option<SharedString> = warning.or(outdated);
+        let delivery: Option<SharedString> = composer.delivery.map(|known| known.warning().into());
         if let (None, Some(why)) = (&delivery, &self.refused) {
             let why = alert(why.clone());
             return Some(div().id("composer-refusal").test_support().child(why));
@@ -1885,15 +1808,12 @@ impl Composer {
                 .test_support()
                 .child(alert(why).on_close(move |_, _, cx| {
                     state.update(cx, |state, cx| {
-                        if state.delivery.take().is_none()
-                            && !std::mem::take(&mut state.unsupported)
-                        {
+                        if state.delivery.take().is_none() {
                             state.refusal = None;
                         }
                         cx.notify();
                     });
-                }))
-                .children(update.map(|update| h_flex().justify_end().child(update))),
+                })),
         )
     }
 
@@ -2424,10 +2344,6 @@ fn path_name(attachment: &Attachment) -> Option<&str> {
         Attachment::File(file) if file.needs_upload() => Some(file.name()),
         _ => None,
     }
-}
-
-fn update_required(target: &str, file: &str) -> String {
-    format!("Update Rho on {target} or remove {file} to send this message.")
 }
 
 /// Whether `attachment` goes as its path here, for the agent to read

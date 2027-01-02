@@ -1,4 +1,4 @@
-//! An opt-in upload peer. Checks chunks' order and digests without keeping
+//! The peer of a session's uploads. Checks chunks' order and digests without keeping
 //! file data.
 
 use std::collections::HashMap;
@@ -19,7 +19,6 @@ use super::{hold, service::Fake, Answers, FakeDaemon};
 #[derive(Default, Debug)]
 pub(super) struct Uploads {
     next: u64,
-    pub(super) names: bool,
     pub(super) lose_prompt_reply: bool,
     pub(super) looked_up: bool,
     sessions: Vec<String>,
@@ -38,70 +37,32 @@ struct Receiving {
 impl FakeDaemon {
     /// The sessions the user started uploading to, in request order.
     pub fn upload_sessions(&self) -> Vec<String> {
-        self.service
-            .lock()
-            .uploads
-            .as_ref()
-            .map_or_else(Vec::new, |uploads| uploads.sessions.clone())
+        self.service.lock().uploads.sessions.clone()
     }
 
     /// The SHA-256 of what arrived of each file whose upload finished.
     pub fn uploaded(&self) -> Vec<UploadDigest> {
-        self.service
-            .lock()
-            .uploads
-            .as_ref()
-            .map_or_else(Vec::new, |uploads| uploads.finished.clone())
+        self.service.lock().uploads.finished.clone()
     }
 
     /// How many uploads are neither finished nor given up.
     pub fn open_uploads(&self) -> usize {
-        self.service
-            .lock()
-            .uploads
-            .as_ref()
-            .map_or(0, |uploads| uploads.active.len())
+        self.service.lock().uploads.active.len()
     }
 
     /// Refuse a batch of more than `bytes`, as a session's budget does.
     pub fn limit_uploads(&self, bytes: u64) {
-        self.service
-            .lock()
-            .uploads
-            .get_or_insert_default()
-            .session_bytes = Some(bytes);
+        self.service.lock().uploads.session_bytes = Some(bytes);
     }
 
     /// Return an ambiguous error after accepting the next prompt.
     pub fn lose_prompt_reply(&self) {
-        self.service
-            .lock()
-            .uploads
-            .get_or_insert_default()
-            .lose_prompt_reply = true;
+        self.service.lock().uploads.lose_prompt_reply = true;
     }
 
     /// Whether a client looked for a receipt after an ambiguous answer.
     pub fn checked_prompt(&self) -> bool {
-        self.service
-            .lock()
-            .uploads
-            .as_ref()
-            .is_some_and(|uploads| uploads.looked_up)
-    }
-
-    /// Accept synthetic basenames in separate virtual folders per file.
-    pub fn enable_named_uploads(&self) {
-        self.service.lock().uploads = Some(Uploads {
-            names: true,
-            ..Uploads::default()
-        });
-    }
-
-    /// Advertise session uploads to subsequent connections, returning
-    /// generated Windows links, including to a Unix client.
-    pub fn enable_uploads(&self) {
-        self.service.lock().uploads = Some(Uploads::default());
+        self.service.lock().uploads.looked_up
     }
 }
 
@@ -120,7 +81,7 @@ impl UploadService for Fake {
         params: NamedUploadBeginParams,
     ) -> Result<UploadBeginResponse, RpcError> {
         let mut state = self.lock();
-        let uploads = state.uploads.as_mut().ok_or_else(refused)?;
+        let uploads = &mut state.uploads;
         let asked = params.files.iter().map(|file| file.bytes).sum();
         if let Some(limit) = uploads.session_bytes.filter(|limit| asked > *limit) {
             let name = UploadBudget::SessionBytes;
@@ -140,10 +101,7 @@ impl UploadService for Fake {
                     .extension
                     .map_or_else(String::new, |ext| format!(".{ext}"));
                 let path = match file.name {
-                    Some(name) if uploads.names => {
-                        format!(r"C:\Rho UI\{}\{i}\{name}", uploads.next)
-                    }
-                    Some(_) => return Err(refused()),
+                    Some(name) => format!(r"C:\Rho UI\{}\{i}\{name}", uploads.next),
                     None => format!(r"C:\Rho UI\{}\{i}{suffix}", uploads.next),
                 };
                 let file = UploadedAttachment::new(HostPath::new(path), file.bytes);
@@ -169,8 +127,7 @@ impl UploadService for Fake {
         let data = params.data.as_bytes();
         let bytes = u64::try_from(data.len()).map_err(|_| refused())?;
         let mut state = self.lock();
-        let file = (state.uploads.as_mut())
-            .and_then(|uploads| uploads.active.get_mut(&params.upload))
+        let file = (state.uploads.active.get_mut(&params.upload))
             .and_then(|files| files.get_mut(usize::try_from(params.file).ok()?))
             .filter(|file| file.received == params.offset)
             .ok_or_else(refused)?;
@@ -189,7 +146,7 @@ impl UploadService for Fake {
         let wait = self.lock().answer_holds.of(Answers::Uploads).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        let uploads = state.uploads.as_mut().ok_or_else(refused)?;
+        let uploads = &mut state.uploads;
         let files = uploads.active.remove(&params.upload).ok_or_else(refused)?;
         let sent =
             |file: &Receiving| UploadDigest::from(<[u8; 32]>::from(file.hash.clone().finalize()));
@@ -203,9 +160,7 @@ impl UploadService for Fake {
     }
 
     fn abort(&self, _: Caller, params: UploadAbortParams) -> Result<UploadAbortResponse, RpcError> {
-        if let Some(uploads) = &mut self.lock().uploads {
-            uploads.active.remove(&params.upload);
-        }
+        self.lock().uploads.active.remove(&params.upload);
         Ok(UploadAbortResponse {})
     }
 }

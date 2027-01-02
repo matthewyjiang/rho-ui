@@ -28,7 +28,7 @@ impl SessionView {
             cx.notify();
             return;
         }
-        if self.in_channel() || self.bot_session().is_none() || !self.daemon.info().prompt_about() {
+        if self.in_channel() || self.bot_session().is_none() {
             return;
         }
         match action {

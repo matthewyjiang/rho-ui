@@ -808,17 +808,7 @@ impl Client {
                 message: "Reply belongs to another chat".into(),
             });
         }
-        if !state
-            .daemon
-            .as_ref()
-            .ok_or(ClientError::Closed)?
-            .info()
-            .prompt_about()
-        {
-            return Err(ClientError::Unsupported {
-                message: "Update Rho to reply.".into(),
-            });
-        }
+        state.daemon.as_ref().ok_or(ClientError::Closed)?;
         Ok(())
     }
 
@@ -909,24 +899,16 @@ impl Client {
     /// Whether a steer now goes into the session queue. A pending switch
     /// must go before the next turn, so its steers use the current turn only.
     pub fn keeps_steers(&self, machine: &str, session: &str) -> bool {
-        self.daemon(machine)
-            .is_ok_and(|daemon| daemon.info().keeps_steers())
+        self.daemon(machine).is_ok()
             && !self
                 .sending_settings(machine, session)
                 .is_some_and(|s| s.waiting)
     }
 
-    /// Whether machine `machine`'s daemon takes attachments in a steer.
-    /// Disconnected, or unknown, reads as not taking them.
-    pub fn steers_with_attachments(&self, machine: &str) -> bool {
-        self.daemon(machine)
-            .is_ok_and(|daemon| daemon.info().steers_with_attachments())
-    }
-
     /// Adds `text` and `attachments` to the running turn of `session`,
     /// which reads it at its next model request. After a cut, asks about a
-    /// message the daemon keeps, never resends it. With an older daemon or
-    /// a pending model change, retries the original steer instead. Reuse
+    /// message the daemon keeps, never resends it. With a pending model
+    /// change, retries the original steer instead. Reuse
     /// `key` and the original turn for another try.
     ///
     /// # Errors
@@ -935,8 +917,8 @@ impl Client {
     /// [`ClientError::Busy`] or [`ClientError::NotAttached`] for a
     /// subagent's session the client observes, which takes a prompt alone,
     /// once its run ended, as the desktop's does,
-    /// [`ClientError::Unsupported`] when the daemon steers with text alone
-    /// or the session's runtime takes text alone, or as the daemon refuses.
+    /// [`ClientError::Unsupported`] when the session's runtime takes text
+    /// alone, or as the daemon refuses.
     /// Attachments over the daemon's message limit are refused before any
     /// of the steer is written.
     pub async fn steer(
@@ -965,15 +947,9 @@ impl Client {
                         if let Some(message) = self.attachments_refused(machine, session) {
                             return Ok(SendOutcome::Refused(ClientError::Unsupported { message }));
                         }
-                        if !daemon.info().steers_with_attachments() {
-                            return Ok(SendOutcome::Refused(ClientError::Unsupported {
-                                message: "this daemon steers with text alone".to_owned(),
-                            }));
-                        }
                     }
-                    // Stay on the original path, even across a change of daemon or model.
-                    let keep = daemon.info().keeps_steers() && !switching;
-                    let first = key.1.set(keep).is_ok();
+                    // Stay on the original path, even across a change of model.
+                    let first = key.1.set(!switching).is_ok();
                     if key.1.get() == Some(&true) {
                         if first {
                             daemon
@@ -1055,9 +1031,7 @@ impl Client {
         let turn = shown.key.as_ref().map(|key| &key.0);
         let id = SessionId::from(session);
         daemon.cancel(&id, turn).await?;
-        let Some(turn) =
-            turn.filter(|_| daemon.info().keeps_steers() && followed != SendSession::Loose)
-        else {
+        let Some(turn) = turn.filter(|_| followed != SendSession::Loose) else {
             return Ok(crate::StoppedDraft::default());
         };
         // Cancellation answers before the turn ends. A later turn may

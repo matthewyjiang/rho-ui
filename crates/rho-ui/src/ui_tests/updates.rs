@@ -782,28 +782,12 @@ esac
 /// turn to end, which the restart would leave unsent, then counts afresh.
 #[test]
 fn the_restart_waits_for_a_held_message() {
-    let daemon = FakeDaemon::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    daemon.steer_with_text_alone();
-    let mut ui = Harness::open(
-        "update-held",
-        daemon.target(),
-        Some(daemon),
-        Projects::default(),
-    );
-    ui.wait_until("the job", |window, _, _| {
-        is_visible(window, "session-local-tui-1")
-    });
-    ui.click("session-local-tui-1");
-    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
-    ui.paste(pasted_png(4, 3, [40, 40, 200, 255]));
-    ui.wait_until("the image", |window, _, _| {
-        composer_attachments(window).len() == 1
-    });
-    ui.send("look at this");
-    ui.wait_until("it held", |window, _, _| is_visible(window, "unread-0"));
+    let mut ui = Harness::start("update-held", Script::default());
+    ui.fake().add_models("fake", &[FIVE_LEVELS]);
+    queue::open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    queue::switch_after_turn(&mut ui);
+    queue::queue(&mut ui, "look at this", "unread-0");
 
     let (installs, restarts) = offer_app_update(&mut ui, None);
     ui.wait_until("the update out", |_, cx, app| {
@@ -821,7 +805,8 @@ fn the_restart_waits_for_a_held_message() {
     assert_eq!(restarts.get(), 0, "it waits however long");
     shots(&mut ui, "waiting");
 
-    ui.fake().finish(TUI_SESSION);
+    let done = rho_ui_core::fake_daemon::StreamPart::Done("Sorted.");
+    ui.fake().stream(&SessionId::from("s1"), done);
     ui.poll(
         WAIT,
         "the countdown once the message went",

@@ -16,10 +16,9 @@ use futures::{
 };
 use rho_protocol::{
     methods::{
-        DaemonFeature, NamedUploadBegin, NamedUploadBeginParams, NamedUploadFile, UploadAbort,
-        UploadAbortParams, UploadChunk, UploadDigest, UploadFile, UploadFinish, UploadFinishParams,
-        UploadId, UploadLimit, UploadWrite, UploadWriteParams, UploadedAttachment,
-        UPLOAD_CHUNK_MAX_BYTES,
+        NamedUploadBegin, NamedUploadBeginParams, NamedUploadFile, UploadAbort, UploadAbortParams,
+        UploadChunk, UploadDigest, UploadFile, UploadFinish, UploadFinishParams, UploadId,
+        UploadLimit, UploadWrite, UploadWriteParams, UploadedAttachment, UPLOAD_CHUNK_MAX_BYTES,
     },
     Client, ClientError, ErrorCode, SessionId,
 };
@@ -88,18 +87,13 @@ async fn send(
     sources: &[impl Slices],
     progress: &mut impl FnMut(UploadProgress),
 ) -> Result<Vec<UploadedAttachment>, RemoteSendError> {
-    let names = client
-        .daemon_features()
-        .contains(&DaemonFeature::UploadNames);
     let files: Vec<_> = sources
         .iter()
         .map(|source| {
             let UploadFile { bytes, extension } = source.descriptor();
             let mut file = NamedUploadFile::new(bytes);
             file.extension = extension;
-            if names {
-                file.name = super::uploads::upload_name(source.name()).map(str::to_owned);
-            }
+            file.name = super::uploads::upload_name(source.name()).map(str::to_owned);
             file
         })
         .collect();
@@ -200,10 +194,8 @@ fn links_its_path(sent: &UploadedAttachment) -> bool {
 fn upload_error(error: ClientError) -> RemoteSendError {
     match error {
         ClientError::Rpc { error, .. } => {
-            match error.error_code() {
-                Some(ErrorCode::MethodNotFound) => return RemoteSendError::Unsupported,
-                Some(ErrorCode::DaemonStopping) => return RemoteSendError::Interrupted,
-                _ => {}
+            if error.error_code() == Some(ErrorCode::DaemonStopping) {
+                return RemoteSendError::Interrupted;
             }
             let limit = error
                 .data

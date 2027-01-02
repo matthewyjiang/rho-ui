@@ -3,9 +3,7 @@
 //! under way (`prompt_steers`) waits first, and that turn reads it as it does
 //! a steer, unless a person is asked something. Each other runs once the
 //! turn before it completed, as a turn that asks to run `ls`. After any
-//! other end they are held until the next prompt, which runs first. The
-//! daemon names `prompt_queue` unless told to act as one from before it
-//! ([`super::FakeDaemon::keep_no_queue`]).
+//! other end they are held until the next prompt, which runs first.
 
 use rho_protocol::{
     AboutAct, AboutAuthor, ContentBlock, ErrorCode, IdempotencyKey, MessageOrigin, PromptAbout,
@@ -262,11 +260,11 @@ impl Fake {
             steer,
             ..
         } = query;
-        let (queues, during) = {
+        let during = if steer { During::Steer } else { During::Wait };
+        {
             let state = self.lock();
-            let keeps = &state.steers;
             if let Some(about) = about.as_deref() {
-                if !keeps.reads_about() || !state.bot.is_chat(&params.session) {
+                if !state.bot.is_chat(&params.session) {
                     return Err(RpcError::new(
                         ErrorCode::InvalidParams,
                         "Reactions and replies need a bot's private chat.",
@@ -276,15 +274,12 @@ impl Fake {
                     params.content = vec![ContentBlock::Text { text }];
                 }
             }
-            let steers = steer && keeps.keeps_steers();
-            let during = if steers { During::Steer } else { During::Wait };
-            (queue && keeps.keeps_queue(), during)
-        };
+        }
         let text = match params.content.first() {
             Some(ContentBlock::Text { text }) => text.clone(),
             _ => String::new(),
         };
-        let waits = queues && refused_prompt(&text).is_none();
+        let waits = queue && refused_prompt(&text).is_none();
         let id = params.session.clone();
         match self.try_prompt(params.clone(), about.as_deref()).await {
             Err(error) if waits && error.error_code() == Some(ErrorCode::SessionBusy) => {

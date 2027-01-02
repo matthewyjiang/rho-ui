@@ -12,11 +12,11 @@ use std::{
 use rho_protocol::UploadError;
 use rho_protocol::{
     methods::{self, UploadBudget, UploadLimit},
-    Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptQuery,
-    SessionSteerParams, SessionSteerQuery, TurnOutcome,
+    Client, ClientError, DaemonId, ErrorCode, FrameError, SessionPromptQuery, SessionSteerParams,
+    SessionSteerQuery, TurnOutcome,
 };
 
-use super::{hook_trust::OTHER_TRUST, Daemon, DaemonInfo, PromptKey, SessionId};
+use super::{hook_trust::OTHER_TRUST, Daemon, PromptKey, SessionId};
 use crate::{AttachedFile, Attachment, During, Prompt, Prompted, SteerId, TurnId};
 
 /// What the person chose to send, before transfer starts.
@@ -56,9 +56,6 @@ pub(crate) fn upload_extension(name: &Path) -> Option<String> {
 /// What stopped a remote send. Never contains a path or a remote error string.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteSendError {
-    /// Missing feature or method.
-    #[error("update Rho on the other machine to send files")]
-    Unsupported,
     /// Not native selections, or changed since selection.
     #[error("couldn't read the selected files; attach them again")]
     Source {
@@ -153,7 +150,6 @@ impl From<UploadLimit> for RemoteSendError {
 impl From<UploadError> for RemoteSendError {
     fn from(error: UploadError) -> Self {
         match error {
-            UploadError::Unsupported => Self::Unsupported,
             UploadError::Cancelled => Self::Cancelled,
             UploadError::Connection => Self::Interrupted,
             UploadError::Source { file } => Self::Source { files: vec![file] },
@@ -203,13 +199,6 @@ impl fmt::Debug for PreparedUpload {
     }
 }
 
-impl DaemonInfo {
-    /// Whether this frontend connection supports atomic session uploads.
-    pub fn uploads_attachments(&self) -> bool {
-        self.features.contains(&DaemonFeature::SessionUploads)
-    }
-}
-
 impl Daemon {
     /// On the caller's background executor, upload just the selected links,
     /// preserving the order of all attachments. Call on explicit Send only,
@@ -218,7 +207,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Unsupported action, missing or changed selection, cancellation,
+    /// A steer that quotes a message, missing or changed selection, cancellation,
     /// connection loss or daemon refusal. No message is sent.
     pub async fn prepare_remote(
         &self,
@@ -228,11 +217,8 @@ impl Daemon {
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(UploadProgress),
     ) -> Result<PreparedUpload, RemoteSendError> {
-        if !self.info.uploads_attachments()
-            || (matches!(action, UploadAction::Steer(_))
-                && (original.about().is_some() || !self.info.steers_with_attachments()))
-        {
-            return Err(RemoteSendError::Unsupported);
+        if matches!(action, UploadAction::Steer(_)) && original.about().is_some() {
+            return Err(RemoteSendError::Refused);
         }
         let mut sources = Vec::new();
         for file in to_upload(original) {
@@ -277,24 +263,20 @@ impl Daemon {
         message.about.clone_from(&original.about);
         let key = PromptKey::generate();
         let request = match action {
-            UploadAction::Prompt(during) => Request::Prompt(
-                self.prompt_query(id, &message, &key, during)
-                    .ok_or(RemoteSendError::Unsupported)?,
-            ),
-            UploadAction::Steer(turn) => {
-                let mut query = SessionSteerQuery::new(
+            UploadAction::Prompt(during) => {
+                Request::Prompt(self.prompt_query(id, &message, &key, during))
+            }
+            UploadAction::Steer(turn) => Request::Steer(
+                SessionSteerQuery::new(
                     SessionSteerParams {
                         session: id.to_wire(),
                         text: message.text().to_owned(),
                     },
                     message.attachments_to_wire(),
                 )
-                .with_expected_turn(turn.to_wire());
-                if self.info.features.contains(&DaemonFeature::SteerRetries) {
-                    query = query.with_idempotency_key(key.0);
-                }
-                Request::Steer(query)
-            }
+                .with_expected_turn(turn.to_wire())
+                .with_idempotency_key(key.0),
+            ),
         };
         Ok(PreparedUpload {
             client: Arc::downgrade(&self.client),
@@ -343,7 +325,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// No matching target, no prompt receipt support, or a failed query.
+    /// No matching target, a steer, which has no receipt, or a failed query.
     /// `Interrupted` means the connection closed: retain the key until
     /// reattachment, even if the event stream has not reported the close.
     pub async fn prompt_sent(
@@ -359,16 +341,13 @@ impl Daemon {
             return Err(RemoteSendError::TargetChanged);
         }
         let Request::Prompt(request) = &prepared.request else {
-            return Err(RemoteSendError::Unsupported);
+            return Err(RemoteSendError::Uncertain);
         };
-        if !self.info.features.contains(&DaemonFeature::PromptRetries) {
-            return Err(RemoteSendError::Unsupported);
-        }
         let key = request
             .params
             .idempotency_key
             .clone()
-            .ok_or(RemoteSendError::Unsupported)?;
+            .ok_or(RemoteSendError::Uncertain)?;
         (self.prompt_known(id, &PromptKey(key)).await).map_err(|error| match error {
             super::DaemonError::Closed | super::DaemonError::Stopping(_) => {
                 RemoteSendError::Interrupted
@@ -416,7 +395,6 @@ fn dispatch_error(error: ClientError) -> RemoteSendError {
         ClientError::Rpc { error, .. } => match error.error_code() {
             Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => RemoteSendError::Busy,
             Some(ErrorCode::ProjectTrustMismatch) => RemoteSendError::OtherTrust,
-            Some(ErrorCode::MethodNotFound) => RemoteSendError::Unsupported,
             Some(ErrorCode::DaemonStopping | ErrorCode::InternalError) | None => {
                 RemoteSendError::Uncertain
             }

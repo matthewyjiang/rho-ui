@@ -101,16 +101,18 @@ use super::{
     Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
-/// The features every fake daemon names, whatever its script.
-const ALWAYS_NAMED: [DaemonFeature; 8] = [
+/// The features every fake daemon names, whatever its script. rho-protocol
+/// asks for those of uploads before it sends one.
+const ALWAYS_NAMED: [DaemonFeature; 9] = [
     DaemonFeature::EntryCursors,
     DaemonFeature::SetupModels,
     DaemonFeature::StartedSessionReasoning,
     DaemonFeature::ReplayWindows,
     DaemonFeature::DeferredToolOutput,
     DaemonFeature::ToldStarter,
-    DaemonFeature::MessageOrigins,
     DaemonFeature::SessionSeen,
+    DaemonFeature::SessionUploads,
+    DaemonFeature::UploadNames,
 ];
 
 #[derive(Debug)]
@@ -135,12 +137,6 @@ pub(super) struct Fake {
 impl Fake {
     fn stage_steer(&self, query: SessionSteerQuery) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
-        if state.uploads.is_none() && query.idempotency_key.is_some() {
-            return Err(RpcError::new(
-                ErrorCode::InvalidParams,
-                "unexpected steer key",
-            ));
-        }
         state.steers.record(&query);
         state.require(&query.params.session, SessionCapability::Steer)?;
         if let Some(key) = &query.idempotency_key {
@@ -154,7 +150,7 @@ impl Fake {
                 return Err(not_steerable());
             }
         }
-        let id = state.steers.name(&query)?;
+        let id = state.steers.name();
         let content = steers::user_content(&query);
         let params = query.params;
         let date = state.next_date();
@@ -168,12 +164,6 @@ impl Fake {
         }
         if steers::stays_unread(&params.text) {
             turn.queued.push(id.clone());
-            return Ok(SessionSteerResponse { id });
-        }
-        if params.text == "taken" {
-            turn.queued.push(id.clone());
-            turn.delivered.push(id.clone());
-            session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
             return Ok(SessionSteerResponse { id });
         }
         // The steer is saved with the session, as a prompt is.
@@ -1482,19 +1472,10 @@ impl Fake {
             // One lock from the key's check to its record, so two tries of one
             // prompt can't both start a turn.
             let mut state = self.lock();
-            let retain_receipts = state.uploads.is_some() || about.is_some();
             let session = state.session(&params.session)?;
             session.refuse_other_hook_trust(&params.environment)?;
-            let again = session
-                .last_prompt
-                .as_ref()
-                .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
-                .map(|(_, turn)| turn)
-                .or_else(|| {
-                    session
-                        .prompt_receipts
-                        .get(params.idempotency_key.as_ref()?)
-                });
+            let again =
+                (params.idempotency_key.as_ref()).and_then(|key| session.prompt_receipts.get(key));
             if let Some(turn) = again {
                 return Ok(SessionPromptResponse { turn: turn.clone() });
             }
@@ -1512,25 +1493,15 @@ impl Fake {
             let engine = {
                 let session = state.session(&params.session)?;
                 session.prompts += 1;
-                if retain_receipts {
-                    if let Some(key) = params.idempotency_key {
-                        session.prompt_receipts.insert(key, started.turn.clone());
-                    }
-                } else {
-                    session.last_prompt = params
-                        .idempotency_key
-                        .map(|key| (key, started.turn.clone()));
+                if let Some(key) = params.idempotency_key {
+                    session.prompt_receipts.insert(key, started.turn.clone());
                 }
                 session.engine()
             };
             if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
                 state.antigravity = Antigravity::Installed;
             }
-            if state
-                .uploads
-                .as_mut()
-                .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
-            {
+            if std::mem::take(&mut state.uploads.lose_prompt_reply) {
                 return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
             }
             let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
@@ -1652,9 +1623,6 @@ impl Service for Fake {
         if matches!(state.exports, super::export::Exports::Held) {
             features.insert(DaemonFeature::SessionExport);
         }
-        if state.says_how_it_ends {
-            features.insert(DaemonFeature::StoppingNotice);
-        }
         if state.job_pushes != JobLists::Polled {
             features.insert(DaemonFeature::JobChanges);
         }
@@ -1665,15 +1633,6 @@ impl Service for Fake {
         if state.keeps_order() {
             features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
         }
-        if let Some(uploads) = &state.uploads {
-            features.extend(uploads.names.then_some(DaemonFeature::UploadNames));
-            features.extend([
-                DaemonFeature::SessionUploads,
-                DaemonFeature::PromptRetries,
-                DaemonFeature::SteerRetries,
-            ]);
-        }
-        features.extend(state.steers.features());
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
@@ -1754,11 +1713,7 @@ impl Service for Fake {
     }
 
     fn ending(&self) -> Option<DaemonEnding> {
-        let state = self.lock();
-        state
-            .says_how_it_ends
-            .then(|| state.ending.clone())
-            .flatten()
+        self.lock().ending.clone()
     }
 
     async fn restart(&self) {
@@ -1849,9 +1804,7 @@ impl Service for Fake {
         let wait = self.lock().answer_holds.of(Answers::Receipts).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        if let Some(uploads) = &mut state.uploads {
-            uploads.looked_up = true;
-        }
+        state.uploads.looked_up = true;
         let answer = state
             .sessions
             .get(params.session.as_str())
@@ -1908,7 +1861,6 @@ impl Service for Fake {
         };
         let queued = turn.queued.iter().position(|id| *id == params.id);
         let outcome = match queued {
-            Some(_) if turn.delivered.contains(&params.id) => UnsteerOutcome::Delivered,
             Some(at) => {
                 turn.queued.remove(at);
                 UnsteerOutcome::Withdrawn

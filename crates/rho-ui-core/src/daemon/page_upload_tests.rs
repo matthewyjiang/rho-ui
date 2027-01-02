@@ -66,7 +66,6 @@ impl Slices for Picked {
 }
 
 async fn start(fake: &FakeDaemon) -> (Daemon, crate::DaemonEvents) {
-    fake.enable_uploads();
     Daemon::connect(fake.target())
         .await
         .expect("the fake daemon")
@@ -101,31 +100,22 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
     );
 }
 
-/// A page must omit the new field entirely until the peer advertises it.
+/// A page names each file, but leaves a name no file can have to the daemon.
 #[test]
-fn page_names_follow_the_connection() {
-    for named in [false, true] {
-        let fake = FakeDaemon::start(Script::default());
-        if named {
-            fake.enable_named_uploads();
-        } else {
-            fake.enable_uploads();
-        }
-        block_on(async {
-            let (daemon, _events) = Daemon::connect(fake.target()).await.unwrap();
-            let picks = ["guide.pdf", "", "   ", "../private", ".."].map(|name| Picked {
-                name,
-                ..Picked::of(1)
-            });
-            let files = upload_to(&daemon, &picks, pending(), |_| {}).await.unwrap();
-            assert!(files[0]
-                .uri
-                .ends_with(if named { "/guide.pdf" } else { "/0" }));
-            for (index, file) in files.iter().enumerate().skip(1) {
-                assert!(file.uri.ends_with(&format!("/{index}")), "{}", file.uri);
-            }
+fn a_page_names_its_files() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events) = start(&fake).await;
+        let picks = ["guide.pdf", "", "   ", "../private", ".."].map(|name| Picked {
+            name,
+            ..Picked::of(1)
         });
-    }
+        let files = upload_to(&daemon, &picks, pending(), |_| {}).await.unwrap();
+        assert!(files[0].uri.ends_with("/guide.pdf"));
+        for (index, file) in files.iter().enumerate().skip(1) {
+            assert!(file.uri.ends_with(&format!("/{index}")), "{}", file.uri);
+        }
+    });
 }
 
 /// Empty, exact and uneven last parts all arrive whole and in order.

@@ -52,8 +52,7 @@ pub enum Unqueued {
 impl Daemon {
     /// What became of the prompt named `key` in session `id`, sending
     /// nothing; `None` if the daemon knows none, as once it was taken out of
-    /// the queue. It must name `prompt_retries`, as one that
-    /// [`crate::DaemonInfo::keeps_steers`] does.
+    /// the queue.
     ///
     /// # Errors
     ///

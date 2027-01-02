@@ -107,9 +107,6 @@ impl SessionView {
         if self.unavailable(Capability::Attachments).is_some() {
             return Err(RemoteSendError::Refused);
         }
-        if !self.daemon.info().uploads_attachments() {
-            return Err(RemoteSendError::Unsupported);
-        }
         match action {
             UploadAction::Prompt(_) if !self.turn_runs() || self.queues(cx) => Ok(()),
             UploadAction::Steer(turn)

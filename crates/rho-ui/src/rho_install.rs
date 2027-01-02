@@ -114,7 +114,7 @@ pub(crate) enum InstallsEvent {
     Installed(MachineId),
     /// rho was updated under the machine's daemon, which may restart in
     /// place, or stop for the next client to start the new rho, if it
-    /// hasn't while rho updated ([`Installs::updating`]); with what the
+    /// hasn't while rho updated; with what the
     /// daemon said it waits for first, if it ran the update.
     Updated(MachineId, Option<PendingUpgrade>),
 }
@@ -278,20 +278,6 @@ impl Installs {
             })
             .cloned()
             .collect()
-    }
-
-    /// Whether rho-ui is updating `machine`'s rho. Its daemon may restart
-    /// before the update ends: `rho update` waits for a daemon with nothing
-    /// in progress to run the new program. One installed to another path
-    /// (mise, Scoop) stops it instead, or from rho 3.8 replaces it, for the
-    /// next client to start. On Windows rho moves the program the daemon
-    /// runs aside to update it, from rho 3.10, and the daemon restarts as
-    /// on Unix.
-    pub(crate) fn updating(&self, machine: &MachineId) -> bool {
-        matches!(
-            self.states.get(machine),
-            Some(State::Changing(Change::Update { .. }))
-        )
     }
 
     /// Whether rho-ui is installing or updating `machine`'s rho. One

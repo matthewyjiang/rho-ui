@@ -2367,12 +2367,6 @@ impl Session {
         self.ended_turn.as_ref()
     }
 
-    /// Whether a turn runs now, or one ended after `ended`, an earlier
-    /// [`Self::ended_turn`].
-    pub fn has_turn_since(&self, ended: Option<&TurnId>) -> bool {
-        self.state.is_busy() || self.ended_turn.as_ref() != ended
-    }
-
     /// The messages the daemon keeps, for turns of their own or for the turn
     /// under way to read.
     pub fn queue(&self) -> &MessageQueue {
@@ -2404,16 +2398,14 @@ impl Session {
     }
 
     /// Holds `prompt`, a message sent while a turn was under way that the
-    /// turn refused, or that a steer can't carry (attachments, for a daemon
-    /// that steers with text alone), or that would overtake one already
-    /// held. It goes as a prompt once that turn ends; see [`Self::take_due`].
+    /// turn refused, or that would overtake one already held. It goes as a
+    /// prompt once that turn ends; see [`Self::take_due`].
     /// One sent before the daemon answered the prompt before it is held too,
     /// until its sender takes it to send on ([`Self::take_held`]).
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the
-    /// first. A daemon that [`crate::DaemonInfo::keeps_queue`] keeps what
-    /// waits for the turn itself, in [`Self::queue`].
+    /// first. What waits for the turn in the daemon is in [`Self::queue`].
     pub fn hold(&mut self, prompt: Prompt, sent_after: Option<TurnId>) {
         self.held = Some(match self.held.take() {
             Some(mut held) => {

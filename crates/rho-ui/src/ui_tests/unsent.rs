@@ -264,24 +264,16 @@ fn a_first_message_not_taken_yet_comes_back_as_its_draft() {
 fn a_held_message_comes_back_to_its_composer() {
     let dir = tempfile::tempdir().expect("a folder for the files");
     let (_, report) = notes_and_report(dir.path());
-    let daemon = FakeDaemon::start(Script {
-        tui_job: TuiJob::Running,
-        ..Script::default()
-    });
-    daemon.steer_with_text_alone();
-    let mut ui = Harness::open(
-        "unsent-held",
-        daemon.target(),
-        Some(daemon),
-        Projects::default(),
-    );
-    open_session(&mut ui, "session-local-tui-1");
+    let mut ui = Harness::start("unsent-held", Script::default());
+    ui.fake().add_models("fake", &[FIVE_LEVELS]);
+    open_session(&mut ui, "session-local-s1");
+    ui.send("stream");
+    queue::switch_after_turn(&mut ui);
     ui.paste(pasted_png(4, 3, [40, 40, 200, 255]));
     ui.wait_until("the image", |window, _, _| {
         composer_attachments(window).len() == 1
     });
-    ui.send("look at this");
-    ui.wait_until("it held", |window, _, _| is_visible(window, "unread-0"));
+    queue::queue(&mut ui, "look at this", "unread-0");
     ui.type_in("and this");
     attach(&mut ui, std::slice::from_ref(&report));
     ui.wait_until("the report", |window, _, _| {
@@ -290,7 +282,7 @@ fn a_held_message_comes_back_to_its_composer() {
     std::fs::remove_file(report).expect("the report goes");
 
     let mut ui = ui.reopen("unsent-held-back");
-    open_session(&mut ui, "session-local-tui-1");
+    open_session(&mut ui, "session-local-s1");
     ui.wait_until("the missing file said", |window, _, _| {
         is_visible(window, "composer-refusal")
     });
@@ -298,7 +290,7 @@ fn a_held_message_comes_back_to_its_composer() {
     assert_eq!(back.text(), "look at this\n\nand this");
     assert_eq!(image_bytes(back.attachments()).len(), 1);
     assert_eq!(back.attachments().len(), 1);
-    assert_eq!(ui.fake().prompts(TUI_SESSION), 0);
+    assert_eq!(ui.fake().prompts("s1"), 1);
     shots(&mut ui, "back");
 }
 

@@ -573,14 +573,6 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::GrantUpdates)
     }
 
-    /// Whether the daemon says how it ends before it closes a connection
-    /// ([`DaemonEvent::Stopping`]), so a close without that means it
-    /// ended some other way, as by a crash. Earlier daemons close without
-    /// a word.
-    pub fn says_how_it_ends(&self) -> bool {
-        self.features.contains(&DaemonFeature::StoppingNotice)
-    }
-
     /// Whether it keeps each session's ended background work and lists it
     /// (`ended_background`, rho 3.14 on).
     pub(crate) fn keeps_ended_background(&self) -> bool {
@@ -597,17 +589,6 @@ impl DaemonInfo {
     /// the browser feature, has none.
     pub fn has_browser(&self) -> bool {
         self.features.contains(&DaemonFeature::Browser)
-    }
-
-    /// Whether user messages distinguish Rho and other sessions from the person, even on replay.
-    pub fn marks_message_origins(&self) -> bool {
-        self.features.contains(&DaemonFeature::MessageOrigins)
-    }
-
-    /// Whether a steer can carry attachments (`steer_attachments`). An
-    /// earlier daemon steers with the text alone, dropping them.
-    pub fn steers_with_attachments(&self) -> bool {
-        self.features.contains(&DaemonFeature::SteerAttachments)
     }
 
     /// Whether the daemon serves the host calls rho-ui reads the machine's
@@ -635,31 +616,6 @@ impl DaemonInfo {
     /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
     pub(crate) fn copies_stored_secrets(&self) -> bool {
         self.features.contains(&DaemonFeature::StoredMcpSecrets)
-    }
-
-    /// Whether it keeps messages sent while a session is busy, and runs
-    /// them after the turn (`prompt_queue`, rho 3.37 on). An earlier daemon
-    /// refuses them ([`DaemonError::Busy`]).
-    pub fn keeps_queue(&self) -> bool {
-        self.features.contains(&DaemonFeature::PromptQueue)
-    }
-
-    /// Whether it keeps a message for the turn under way in the session's
-    /// queue until that turn reads it (`prompt_steers`): send one with
-    /// [`Daemon::prompt_during`] and [`During::Steer`]. With an earlier one,
-    /// [`Daemon::steer`] sends it, and the client must keep it.
-    pub fn keeps_steers(&self) -> bool {
-        self.features.contains(&DaemonFeature::PromptSteers)
-    }
-
-    /// Whether a staged steer can move a running shell to the background.
-    pub fn supports_send_now(&self) -> bool {
-        self.features.contains(&DaemonFeature::SendNow)
-    }
-
-    /// Whether private bot chats support replies and reactions.
-    pub fn prompt_about(&self) -> bool {
-        self.features.contains(&DaemonFeature::PromptAbout)
     }
 
     /// Whether it chooses the forge that serves a pull request's host
@@ -1055,8 +1011,7 @@ pub enum DaemonEvent {
     /// [`Daemon::bot`] has read it.
     BotChanged(BotState),
     /// The daemon closes the connection next, and what it does then: the
-    /// last event, after every [`Self::Detached`]. Only from a daemon that
-    /// [`DaemonInfo::says_how_it_ends`].
+    /// last event, after every [`Self::Detached`].
     Stopping(DaemonEnding),
     /// Nothing has come over the ssh link or the WebSocket for a while, though the host was asked to answer: what the daemon sends
     /// is held up, maybe for long. Connecting again opens a fresh link
@@ -2402,15 +2357,15 @@ impl Daemon {
         Ok(())
     }
 
-    /// A prompt that waits in a busy session's queue, if the daemon keeps
-    /// one, and there does as `during` says.
+    /// A prompt that waits in a busy session's queue, and there does as
+    /// `during` says.
     fn prompt_query(
         &self,
         id: &SessionId,
         prompt: &Prompt,
         key: &PromptKey,
         during: During,
-    ) -> Option<SessionPromptQuery> {
+    ) -> SessionPromptQuery {
         let query = SessionPromptQuery::new(SessionPromptParams {
             session: id.to_wire(),
             content: prompt.to_wire(),
@@ -2421,32 +2376,27 @@ impl Daemon {
             author: rho_protocol::PromptAuthor::Person,
         });
         if let Some(about) = prompt.about() {
-            return self
-                .info
-                .prompt_about()
-                .then(|| query.steering().about(about.clone()));
+            return query.steering().about(about.clone());
         }
-        Some(match during {
-            During::Steer if self.info.keeps_steers() => query.steering(),
-            _ if self.info.keeps_queue() => query.queued(),
-            _ => query,
-        })
+        match during {
+            During::Steer => query.steering(),
+            During::Wait => query.queued(),
+        }
     }
 
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
     /// turn to [`crate::Session::turn_began`]. The turn itself streams as
-    /// events. In a session with a turn under way, a daemon that
-    /// [`DaemonInfo::keeps_queue`] keeps it for a turn of its own. Sending it
+    /// events. In a session with a turn under way, the daemon
+    /// keeps it for a turn of its own. Sending it
     /// again with the same key, on this connection or a later one, answers
     /// with the same turn, though others may have run since, and starts no
-    /// other. A daemon without [`DaemonFeature::PromptRetries`] forgets the
-    /// key once another turn starts on the session.
+    /// other.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses the prompt, or the turn ended before it
     /// began; [`DaemonError::Busy`] when the session already runs a turn and
-    /// the daemon didn't keep the prompt, as it never keeps a command.
+    /// the prompt is a command, which the daemon never keeps.
     /// Nothing was added to the session in that case. A prompt too large
     /// for one message to the daemon (see [`crate::MAX_PROMPT_ATTACHMENT_BYTES`])
     /// is [`DaemonError::Refused`], and the connection stays up.
@@ -2463,8 +2413,8 @@ impl Daemon {
     }
 
     /// [`Self::prompt`], but a session with a turn under way does with it as
-    /// `during` says: a daemon that [`DaemonInfo::keeps_steers`] keeps one
-    /// with [`During::Steer`] until that turn reads it, or else ends.
+    /// `during` says: the daemon keeps one with [`During::Steer`] until that
+    /// turn reads it, or else ends.
     ///
     /// # Errors
     ///
@@ -2476,9 +2426,7 @@ impl Daemon {
         key: &PromptKey,
         during: During,
     ) -> Result<Prompted, DaemonError> {
-        let query = self
-            .prompt_query(id, prompt, key, during)
-            .ok_or_else(|| DaemonError::Refused("Update Rho to reply or react.".into()))?;
+        let query = self.prompt_query(id, prompt, key, during);
         let answer = self
             .client
             .request::<methods::SessionPromptQueried>(&query)
@@ -2491,9 +2439,7 @@ impl Daemon {
     /// client started the turn. Returns once the turn accepted it; record
     /// it with [`crate::Session::steer_sent`]. It reaches the conversation
     /// as a user message when the model reads it, and a turn that ends
-    /// first drops it. Send attachments only to a daemon that
-    /// [`DaemonInfo::steers_with_attachments`]: an earlier one drops them.
-    /// Reuse `key` only for retries of this steer. Where supported, `turn`
+    /// first drops it. Reuse `key` only for retries of this steer. `turn`
     /// stops a delayed request from steering the next turn.
     ///
     /// # Errors
@@ -2517,11 +2463,9 @@ impl Daemon {
             session: id.to_wire(),
             text: steer.text().to_owned(),
         };
-        let mut query = SessionSteerQuery::new(params, steer.attachments_to_wire());
-        if self.info.features.contains(&DaemonFeature::SteerRetries) {
-            query = query.with_idempotency_key(key.0.clone());
-        }
-        if let Some(turn) = turn.filter(|_| self.info.uploads_attachments()) {
+        let mut query = SessionSteerQuery::new(params, steer.attachments_to_wire())
+            .with_idempotency_key(key.0.clone());
+        if let Some(turn) = turn {
             query = query.with_expected_turn(turn.to_wire());
         }
         let response = self
@@ -2556,8 +2500,7 @@ impl Daemon {
 
     /// Stops the running turn, if any: only `turn`, where given, so a stop
     /// that comes as it ends never reaches the queued message that runs
-    /// next. A daemon that doesn't [`DaemonInfo::keeps_queue`] stops
-    /// whichever runs.
+    /// next.
     ///
     /// # Errors
     ///

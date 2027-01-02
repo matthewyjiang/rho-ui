@@ -494,9 +494,7 @@ impl SessionView {
         if let Some(held) = self.session.held() {
             waiting.push((waits(held, self.held_for()), Back::Held));
         }
-        let offer_now = self.daemon.info().supports_send_now()
-            && self.bot_session().is_none()
-            && self.link == Link::Following;
+        let offer_now = self.bot_session().is_none() && self.link == Link::Following;
         let queue = self.session.queue();
         for (at, message) in queue.messages.iter().enumerate() {
             let Some(queued) = self.unread.queued.get(&message.turn) else {

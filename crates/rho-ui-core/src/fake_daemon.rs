@@ -219,8 +219,6 @@
 //!   one rho's terminal UI started: it is listed, its job runs, and a steer
 //!   is read at once, answered, and ends the turn. The steer "wait" is
 //!   never read: it stays queued until withdrawn or the turn is cancelled.
-//!   The steer "taken" is too, but the provider has taken it
-//!   (`steering_delivered`), so it can't be withdrawn.
 //!   The steer "keep going" is read, and the turn runs on unanswered. The
 //!   steers "background" and "service" start the background process the
 //!   prompt of that name does, before the answer ends the turn. A steer's
@@ -1463,12 +1461,6 @@ impl FakeDaemon {
     /// a client finds a daemon that restarts but isn't listening yet.
     pub fn turn_away(&self, connections: usize) {
         self.service.lock().turn_away = connections;
-    }
-
-    /// Has the daemon close connections without saying how it ends, as a
-    /// rho from before 3.8 does.
-    pub fn say_nothing_of_how_it_ends(&self) {
-        self.service.lock().says_how_it_ends = false;
     }
 
     /// Has the daemon name no session that holds a question, nor say when
@@ -3106,9 +3098,6 @@ struct Turn {
     input: Option<InputRequest>,
     /// Steers it accepted and has not read.
     queued: Vec<SteerId>,
-    /// Those of [`Self::queued`] the provider took, which can't be
-    /// withdrawn.
-    delivered: Vec<SteerId>,
     began: Instant,
     /// How long it had run by then: [`FakeDaemon::ran_for`].
     ran: Duration,
@@ -3270,7 +3259,6 @@ struct FakeSession {
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
     /// that turn.
-    last_prompt: Option<(IdempotencyKey, TurnId)>,
     prompt_receipts: BTreeMap<IdempotencyKey, TurnId>,
     staged: BTreeMap<IdempotencyKey, SteerId>,
     live_seq: u64,
@@ -3405,7 +3393,6 @@ impl FakeSession {
             resumes: 0,
             places: Places::Held,
             prompts: 0,
-            last_prompt: None,
             prompt_receipts: BTreeMap::new(),
             staged: BTreeMap::new(),
             live_seq: 0,
@@ -4126,7 +4113,6 @@ impl FakeSession {
     /// the caller sends. Returns the turn's id.
     fn begin_own_turn(&mut self, turn: Turn) -> TurnId {
         // A prompt's key names only the session's latest turn.
-        self.last_prompt = None;
         let id = turn.id.clone();
         self.turn = Some(turn);
         self.state(JobState::Running);
@@ -4839,10 +4825,6 @@ struct State {
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
-    /// Whether it says how it ends before it closes a connection
-    /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
-    /// 3.8 on.
-    says_how_it_ends: bool,
     /// Whether it keeps each session's ended background work
     /// (`ended_background`); see `ended.rs`.
     ended_work: ended::EndedWork,
@@ -4860,7 +4842,7 @@ struct State {
     new_session_environment: Option<ClientEnvironment>,
     turns: u64,
     steers: steers::FakeSteers,
-    uploads: Option<uploads::Uploads>,
+    uploads: uploads::Uploads,
     /// Jobs of runs no session writes, listed after the sessions' own.
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
@@ -5097,7 +5079,6 @@ impl State {
             older: None,
             newer: false,
             turn_away: 0,
-            says_how_it_ends: true,
             ended_work: ended::EndedWork::Kept,
             holders: Holders::Named,
             ending: None,
@@ -5107,7 +5088,7 @@ impl State {
             new_session_environment: None,
             turns: 0,
             steers: steers::FakeSteers::default(),
-            uploads: None,
+            uploads: uploads::Uploads::default(),
             extra_jobs: Vec::new(),
             config: FakeConfig::new(&script),
             failed_provider_lists: script.failed_provider_lists,
@@ -5236,7 +5217,6 @@ impl State {
             tool: ToolCallId::new(format!("tool-{}", self.turns)),
             input: None,
             queued: Vec::new(),
-            delivered: Vec::new(),
             began: Instant::now(),
             ran: Duration::ZERO,
         }

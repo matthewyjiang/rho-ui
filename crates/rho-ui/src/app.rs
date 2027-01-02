@@ -10,15 +10,11 @@
 //! goes: when the daemon stops sending its events, or the machine connects
 //! again, the app follows it again on the same view, from where its events
 //! left off ([`RhoApp::reattach`]). rho-ui connects again by itself only
-//! when it expects the daemon back. A daemon from rho 3.8 on says how it
-//! ends before it closes the connection ([`DaemonEvent::Stopping`]): after
-//! a restart or an upgrade rho-ui connects again without starting one,
-//! after a replacement it waits [`REPLACE_WAIT`] for the replacement
-//! first, and a stop, or a close without a word, as from a crash, waits
-//! for the user. An earlier daemon says nothing, so rho-ui expects a
-//! restart only when a followed session heard of one, an upgrade waits,
-//! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
-//! otherwise waits for the user's Reconnect.
+//! when it expects the daemon back. A daemon says how it ends before it
+//! closes the connection ([`DaemonEvent::Stopping`]): after a restart or an
+//! upgrade rho-ui connects again without starting one, after a replacement
+//! it waits [`REPLACE_WAIT`] for the replacement first, and a stop, or a
+//! close without a word, as from a crash, waits for the user.
 //!
 //! A link over the network that stalls or drops by itself is dialed again,
 //! and so is a machine the network kept rho-ui from reaching to begin with,
@@ -371,9 +367,7 @@ enum SessionsRead {
 /// end does ([`RhoApp::disconnected`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Ending {
-    /// Nothing said it would: from a daemon that says how it ends, a crash;
-    /// from an earlier one, a failure, unless rho-ui is updating rho there
-    /// ([`Installs::updating`]).
+    /// Nothing said it would: a crash, or the link dropped.
     #[default]
     Unexpected,
     /// The daemon may restart in place: it said it restarts or upgrades,
@@ -440,11 +434,6 @@ enum AfterClose {
 struct Closing {
     /// How rho-ui expected it to.
     ending: Ending,
-    /// Whether the daemon says how it ends
-    /// ([`rho_ui_core::DaemonInfo::says_how_it_ends`]).
-    says: bool,
-    /// Whether rho-ui is updating rho there ([`Installs::updating`]).
-    updating: bool,
     /// What the connection went over.
     route: Route,
 }
@@ -463,27 +452,15 @@ enum Route {
 /// What follows a connection `closing`. Never starts a daemon that may be
 /// coming back, or that the user stopped.
 fn after_close(closing: Closing) -> AfterClose {
-    let Closing {
-        ending,
-        says,
-        updating,
-        route,
-    } = closing;
+    let Closing { ending, route } = closing;
     let wait = |wait, start, then| AfterClose::Await { wait, start, then };
-    let earlier = if says { Start::Never } else { Start::IfNone };
     match ending {
-        // An earlier daemon's restart starts one, as its socket may be
-        // gone: rho-ui updating rho with mise has the next client start
-        // the new program.
-        Ending::Restart => wait(RESTART_DEADLINE, earlier, Unanswered::NotBack),
+        Ending::Restart => wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack),
         Ending::Replace => wait(REPLACE_WAIT, Start::Never, Unanswered::Start),
         Ending::Unknown => wait(REPLACE_WAIT, Start::Never, Unanswered::Stopped),
-        Ending::Unexpected if !says && updating => {
-            wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack)
-        }
         Ending::Unexpected if route == Route::Network => AfterClose::Redial,
-        Ending::Unexpected if says => AfterClose::Exited,
-        Ending::Unexpected | Ending::Stop => AfterClose::Closed,
+        Ending::Unexpected => AfterClose::Exited,
+        Ending::Stop => AfterClose::Closed,
     }
 }
 
@@ -1587,16 +1564,13 @@ impl RhoApp {
     }
 
     /// Records the upgrade `machine`'s daemon waits to run, from its
-    /// status. While one waits, the daemon may restart at any moment.
+    /// status.
     fn set_upgrade(
-        &mut self,
+        &self,
         machine: &MachineId,
         upgrade: Option<PendingUpgrade>,
         cx: &mut Context<'_, Self>,
     ) {
-        if upgrade.is_some() {
-            self.expect_restart(machine);
-        }
         self.installs.update(cx, |installs, cx| {
             installs.set_upgrade(machine, upgrade, cx);
         });
@@ -1745,11 +1719,9 @@ impl RhoApp {
             {
                 self.reattach(session, window, cx);
             }
-            Detached::Behind | Detached::Unknown => {}
+            // The daemon says how it ends next.
+            Detached::Behind | Detached::Unknown | Detached::Restarting | Detached::Stopping => {}
             Detached::Deleted => self.session_deleted(session, window, cx),
-            // A daemon that says how it ends says so next.
-            Detached::Restarting => self.expect_restart(&session.machine),
-            Detached::Stopping => self.daemon_stopping(&session.machine, cx),
             Detached::Unloaded => {
                 if let Some(open) = self.opened(session) {
                     open.view.update(cx, SessionView::unload);
@@ -2060,23 +2032,9 @@ impl RhoApp {
         }
     }
 
-    /// `machine`'s daemon told a followed session it is stopping. While
-    /// rho-ui updates rho there, that is the update stopping it for the
-    /// next client to start the new program, as `rho update` does once it
-    /// installed rho to another path (mise); else it stays stopped until
-    /// the user starts it.
-    fn daemon_stopping(&mut self, machine: &MachineId, cx: &App) {
-        if self.installs.read(cx).updating(machine) {
-            self.expect_restart(machine);
-        } else if let Some(connection) = self.connection_mut(machine) {
-            connection.ending = Ending::Stop;
-        }
-    }
-
-    /// `machine`'s daemon said how it ends, which overrides what a detach
-    /// before it, or rho-ui updating rho there, implied; but not a stop the
-    /// user asked for here, which another client's replacement may have
-    /// overtaken.
+    /// `machine`'s daemon said how it ends, which overrides what was
+    /// expected, but not a stop the user asked for here, which another
+    /// client's replacement may have overtaken.
     fn daemon_ending(&mut self, machine: &MachineId, ending: &DaemonEnding) {
         if let Some(connection) = self
             .connection_mut(machine)
@@ -2109,17 +2067,13 @@ impl RhoApp {
             return;
         };
         let daemon = connection.daemon.as_ref();
-        let says = daemon.is_some_and(|daemon| daemon.info().says_how_it_ends());
         let unread = daemon.and_then(unread);
-        let updating = self.installs.read(cx).updating(machine);
         let route = match self.target(machine, cx) {
             Some(target) if target.is_direct() => Route::Direct,
             _ => Route::Network,
         };
         let closing = Closing {
             ending: connection.ending,
-            says,
-            updating,
             route,
         };
         // Another connection would get what rho-ui couldn't read again.
@@ -5362,9 +5316,8 @@ impl Render for RhoApp {
 mod tests {
     use super::*;
 
-    /// Each way a connection closes, from a daemon that says how it ends
-    /// and an earlier one: nothing that may be coming back, or that the
-    /// user stopped, is started, only a direct connection's silent close
+    /// Each way a connection closes: nothing that may be coming back, or
+    /// that the user stopped, is started, only a direct connection's silent close
     /// is taken for a crash, and any other's for the link dropping.
     #[test]
     fn a_closed_connection_starts_a_daemon_only_when_none_may_answer() {
@@ -5372,35 +5325,21 @@ mod tests {
         use Route::{Direct, Network};
         let wait = |wait, start, then| AfterClose::Await { wait, start, then };
         let restart = wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack);
-        let restart_starting = wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack);
         let replace = wait(REPLACE_WAIT, Start::Never, Unanswered::Start);
         let unknown = wait(REPLACE_WAIT, Start::Never, Unanswered::Stopped);
-        // (ending, says, updating, route) -> what follows
+        // (ending, route) -> what follows
         let cases = [
-            ((Ending::Restart, true, false, Direct), restart),
-            ((Ending::Restart, true, true, Network), restart),
-            // An earlier daemon's socket may be gone across its restart.
-            ((Ending::Restart, false, false, Direct), restart_starting),
-            ((Ending::Replace, true, true, Direct), replace),
-            ((Ending::Unknown, true, false, Direct), unknown),
-            ((Ending::Stop, true, true, Direct), Closed),
-            ((Ending::Stop, false, true, Direct), Closed),
-            ((Ending::Stop, true, false, Network), Closed),
-            ((Ending::Unexpected, true, false, Direct), Exited),
-            ((Ending::Unexpected, true, true, Direct), Exited),
-            ((Ending::Unexpected, true, false, Network), Redial),
-            ((Ending::Unexpected, false, false, Network), Redial),
-            // An earlier daemon closes without a word for any reason.
-            ((Ending::Unexpected, false, false, Direct), Closed),
-            ((Ending::Unexpected, false, true, Network), restart_starting),
+            ((Ending::Restart, Direct), restart),
+            ((Ending::Restart, Network), restart),
+            ((Ending::Replace, Direct), replace),
+            ((Ending::Unknown, Direct), unknown),
+            ((Ending::Stop, Direct), Closed),
+            ((Ending::Stop, Network), Closed),
+            ((Ending::Unexpected, Direct), Exited),
+            ((Ending::Unexpected, Network), Redial),
         ];
-        for ((ending, says, updating, route), then) in cases {
-            let closing = Closing {
-                ending,
-                says,
-                updating,
-                route,
-            };
+        for ((ending, route), then) in cases {
+            let closing = Closing { ending, route };
             assert_eq!(after_close(closing), then, "{closing:?}");
         }
     }

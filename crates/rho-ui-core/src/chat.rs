@@ -50,7 +50,7 @@ pub enum Chat {
     Unsupported,
 }
 
-/// Available only for delivered messages on a Rho that supports `PromptAbout`.
+/// Available only for delivered messages.
 #[derive(Clone, Debug)]
 pub struct Actions<'a> {
     id: &'a str,
@@ -62,7 +62,7 @@ pub struct Actions<'a> {
 }
 
 impl<'a> Actions<'a> {
-    /// For a bot chat only. Use [`Chat::Unsupported`] without [`crate::DaemonInfo::prompt_about`].
+    /// For a bot chat only.
     pub fn new(entry: &'a Entry, chat: Chat) -> Option<Self> {
         let private = chat == Chat::Private;
         if chat == Chat::Unsupported {
@@ -207,9 +207,6 @@ impl Reaction {
         daemon: &Daemon,
         session: &SessionId,
     ) -> Result<Option<Prompted>, DaemonError> {
-        if !daemon.info().prompt_about() {
-            return Err(DaemonError::Refused("Update Rho to react.".into()));
-        }
         if let Some(previous) = &self.replace {
             let removed = daemon.remove_queued(session, previous).await?;
             if !self.after_removal(removed) {

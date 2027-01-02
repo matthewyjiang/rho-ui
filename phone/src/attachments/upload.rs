@@ -91,14 +91,6 @@ impl Attachments {
     pub fn uncertain(self) -> bool {
         self.transfer.with(|s| matches!(s, State::Checking(_)))
     }
-    pub fn supported(self, client: &Client, machine: &str) -> bool {
-        if self.uncertain() || !self.has_files() || client.uploads_files(machine) {
-            return true;
-        }
-        self.errors
-            .set(vec![("Files".into(), "update Rho to upload".into())]);
-        false
-    }
     #[expect(
         clippy::too_many_arguments,
         reason = "one send with where it goes and what keeps its key"

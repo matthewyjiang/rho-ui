@@ -1,5 +1,5 @@
 //! How rho-ui answers each way a machine's daemon ends
-//! (`RhoApp::disconnected`), which a daemon from rho 3.8 on says before it
+//! (`RhoApp::disconnected`), which the daemon says before it
 //! closes the connection, though no open session would hear it.
 
 use rho_ui_core::{ServiceState, REDIAL_WAIT, RESTART_DEADLINE};
@@ -29,9 +29,7 @@ fn stays_down(ui: &mut Harness, hellos: usize) {
 
 /// With no session open: a restart, an upgrade and a replacement are
 /// followed again by themselves, the replacement after its daemon turned
-/// connections away; a crash waits for Retry and a stop for Start. A daemon
-/// from before 3.8 says nothing, so its restart waits for Retry, and isn't
-/// taken for a crash. The collapsed sidebar shows a crash too.
+/// connections away; a crash waits for Retry and a stop for Start. The collapsed sidebar shows a crash too.
 #[test]
 fn each_way_the_daemon_ends_is_answered_as_it_says() {
     let fake = FakeDaemon::start(Script::default());
@@ -92,26 +90,6 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
     ui.shot("stopped");
     ui.click("start-daemon-local");
     back(&mut ui, hellos, "back on Start");
-
-    // A connection made once the daemon says nothing.
-    ui.fake().say_nothing_of_how_it_ends();
-    ui.fake().crash();
-    ui.wait_until("the crash", |window, _, _| {
-        is_visible(window, "retry-local")
-    });
-    let hellos = ui.fake().hellos();
-    ui.click("retry-local");
-    back(&mut ui, hellos, "back on Retry");
-    let hellos = ui.fake().hellos();
-    ui.fake().restart();
-    ui.wait_until("an earlier daemon's restart", |window, cx, app| {
-        is_visible(window, "retry-local")
-            && matches!(
-                app.machine_status(&MachineId::local(), cx),
-                Some(MachineStatus::Failed(crate::machines::Failure { why, .. })) if why != EXITED
-            )
-    });
-    stays_down(&mut ui, hellos);
 }
 
 /// Where Rho's service keeps the daemon running, Stop says it starts again,
