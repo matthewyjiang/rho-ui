@@ -459,10 +459,9 @@ impl SettingsView {
         let lower = query.to_lowercase();
         if !query.is_empty()
             || scope == Scope::All
-            || self
-                .detail
-                .as_ref()
-                .is_some_and(|detail| detail.tab() != selected)
+            || self.detail.as_ref().is_some_and(|detail| {
+                detail.tab() != selected || (selected == Extensions && !self.has_extensions(cx))
+            })
         {
             self.detail = None;
         }
