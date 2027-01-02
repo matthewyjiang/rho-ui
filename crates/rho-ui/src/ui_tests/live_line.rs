@@ -319,6 +319,13 @@ fn the_turn_line_takes_over_the_running_fold() {
             ui.click("work-summary");
             ui.settle();
         }
+        if !open {
+            super::surfaces::scroll(&mut ui, |list, cx| {
+                list.scroll_to_item(1, cx);
+            });
+            ui.settle();
+            assert!(!is_seen(&mut ui, "user-0"));
+        }
         let was = ui.bounds_of("reply-6").top();
         end(&mut ui, StreamPart::Done(&answer));
         assert_eq!(ui.bounds_of("reply-6").top(), was);

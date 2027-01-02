@@ -797,3 +797,45 @@ fn find_reaches_a_call_a_page_names() {
     ui.fake().release(Answers::HistoryPages);
     ui.wait_for_label("find-count", "1 of 1");
 }
+
+/// A page brings the prompt, but no new steps to the open group at the top.
+#[test]
+fn paging_in_a_prompt_keeps_the_open_steps_in_place() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.start_session("s1", "w9", "Read every part", Started::Working);
+    fake.work("w9", 20);
+    fake.stream(
+        &SessionId::from("w9"),
+        rho_ui_core::fake_daemon::StreamPart::Reply("Checking parts."),
+    );
+    fake.read_in_parallel("w9", 24);
+    keep(&fake, &["s1", "old"]);
+    fake.hold(Answers::HistoryPages);
+    let target = fake.target();
+    let mut ui = Harness::open("paging-work", target, Some(fake), Projects::default());
+    ui.search_sidebar("Read every part");
+    ui.click("session-local-w9");
+    ui.wait_for_session("w9 caught up", |session| {
+        session.id().as_str() == "w9" && !session.is_replaying()
+    });
+    let entries = ui.session();
+    let first = entries
+        .entries()
+        .iter()
+        .position(|e| matches!(e, Entry::Tool(tool) if tool.label().contains("part_0.rs")))
+        .expect("first parallel read");
+    let row = ui.entry_id("work", first);
+    ui.act(|window, cx| window.within(row).click("work-summary", cx));
+    ui.settle();
+    super::surfaces::scroll(&mut ui, |list, cx| {
+        list.scroll_to_end(cx);
+    });
+    ui.settle();
+    super::live_line::wheel(&mut ui, 30.);
+    let before = places(&mut ui);
+    assert!(!before.is_empty());
+    ui.fake().release(Answers::HistoryPages);
+    ui.load_whole_history();
+    ui.settle();
+    assert_eq!(places(&mut ui), before);
+}
