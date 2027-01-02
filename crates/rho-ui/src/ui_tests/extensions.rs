@@ -142,7 +142,7 @@ fn approving_an_extension_while_the_last_field_saves() {
 }
 
 use rho_ui_core::{
-    ExtensionAction as Action, ExtensionInstall, ExtensionReview,
+    ExtensionAction as Action, ExtensionInstall, ExtensionReview, ExtensionUpdate,
     ExtensionsPrepareParams as Request, ExtensionsPrepareResponse as Response,
 };
 
@@ -245,4 +245,49 @@ fn add_a_project_extension_from_a_repository() {
     ui.click("confirm-cancel");
     ui.settle();
     assert_eq!(ui.fake().extensions(), [build]);
+}
+
+/// An update that only starts checking commands changes what the extension may
+/// do, which its review must say before the new copy is approved.
+#[test]
+fn an_update_that_starts_checking_commands_says_so() {
+    let mut build = changed();
+    build.status = ExtensionStatus::Enabled;
+    build.install = Some(ExtensionInstall::new(
+        "https://github.com/atlas/tools".into(),
+        Some("build".into()),
+        None,
+        Some("83cc454".into()),
+    ));
+    let mut next = build.clone();
+    next.definition.as_mut().unwrap().guard = true;
+    let mut preview = review(&next);
+    preview.update = Some(ExtensionUpdate::new(
+        build.definition.clone().unwrap(),
+        true,
+        true,
+    ));
+    let mut ui = super::configured::open_with_s1("extension-checks", Script::default());
+    ui.fake().set_extensions(vec![build.clone()]);
+    ui.fake().expect_extension_change(
+        request(Action::Update {
+            id: build.id.clone(),
+        }),
+        Response::Review {
+            preview: Box::new(preview),
+        },
+        vec![next.clone()],
+    );
+    ui.wait_until("refresh", |w, _, _| is_usable(w, "configured-refresh"));
+    ui.click("configured-refresh");
+    open_settings_page(&mut ui, "Extensions");
+    ui.wait_for_label("extension-open-project/build", "Configure…");
+    ui.click("extension-open-project/build");
+    ui.wait_for_label("extension-update", "Check for updates");
+    ui.click("extension-update");
+    ui.wait_for_label("confirm-ok", "Update");
+    ui.act(|window, _| assert!(is_visible(window, "extension-checks")));
+    shots(&mut ui, "update");
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("the update", |fake| fake.extensions() == [next.clone()]);
 }
