@@ -918,12 +918,13 @@ pub fn connections(live: Live) -> impl IntoElement {
                                 .with(|ids| ids.contains(&machine.saved.id)) =>
                         {
                             return Some(
-                                text(format!("Can't read bots on {name}."))
-                                    .px_4()
-                                    .text_color(crate::design::ink)
-                                    .text_size(BODY)
-                                    .line_height(px(22.))
-                                    .into_element(),
+                                crate::design::notice(
+                                    asset!("rows/info.svg"),
+                                    || WARNING,
+                                    text(format!("Can't read bots on {name}.")),
+                                )
+                                .px(px(16.))
+                                .into_element(),
                             );
                         }
                         Connected | Suspended => return None,
