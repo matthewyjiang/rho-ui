@@ -19,7 +19,7 @@ Extensions are small scripts in `~/.rho/extensions/` or a project's `.rho/extens
 
 You can also add extensions by name, Git repository, or local path, and check for updates or remove ones Rho added. Added extensions start off, updates ask you to review changed permissions, and removing one keeps its settings file.
 
-Rho also ships with built-in extensions under **Built in**. They start on and update with Rho, though you can turn any of them off.
+Those under **Built in** come with Rho and start on.
 
 ## Plugins and agents
 

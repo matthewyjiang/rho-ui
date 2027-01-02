@@ -43,11 +43,14 @@ struct Permission {
 }
 
 /// What is known of an extension's permissions before a change.
-#[derive(Default)]
-struct Before<'a> {
-    runs: Option<&'a [String]>,
-    writes: Option<&'a [String]>,
-    definition: Option<&'a ExtensionDefinition>,
+enum Before<'a> {
+    Unknown,
+    /// An approval remembers only these.
+    Approved {
+        runs: &'a [String],
+        writes: &'a [String],
+    },
+    Installed(&'a ExtensionDefinition),
 }
 
 /// The width that fits every row's label and the facts below them.
@@ -73,16 +76,25 @@ impl Permission {
     /// What `now` may do, next to what it could do before. Git hosts and
     /// checks show only for an extension that has them, or had.
     fn all(now: &ExtensionDefinition, before: &Before<'_>) -> Vec<Self> {
-        let old = before.definition.map(|old| old.git_hosts.as_slice());
+        let (runs, writes, definition) = match *before {
+            Before::Unknown => (None, None, None),
+            Before::Approved { runs, writes } => (Some(runs), Some(writes), None),
+            Before::Installed(old) => (
+                Some(old.runs.as_slice()),
+                Some(old.writes.as_slice()),
+                Some(old),
+            ),
+        };
+        let old = definition.map(|old| old.git_hosts.as_slice());
         let connects = !now.git_hosts.is_empty() || old.is_some_and(|old| !old.is_empty());
         connects
             .then(|| Self::new(CONNECTS, &now.git_hosts, old))
             .into_iter()
             .chain([
-                Self::new("Runs", &now.runs, before.runs),
-                Self::new("Writes to", &now.writes, before.writes),
+                Self::new("Runs", &now.runs, runs),
+                Self::new("Writes to", &now.writes, writes),
             ])
-            .chain(Self::checks(now, before.definition))
+            .chain(Self::checks(now, definition))
             .collect()
     }
 
@@ -127,26 +139,22 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         return;
     };
     let (why, before) = match &entry.status {
-        Status::Disabled => (None, Before::default()),
+        Status::Disabled => (None, Before::Unknown),
         Status::NeedsApproval => (
             Some("Its earlier approval didn't cover this exact file."),
-            Before::default(),
+            Before::Unknown,
         ),
         Status::Changed => (
             Some("It changed since you turned it on. Earlier permissions are unknown."),
-            Before::default(),
+            Before::Unknown,
         ),
         Status::CodeChanged => (
             Some("The code changed since you turned it on. Permissions are unchanged."),
-            Before::default(),
+            Before::Unknown,
         ),
         Status::PermissionsChanged { runs, writes } => (
             Some("It changed since you turned it on."),
-            Before {
-                runs: Some(runs),
-                writes: Some(writes),
-                definition: None,
-            },
+            Before::Approved { runs, writes },
         ),
         _ => return,
     };
@@ -254,11 +262,7 @@ pub(super) fn change(
     let change = ExtensionsApplyParams::new(request, preview.revision.clone());
     let removing = stakes == Stakes::Loss;
     let previous = preview.update.as_ref().map(|u| &u.previous);
-    let before = Before {
-        runs: previous.map(|old| old.runs.as_slice()),
-        writes: previous.map(|old| old.writes.as_slice()),
-        definition: previous,
-    };
+    let before = previous.map_or(Before::Unknown, Before::Installed);
     let rows = if removing {
         Vec::new()
     } else {
