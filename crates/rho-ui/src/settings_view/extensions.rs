@@ -83,15 +83,17 @@ impl SettingsView {
         }));
     }
 
-    pub(super) fn has_extensions(&self, cx: &App) -> bool {
-        self.configured
-            .configured
-            .read(cx)
-            .reading(&self.machine(cx))
-            .is_some_and(|read| !matches!(read.extensions, Answer::TooOld))
-    }
-
     pub(super) fn extensions_page(&mut self, cx: &Context<'_, Self>) -> Destination {
+        if matches!(self.detail, Some(super::Detail::Extension(_)))
+            && self
+                .configured
+                .configured
+                .read(cx)
+                .reading(&self.machine(cx))
+                .is_none_or(|read| matches!(read.extensions, Answer::TooOld))
+        {
+            self.detail = None;
+        }
         let view = cx.weak_entity();
         let head = match self.configured_head(Destination::new(), view.clone(), cx) {
             Ok(head) => head,
