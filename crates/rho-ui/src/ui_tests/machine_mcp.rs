@@ -390,7 +390,7 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
         });
         ui.settle();
         ui.act(|window, _| {
-            let graph = window.find("machine-graph").bounds();
+            let graph = window.find("machine-canvas").bounds();
             let shown: Vec<usize> = (0..12)
                 .filter(|index| window.try_find(client(&format!("t{index}"))).is_some())
                 .collect();

@@ -1,4 +1,4 @@
-//! Settings → General → Experimental → Sync settings: its entry on that page, and the
+//! Settings → Experimental → Sync settings: its entry on that page, and the
 //! page behind "Set up…", which compares the machines' settings and asks
 //! which value each difference gets. Comparing only reads: what was picked
 //! here is gone when the page closes, and nothing changes anywhere until
@@ -216,7 +216,7 @@ impl SettingsView {
     }
 
     pub(super) fn open_sync_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.start_on(Tab::General, cx);
+        self.start_on(Tab::Experimental, cx);
         self.panel.update(cx, |state, cx| {
             state.set_query("", window, cx);
             state.reveal_item("sync-entry", cx);
@@ -254,7 +254,7 @@ impl SettingsView {
 
     /// Drops the comparison once another page is picked.
     pub(super) fn leave_compare(&mut self, cx: &App) {
-        if self.panel.read(cx).selected_index().page_ix != Tab::General.index() {
+        if self.panel.read(cx).selected_index().page_ix != Tab::Experimental.index() {
             self.shared_setup.compare = None;
         }
     }
@@ -291,9 +291,7 @@ impl SettingsView {
         }
     }
 
-    /// The entry on the Experimental page: the feature with its switch, then
-    /// how it is doing.
-    pub(super) fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
+    pub(super) fn experimental(&self, front: Front, cx: &Context<'_, Self>) -> super::Section {
         let overview = self.overview(cx);
         let setup = self.shared_setup.setup.read(cx);
         let running = setup.running();
@@ -375,7 +373,7 @@ impl SettingsView {
             .description(SYNC_SETTINGS.about)
             .keywords(["preview", "share", "all machines", "experimental.sync"])
             .layout(axis(front));
-        let mut items = vec![entry];
+        let mut items = Vec::new();
         if busy || !syncing.is_empty() || (on && any_unread) {
             items.push(self.syncing_item(&overview, &syncing, none_answers.as_ref(), cx));
         } else if on && !several {
@@ -390,7 +388,7 @@ impl SettingsView {
             _ => true,
         });
         items.extend(unsaid.map(|left| leftover_item(left, &overview)));
-        items
+        experimental::section(entry, items)
     }
 
     /// What machines are being made to do, or else which sync or are still to

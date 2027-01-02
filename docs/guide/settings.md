@@ -29,7 +29,7 @@ A channel's **Lead** is the one session the bot can hand work to. It has to be o
 
 ## Experimental
 
-**Settings → General → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
+**Settings → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
 
 ## More settings
 

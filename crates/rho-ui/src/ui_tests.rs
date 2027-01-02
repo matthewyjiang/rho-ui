@@ -4069,7 +4069,7 @@ fn settings_search_finds_old_names_and_schema_keys() {
     for (query, page, id) in [
         ("Notifications", "General", "needs_you"),
         ("About", "General", "about-source"),
-        ("Experimental", "General", "experimental-devin"),
+        ("Experimental", "Experimental", "experimental-devin"),
         ("Panels", "General", "panels-add"),
         ("MCP & hooks", "Hooks", "hooks-file-user"),
         (

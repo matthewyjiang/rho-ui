@@ -677,6 +677,8 @@ pub(super) fn beside(
         .test_support()
         .max_w(CLIENT_LABEL_WIDTH)
         .text_xs()
+        // graph::line_holds reserves one rem either side of the centre for two lines.
+        .line_height(rems(1.))
         .whitespace_nowrap()
         .when(side == Side::Left, Styled::items_end)
         .children(lines.iter().enumerate().map(|(index, line)| {
