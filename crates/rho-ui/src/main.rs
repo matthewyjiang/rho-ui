@@ -300,9 +300,6 @@ gpui_kit::actions!(
         SearchSessions,
         /// Open settings.
         OpenSettings,
-        /// Open settings at the switch that trusts the hooks of the
-        /// projects on the machine of the session on screen.
-        OpenHookTrust,
         /// Open settings at the bot of the machine of the session on screen.
         OpenBotSettings,
         /// Collapse the sidebar to its rail, or open it again.

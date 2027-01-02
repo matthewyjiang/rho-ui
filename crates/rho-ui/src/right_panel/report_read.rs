@@ -1,7 +1,7 @@
 //! A surface's reads of one of a session's reports, which its daemon
 //! answers between turns only: what the latest read that found it found,
 //! why the latest read found nothing, and whether a read may predate the
-//! daemon's load of the session, for the Context and Hooks surfaces.
+//! daemon's load of the session, for the Context surface.
 
 use std::future::Future;
 

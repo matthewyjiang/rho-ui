@@ -60,7 +60,8 @@ fn the_selected_tab_stays_in_view() {
     ui.click("panel-surfaces");
     click_label(&mut ui, "Changes");
     open_from_menu(&mut ui, "History");
-    open_from_menu(&mut ui, "Hooks");
+    ui.click("panel-surfaces");
+    click_label(&mut ui, "Shared");
     ui.click("composer-usage");
     ui.settle();
     assert!(shows_whole(&mut ui, "panel-tab-context"));
