@@ -490,15 +490,15 @@ fn a_list_of_many_pages_has_repositories_read_twice() {
     assert_eq!(reads()[1..], [rest.map(|it| format!("/w/{it}"))]);
 }
 
-/// A lead whose turn ended unseen stands above newer ones as its page lands,
+/// A session whose turn ended unseen stands above newer ones as its page lands,
 /// so that it doesn't jump there once the jobs, which come later, say so too.
 /// It stays as the next page fails and the first is read again, and no page
 /// takes back what the first said of sessions started elsewhere.
 #[test]
-fn a_done_lead_is_in_its_place_before_the_jobs() {
+fn a_done_session_is_in_its_place_before_the_jobs() {
     let daemon = FakeDaemon::start(Script::default());
     for id in ["old", "mid", "done", "new", "newer"] {
-        daemon.save_lead(id, Path::new("/w/lead"), id, &[]);
+        daemon.save_session(id, Path::new("/w/plain"), id);
         if id == "done" {
             daemon.pose(id, Pose::Working);
             daemon.finish(id);

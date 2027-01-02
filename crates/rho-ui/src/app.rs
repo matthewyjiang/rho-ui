@@ -3514,10 +3514,7 @@ impl RhoApp {
             }
             let mut result = Ok(());
             for (id, mark) in marks {
-                result = match mark {
-                    Marking::As(mark) => daemon.mark_session(&id.id, mark).await,
-                    Marking::PinnedAt(place) => daemon.pin_session_at(&id.id, place).await,
-                };
+                result = mark.save(&daemon, &id.id).await;
                 if result.is_err() {
                     break;
                 }

@@ -117,7 +117,7 @@ impl SessionList {
         clock: TurnInstant,
     ) -> bool {
         let row = &self.rows[ix];
-        matches!(row.family, Family::Top(marks) if runs(row, marks))
+        matches!(row.family, Family::Top(marks) if runs(marks))
             && !self.stays_shown(families, ix)
             && self.due_in(families, ix, clock).is_none()
     }
@@ -130,8 +130,9 @@ impl SessionList {
             let Family::Top(marks) = row.family else {
                 continue;
             };
-            // A bot heads the list, whatever it and its channels do.
-            if row.bot.is_some() {
+            // Bots and leads stay where the user has them, whatever they and
+            // those under them do.
+            if row.bot.is_some() || row.kind == Kind::Lead {
                 continue;
             }
             let was = last.get(&row.id);
@@ -149,7 +150,7 @@ impl SessionList {
             if shelved || !row.saved && row.is_delegated() {
                 continue;
             }
-            let runs = runs(row, marks);
+            let runs = runs(marks);
             let used = self.stays_shown(families, ix);
             let held = runs || used || gone;
             let mut spot = was.copied().filter(|_| held).unwrap_or(Spot {
@@ -195,10 +196,9 @@ impl SessionList {
     }
 }
 
-/// Whether `row`, whose family comes to `marks`, works without the user. A
-/// lead never leaves its section for it.
-fn runs(row: &Row, marks: FamilyMarks) -> bool {
-    marks.busy && marks.rank.attention >= Attention::Rests && row.kind != Kind::Lead
+/// Whether `row`, whose family comes to `marks`, works without the user.
+fn runs(marks: FamilyMarks) -> bool {
+    marks.busy && marks.rank.attention >= Attention::Rests
 }
 
 #[cfg(test)]

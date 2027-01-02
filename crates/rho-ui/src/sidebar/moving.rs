@@ -1,7 +1,7 @@
-//! Moving a row to a place of the user's own: a pinned session or lead among
-//! the pinned ones, one of the automatic order up among them, or a bot among
-//! the bots. What moves where is [`rho_ui_core::session_list`]'s to say; this
-//! follows the pointer.
+//! Moving a row to a place of the user's own: a lead among the leads, a bot
+//! among the bots, a pinned session among the pinned ones, or one of the
+//! automatic order up among them; and pinning one from its menu. What moves
+//! where is [`rho_ui_core::session_list`]'s to say; this follows the pointer.
 //!
 //! A mouse drags a row once it has moved more than a click may
 //! ([`super::press`]), and a finger once a long press moves, which until then
@@ -22,14 +22,17 @@ use gpui_kit::{
 };
 use web_time::Instant;
 
-use rho_ui_core::{NewSessionMark, TurnInstant};
+use rho_ui_core::{
+    Daemon, DaemonError, KeepsOrder, Kind, NewSessionMark, RowPlace, SessionId, SessionMark,
+    TurnInstant,
+};
 
-use super::{keys::RowId, now, Clock, Marking, SidebarView, GUTTER_REMS};
+use super::{keys::RowId, now, Clock, SidebarView, GUTTER_REMS};
 use crate::{
     bot::{self, BotKey},
     design::space,
     failure,
-    machines::{MachineId, MachineStatus, SessionKey},
+    machines::{MachineStatus, SessionKey},
     row_keys::MoveRow,
     session_list::{Elsewhere, Item, Landing, Row, Spot, Step},
 };
@@ -120,6 +123,28 @@ impl Render for DraggedRow {
     }
 }
 
+/// How the user marks a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Marking {
+    As(NewSessionMark),
+    /// Pinned, here among the pinned ones. For a Rho that keeps their order.
+    PinnedAt(RowPlace),
+    /// Here among the others, its mark as it was. For a Rho that keeps the
+    /// order of all.
+    At(RowPlace),
+}
+
+impl Marking {
+    /// Has `daemon` save it for its session `id`.
+    pub(crate) async fn save(self, daemon: &Daemon, id: &SessionId) -> Result<(), DaemonError> {
+        match self {
+            Self::As(mark) => daemon.mark_session(id, mark).await,
+            Self::PinnedAt(place) => daemon.pin_session_at(id, place).await,
+            Self::At(place) => daemon.place_session(id, place).await,
+        }
+    }
+}
+
 /// Pinning a session, or unpinning it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pin {
@@ -131,7 +156,7 @@ impl SidebarView {
     /// Pins session `id`, on top, or unpins it.
     pub(super) fn set_pinned(&mut self, id: &SessionKey, pin: Pin, cx: &mut Context<'_, Self>) {
         match pin {
-            Pin::Pin if self.cant_move(&id.machine, cx).is_none() => {
+            Pin::Pin if self.cant_move(id, cx).is_none() => {
                 let top = self.list.top_place(id, now());
                 self.pin(id, Marking::PinnedAt(top), cx);
             }
@@ -327,7 +352,7 @@ impl SidebarView {
             grip: (at.y - top).clamp(Pixels::ZERO, heights[ix]),
             by,
             from,
-            blocked: self.cant_move(&id.machine, cx),
+            blocked: self.cant_move(id, cx),
             scrolled: None,
             _escape: escape,
         }));
@@ -336,15 +361,20 @@ impl SidebarView {
         true
     }
 
-    /// Why a row of `machine` can't be put in an order, if it can't: its Rho
-    /// keeps it.
-    pub(super) fn cant_move(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
+    /// Why the row of session `id` can't be put in an order, if it can't: its
+    /// Rho keeps it.
+    pub(super) fn cant_move(&self, id: &SessionKey, cx: &App) -> Option<SharedString> {
+        let machine = &id.machine;
+        let is_lead = (self.list.row(id)).is_some_and(|row| row.kind == Kind::Lead);
+        let needs = if is_lead {
+            KeepsOrder::Always
+        } else {
+            KeepsOrder::Pinned
+        };
         let machines = self.machines.read(cx);
         let label = machines.label(machine);
         match machines.status(machine) {
-            Some(MachineStatus::Ready {
-                keeps_order: true, ..
-            }) => None,
+            Some(MachineStatus::Ready { keeps_order, .. }) if *keeps_order >= needs => None,
             Some(MachineStatus::Ready { .. }) => {
                 Some(format!("Update Rho on {label} to move this").into())
             }
@@ -564,6 +594,16 @@ impl SidebarView {
         match landing {
             Landing::Pin(place) => self.pin(id, Marking::PinnedAt(place), cx),
             Landing::Unpin => self.set_pinned(id, Pin::Unpin, cx),
+            Landing::Lead(place) => {
+                let mut marks = vec![(id.clone(), Marking::At(place))];
+                // A pin from an earlier Rho UI keeps Rho from saying the
+                // lead is done.
+                let mark = self.list.row(id).and_then(|row| row.mark);
+                if matches!(mark, Some(SessionMark::Pinned { .. })) {
+                    marks.push((id.clone(), Marking::As(NewSessionMark::Kept)));
+                }
+                self.mark(marks, cx);
+            }
             Landing::Bot(place) => {
                 let Some(row) = self.list.row(id) else {
                     return;
@@ -598,7 +638,7 @@ impl SidebarView {
         {
             return;
         }
-        if let Some(why) = self.cant_move(&id.machine, cx) {
+        if let Some(why) = self.cant_move(&id, cx) {
             let title = match self.list.row(&id).and_then(|row| row.bot) {
                 Some(_) => bot::CANT_MOVE,
                 None => crate::app::CANT_MOVE,
@@ -622,7 +662,7 @@ impl SidebarView {
     /// pinned.
     pub(super) fn is_pinned(&self, row: &Row) -> bool {
         match self.list.lifted() {
-            Some((id, to)) if *id == row.id => row.bot.is_none() && to != Spot::Automatic,
+            Some((id, to)) if *id == row.id => row.can_pin() && to != Spot::Automatic,
             _ => row.pinned.is_some(),
         }
     }

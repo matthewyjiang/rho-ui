@@ -990,8 +990,8 @@ pub enum SessionLists {
     /// It serves `list_detailed` as well as `list`.
     #[default]
     Detailed,
-    /// As a daemon from before the user's order of pinned sessions and bots:
-    /// it ignores their places.
+    /// As a daemon from before the user's order: it ignores the places of
+    /// pinned sessions and bots, and doesn't say when a session was made.
     Unordered,
     /// As a daemon from before `list_detailed`: it serves `list` alone, and
     /// `list_detailed` and `mark` answer `MethodNotFound`.
@@ -2090,7 +2090,7 @@ impl FakeDaemon {
         SessionMark::from_wire(&mark)
     }
 
-    /// Where session `id` was put among the pinned ones, if it was.
+    /// Where session `id` was put among the others, if it was.
     pub fn place(&self, id: &str) -> Option<rho_protocol::Place> {
         self.service.lock().sessions.get(id)?.place.clone()
     }
@@ -3152,6 +3152,8 @@ struct FakeSession {
     title: Option<String>,
     /// Unix seconds, for the list's order.
     updated_at: u64,
+    /// Unix seconds.
+    created_at: u64,
     /// When its job's state last changed, in Unix seconds, as rho dates a
     /// job; `None` until it does, when `updated_at` stands in.
     state_changed: Option<u64>,
@@ -3338,6 +3340,7 @@ impl FakeSession {
             cwd: PathBuf::from(cwd),
             title: title.map(str::to_owned),
             updated_at,
+            created_at: updated_at,
             state_changed: None,
             mark: None,
             place: None,
@@ -3766,13 +3769,14 @@ impl FakeSession {
         }
     }
 
-    /// Saves `mark` in place of the session's own, and tells its followers
-    /// if that changed it, as rho does.
+    /// Saves `mark` in place of the session's own, and `place` if it has one,
+    /// and tells its followers if that changed it, as rho does.
     fn remark(
         &mut self,
         mark: Option<rho_protocol::SessionMark>,
         place: Option<rho_protocol::Place>,
     ) {
+        let place = place.or_else(|| self.place.clone());
         if self.mark != mark || self.place != place {
             self.mark.clone_from(&mark);
             self.place = place;
@@ -5127,7 +5131,7 @@ impl State {
         newest.max().map_or(now, |newest| now.max(newest + 1))
     }
 
-    /// Whether it keeps the user's order of pinned sessions and bots.
+    /// Whether it keeps the user's order of sessions and bots.
     fn keeps_order(&self) -> bool {
         self.session_lists == SessionLists::Detailed
     }

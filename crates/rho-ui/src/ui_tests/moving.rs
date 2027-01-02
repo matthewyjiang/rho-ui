@@ -59,7 +59,7 @@ fn start(name: &'static str, script: Script) -> Harness {
 }
 
 /// `ids` from the top down, as the list shows them.
-fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
+pub(super) fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
     let mut rows = ids.to_vec();
     rows.sort_by(|a, b| {
         let [a, b] = [a, b].map(|id| f32::from(ui.bounds_of(id.clone()).top()));
@@ -68,7 +68,7 @@ fn order<T: Clone + Into<ElementId>>(ui: &mut Harness, ids: &[T]) -> Vec<T> {
     rows
 }
 
-fn shows(ui: &mut Harness, id: &'static str) -> bool {
+pub(super) fn shows(ui: &mut Harness, id: &'static str) -> bool {
     let mut shows = false;
     ui.act(|window, _| shows = window.try_find(id).is_some());
     shows
@@ -76,7 +76,7 @@ fn shows(ui: &mut Harness, id: &'static str) -> bool {
 
 /// Presses row `id` and drags it by `down`, in a few moves. Returns where the
 /// pointer is.
-fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixels> {
+pub(super) fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixels> {
     let from = ui.bounds_of(id).center();
     ui.act(|window, cx| {
         window.pointer_move(from, None, cx);
@@ -91,7 +91,7 @@ fn drag(ui: &mut Harness, id: impl Into<ElementId>, down: Pixels) -> Point<Pixel
     at
 }
 
-fn release(ui: &mut Harness, at: Point<Pixels>) {
+pub(super) fn release(ui: &mut Harness, at: Point<Pixels>) {
     ui.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
     ui.settle();
 }

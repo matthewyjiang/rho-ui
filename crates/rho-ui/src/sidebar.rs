@@ -68,8 +68,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RowPlace,
-    RunEnd, SessionId, SessionListing, SessionMark, TurnInstant,
+    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
+    SessionId, SessionListing, SessionMark, TurnInstant,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -160,6 +160,7 @@ use faces::Faces;
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
 use keys::{KeyCard, RowId};
+pub(crate) use moving::Marking;
 use moving::Pin;
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
@@ -393,14 +394,6 @@ pub(crate) enum SidebarEvent {
     /// Tell the session's daemon the user saw it, whether or not it was
     /// Done. Its row says Done no more already.
     Seen(SessionKey, Sight),
-}
-
-/// How the user marks a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Marking {
-    As(NewSessionMark),
-    /// Pinned, here among the pinned ones. For a Rho that keeps an order.
-    PinnedAt(RowPlace),
 }
 
 /// What the user seeing a session changed in the list.
@@ -804,6 +797,7 @@ impl SidebarView {
                         agent: session.agent().map(str::to_owned),
                         mark: session.mark(),
                         place: session.place().cloned(),
+                        created: session.created(),
                     }
                 })
                 .collect();
@@ -1556,6 +1550,7 @@ impl SidebarView {
                 Marking::As(mark) => SessionMark::stamped(mark, now())
                     .is_some_and(|mark| self.list.set_mark(id, mark)),
                 Marking::PinnedAt(place) => self.list.pin_at(id, place.clone(), now()),
+                Marking::At(place) => self.list.place_at(id, place.clone()),
             };
         }
         if moved {
@@ -3733,6 +3728,7 @@ mod tests {
             title: None,
             updated: 1,
             place: None,
+            created: None,
             mark: None,
             workspace: 0,
             added: Vec::new(),
