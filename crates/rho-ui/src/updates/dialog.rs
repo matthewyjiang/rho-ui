@@ -5,7 +5,7 @@
 
 mod line;
 mod switch_question;
-pub(crate) use switch_question::open_switch;
+pub(crate) use switch_question::{open_switch, switch_to_beta};
 
 use gpui_kit::component::{
     alert::Alert,
@@ -808,6 +808,12 @@ impl UpdatesDialog {
                     .on_click(self.on_daemon(DaemonAction::Restart(machine.clone())));
                 let text = "A newer Rho is installed there: restart it to connect.";
                 (text, vec![reconnect, restart])
+            }
+            OlderFix::Switch => {
+                let switch = row_button("switch", &id, "Switch…")
+                    .outline()
+                    .on_click(|_, window, cx| switch_to_beta(window, cx));
+                ("Requires the 4.0 beta to connect.", vec![reconnect, switch])
             }
             OlderFix::ByHand => ("Update Rho there to connect.", vec![reconnect]),
         };

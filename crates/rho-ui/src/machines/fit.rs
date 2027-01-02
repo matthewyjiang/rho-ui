@@ -29,6 +29,15 @@ pub(crate) fn is_enough(version: &str) -> bool {
     })
 }
 
+/// [`OLDER_RHO`](super::OLDER_RHO), where only a beta is new enough.
+pub(crate) const STABLE_RHO: &str = "Rho there is too old. Switch it to the 4.0 beta to connect.";
+
+/// Whether only a beta of Rho is as new as this rho-ui needs, where Rho
+/// `newest` is the newest its machine's releases have.
+pub(crate) fn needs_beta(newest: &str) -> bool {
+    !NEEDED.pre.is_empty() && !is_enough(newest)
+}
+
 /// How a daemon's Rho fits this rho-ui.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fit {

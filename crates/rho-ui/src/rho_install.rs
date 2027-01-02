@@ -20,6 +20,7 @@
 //! that refused rho-ui for being older is asked again after a failed
 //! lookup: it names no version to keep the failure with.
 
+mod found;
 mod said;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -387,42 +388,6 @@ impl Installs {
         }
     }
 
-    /// The rho installed on `machine` and what its update is, as the last
-    /// check that ended found.
-    fn found(&self, machine: &MachineId) -> Option<(&str, &Update)> {
-        match self.last(machine)? {
-            State::Checked {
-                check: RhoCheck::Installed { current, update },
-                ..
-            } => Some((current, update)),
-            _ => None,
-        }
-    }
-
-    /// The version of the rho installed on `machine`, once a check found it.
-    pub(crate) fn installed(&self, machine: &MachineId) -> Option<&str> {
-        self.found(machine).map(|(current, _)| current)
-    }
-
-    /// The newest rho out for `machine`, once a check there told:
-    /// the one installed if no newer one is out.
-    pub(crate) fn newest(&self, machine: &MachineId) -> Option<&str> {
-        let (current, update) = self.found(machine)?;
-        match update {
-            Update::UpToDate => Some(current),
-            Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
-            Update::Unknown(_) | Update::CantCheck => None,
-        }
-    }
-
-    /// The rho installed on `machine`, once a check found it, if its
-    /// daemon runs another version, `running`: what a restart of the daemon
-    /// would run instead. A restart into the same version changes nothing.
-    pub(crate) fn restart_runs(&self, machine: &MachineId, running: &str) -> Option<&str> {
-        self.installed(machine)
-            .filter(|installed| *installed != running)
-    }
-
     /// Checks `machine`'s rho unless a check or change is under way, or a
     /// check that found rho is fresh (see [`is_fresh`]). `running` is the
     /// version its daemon runs, once one answers.
@@ -432,7 +397,9 @@ impl Installs {
         running: Option<&str>,
         cx: &mut Context<'_, Self>,
     ) {
-        if !is_fresh(self.states.get(machine), running) {
+        if is_fresh(self.states.get(machine), running) {
+            self.rule_out_restart(machine, cx);
+        } else {
             self.run_check(machine, cx);
         }
     }
@@ -571,7 +538,8 @@ impl Installs {
                 match checked {
                     Ok(Some(check)) => {
                         let at = Instant::now();
-                        this.states.insert(id, State::Checked { check, at });
+                        this.states.insert(id.clone(), State::Checked { check, at });
+                        this.rule_out_restart(&id, cx);
                     }
                     // Its daemon can't tell.
                     Ok(None) => {

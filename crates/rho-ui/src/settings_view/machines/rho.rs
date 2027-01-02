@@ -26,6 +26,7 @@ use crate::{
         last_lines, render_by_hand, render_check_failed, render_said, Change, Installs, Offer,
         Progress,
     },
+    updates::UpdateRho,
     words::when_tasks_end,
 };
 
@@ -49,6 +50,8 @@ enum Shown {
     Older {
         update: bool,
     },
+    /// It runs the newest Stable, which is too old: a switch to the beta.
+    NeedsBeta,
     Required,
     Available {
         latest: SharedString,
@@ -110,6 +113,7 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
                 tasks: waiting_for,
             },
             (Some(Offer::InTerminal { command, .. }), _) => Shown::InTerminal { command },
+            (_, Some(MachineStatus::OlderRho)) if installs.needs_beta(machine) => Shown::NeedsBeta,
             (_, Some(MachineStatus::OlderRho)) if !updates => Shown::Required,
             (_, Some(MachineStatus::Failed(failure)))
                 if matches!(failure.ssh, Some(rho_ui_core::SshFailure::Update(_))) =>
@@ -221,6 +225,9 @@ fn line(id: String, lead: Option<AnyElement>, text: SharedString, color: Hsla) -
         .child(text)
 }
 
+/// What the row says of a daemon that refused rho-ui for being older.
+const OLDER: &str = "Older than Rho UI";
+
 fn render(
     shown: &Shown,
     machine: &MachineId,
@@ -254,6 +261,7 @@ fn render(
         let spinner = Spinner::new().small().into_any_element();
         line(id.clone(), Some(spinner), text.into(), muted)
     };
+    let older = || status(Some(Lucide::TriangleAlert), OLDER.into(), warning);
     let with = |shown: AnyElement, button: Option<Button>| {
         h_flex()
             .gap(space::SIBLING)
@@ -294,12 +302,15 @@ fn render(
         Shown::Required | Shown::Available { .. } => {
             update("update", "Update", Lucide::ArrowDown, &names.update).into_any_element()
         }
+        Shown::NeedsBeta => h_flex()
+            .gap(space::SIBLING)
+            .child(older())
+            .child(UpdateRho::new(&format!("machine-rho-{machine}"), machine))
+            .into_any_element(),
         Shown::Older { update: offered } => {
-            let text = "Older than Rho UI".into();
-            let shown = status(Some(Lucide::TriangleAlert), text, warning).into_any_element();
             let button =
                 offered.then(|| update("update", "Update", Lucide::ArrowDown, &names.update));
-            with(shown, button)
+            with(older().into_any_element(), button)
         }
         Shown::Updating { said: None } => working("Updating…").into_any_element(),
         // The line keeps the row's width, so the row holds still as the

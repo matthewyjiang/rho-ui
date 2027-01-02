@@ -1,9 +1,12 @@
 //! One row of the updates: what it is about, and how its update is doing.
 
-use gpui_kit::SharedString;
+use gpui_kit::{App, SharedString};
 
 use super::SwitchState;
-use crate::machines::MachineId;
+use crate::{
+    machines::{MachineId, Machines},
+    rho_install::{Installs, Offer},
+};
 
 /// What a row is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,8 +78,28 @@ pub(crate) enum OlderFix {
     Update,
     /// A restart, which runs the newer Rho installed there.
     Restart,
+    /// A switch to the beta: it runs the newest Stable.
+    Switch,
     /// An update rho-ui can't run, as none is known to be out.
     ByHand,
+}
+
+impl OlderFix {
+    /// Of `id`'s daemon, which refused rho-ui.
+    pub(super) fn of(id: &MachineId, machines: &Machines, installs: &Installs, cx: &App) -> Self {
+        // An older daemon over a bridge updates rho itself.
+        let update_out = matches!(installs.offer(id, cx), Some(Offer::Update { .. }))
+            || installs.offers_daemon_update(id, cx);
+        if update_out {
+            Self::Update
+        } else if installs.needs_beta(id) {
+            Self::Switch
+        } else if machines.restarts_older(id) {
+            Self::Restart
+        } else {
+            Self::ByHand
+        }
+    }
 }
 
 impl RowState {
