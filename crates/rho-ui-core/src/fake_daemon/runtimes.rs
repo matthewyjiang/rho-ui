@@ -36,9 +36,8 @@
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree. With
 //!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
-//!   sessions as well.
+//!   sessions and switch to rho's loop as well.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rho_protocol::{
@@ -46,71 +45,47 @@ use rho_protocol::{
         ModelChoice, ModelOptions, ModelRef, PermissionMode, PermissionModeOptions,
         ReasoningOptions, SessionOptions,
     },
-    AgentRuntime, ClientEnvironment, ContentBlock, DaemonFeature, EngineUnsupported, ErrorCode,
-    JobState, RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
+    AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
+    RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
     RuntimeModels, RuntimeOption, RuntimeOptionValue, SeenRuntimeOptions, SessionCapability,
     SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError, TurnErrorKind,
     TurnOutcome,
 };
 
-use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
+use super::{DevinOptions, FakeDaemon, FakeSession, Settings, State, Turn};
 use crate::{Runtime, LEAD_AGENT};
 
-/// Whether the fake daemon runs sessions on other runtimes than rho's own
-/// loop ([`super::Script::runtimes`]).
+/// What sessions on Claude Code can do besides their turns
+/// ([`super::Script::runtimes`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RuntimeMethods {
-    /// As rho #2158's daemon: it lists its runtimes, opens a session on
-    /// each, sends each session's `engine` in every reset replay, and lists
-    /// each session's engine.
+    /// No session on Claude Code can start sessions or switch runtime, and
+    /// rho's `lead` agent runs on rho's own loop alone.
     #[default]
     Listed,
-    /// As rho 3.30: as [`Self::Listed`], and a session on Claude Code can
-    /// start sessions, so it takes what they open with too, and one can open
-    /// with added directories. It runs rho's
-    /// `lead` agent there too, and `rho/agents/list` lists where, unless
+    /// As rho does: a session on Claude Code can start sessions, so it takes
+    /// what they open with too, and can switch to rho's loop. Rho's `lead`
+    /// agent runs there too, as `rho/agents/list` says, unless
     /// [`FakeDaemon::keep_leads_on_rho`].
     ClaudeDelegates,
-    /// As rho 3.43: as [`Self::ClaudeDelegates`], a lead that switches
-    /// runtime stays a lead, and a session on Claude Code can switch to
-    /// rho's loop.
-    SwitchesLeads,
-    /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
-    /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
-    BeforeSwitch,
-    /// As a daemon from before 3.10: `rho/runtime/list` answers
-    /// `MethodNotFound`, sessions send no `engine` and list none, and
-    /// `rho/session/new` ignores the runtime it names, as an older rho
-    /// reads no such field, and opens on rho's own loop.
-    Absent,
 }
 
 impl RuntimeMethods {
-    /// Adds the features the daemon names for how it runs its runtimes.
-    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
-        if self.claude_delegates() {
-            features.insert(DaemonFeature::AgentRuntimes);
-        }
-        if self == Self::SwitchesLeads {
-            features.insert(DaemonFeature::SwitchKeepsAgent);
-        }
-    }
-
     /// Whether a session `engine` runs can do `capability`, which
     /// [`unavailable`] says it can't, on this daemon.
     fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
-        engine == AgentRuntime::ClaudeCli
-            && match capability {
-                SessionCapability::Delegation => self.claude_delegates(),
-                SessionCapability::SwitchRuntime => self == Self::SwitchesLeads,
-                _ => false,
-            }
+        self == Self::ClaudeDelegates
+            && engine == AgentRuntime::ClaudeCli
+            && matches!(
+                capability,
+                SessionCapability::Delegation | SessionCapability::SwitchRuntime
+            )
     }
 
     /// Whether a session on Claude Code can start sessions, and rho's
     /// `lead` agent runs there.
     pub(super) fn claude_delegates(self) -> bool {
-        matches!(self, Self::ClaudeDelegates | Self::SwitchesLeads)
+        self == Self::ClaudeDelegates
     }
 }
 
@@ -472,8 +447,8 @@ fn runtime_list(
         },
     };
     let devin_missing = (devin == DevinOptions::Missing).then(|| DEVIN_UNAVAILABLE.to_owned());
-    let mut devin_info = RuntimeInfo::new(AgentRuntime::Devin, devin_missing, devin_models)
-        .with_preview(devin.preview());
+    let mut devin_info =
+        RuntimeInfo::new(AgentRuntime::Devin, devin_missing, devin_models).with_preview(true);
     if let Some(options) = devin.listed() {
         devin_info = devin_info.with_options(options);
     }
@@ -621,36 +596,19 @@ pub fn capabilities(engine: AgentRuntime) -> Vec<SessionCapabilityStatus> {
         .collect()
 }
 
-/// Why no session can switch runtime on a daemon before rho 3.17, as its
-/// `engine` event says.
-pub const BEFORE_SWITCH: &str = "a session's runtime is fixed once it opens";
-
 /// The `engine` event of a session `engine` runs, as a daemon that serves
-/// `runtimes` sends it; none from a daemon before runtimes.
-pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> Option<SessionEvent> {
+/// `runtimes` sends it.
+pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> SessionEvent {
     let mut capabilities = capabilities(engine);
-    match runtimes {
-        RuntimeMethods::Listed => {}
-        RuntimeMethods::ClaudeDelegates | RuntimeMethods::SwitchesLeads => {
-            for status in &mut capabilities {
-                if runtimes.adds(engine, status.capability) {
-                    status.unavailable = None;
-                }
-            }
+    for status in &mut capabilities {
+        if runtimes.adds(engine, status.capability) {
+            status.unavailable = None;
         }
-        RuntimeMethods::BeforeSwitch => {
-            for status in &mut capabilities {
-                if status.capability == SessionCapability::SwitchRuntime {
-                    status.unavailable = Some(BEFORE_SWITCH.to_owned());
-                }
-            }
-        }
-        RuntimeMethods::Absent => return None,
     }
-    Some(SessionEvent::Engine {
+    SessionEvent::Engine {
         engine,
         capabilities,
-    })
+    }
 }
 
 /// `Ok` when a session `engine` runs can do `capability`, else rho's typed
@@ -820,19 +778,10 @@ fn on_path(environment: &ClientEnvironment, folder: &Path) -> bool {
 }
 
 impl State {
-    /// Answers `rho/runtime/list` for a client of `environment`, which a
-    /// daemon from before runtimes does not serve; counts each request.
-    pub(super) fn list_runtimes(
-        &mut self,
-        environment: &ClientEnvironment,
-    ) -> Result<RuntimeListResponse, RpcError> {
+    /// Answers `rho/runtime/list` for a client of `environment`, and counts each
+    /// request.
+    pub(super) fn list_runtimes(&mut self, environment: &ClientEnvironment) -> RuntimeListResponse {
         self.runtime_lists += 1;
-        if self.runtimes == RuntimeMethods::Absent {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/runtime/list",
-            ));
-        }
         let missing = self.claude_missing(environment);
         let install =
             matches!(self.claude_adapter, ClaudeAdapter::Missing(_)).then_some(CLAUDE_INSTALL);
@@ -843,7 +792,7 @@ impl State {
                 modes.retain(|mode| *mode != PermissionMode::Auto);
             }
         }
-        Ok(listed)
+        listed
     }
 
     /// Why a client of `environment` can't run Claude Code, if it can't.
@@ -901,9 +850,8 @@ impl State {
     }
 
     /// Whether the sessions a session starts may run on `runtime`, on
-    /// `model`, as rho checks `started_session_runtime`: a daemon without
-    /// the feature can't read the change, and a model must be one the
-    /// runtime lists. rho's own loop is checked as a model change is. A
+    /// `model`, as rho checks `started_session_runtime`: a model must be
+    /// one the runtime lists. rho's own loop is checked as a model change is. A
     /// runtime this machine can't run is taken: starting a session on it
     /// fails instead.
     pub(super) fn check_started_runtime(
@@ -912,9 +860,6 @@ impl State {
         model: Option<&ModelRef>,
     ) -> Result<(), RpcError> {
         let refuse = |why: &str| Err(RpcError::new(ErrorCode::InvalidParams, why));
-        if self.started_runtimes == StartedRuntimes::RhoOnly {
-            return refuse("unknown variant `started_session_runtime`");
-        }
         if runtime == AgentRuntime::Rho {
             return Ok(());
         }
@@ -938,15 +883,11 @@ impl State {
     }
 
     /// Refuses, typed, `change` where session `id`'s engine can't take it.
-    /// A daemon from before runtimes refuses none.
     pub(super) fn allow_change(
         &self,
         id: &SessionId,
         change: &SessionChange,
     ) -> Result<(), RpcError> {
-        if self.runtimes == RuntimeMethods::Absent {
-            return Ok(());
-        }
         let Some(engine) = self.sessions.get(id.as_str()).map(FakeSession::engine) else {
             return Ok(());
         };

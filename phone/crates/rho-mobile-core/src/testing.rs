@@ -75,7 +75,7 @@ impl FakeMachine {
     #[uniffi::constructor]
     pub fn start_switching_leads() -> Self {
         Self::with(Script {
-            runtimes: RuntimeMethods::SwitchesLeads,
+            runtimes: RuntimeMethods::ClaudeDelegates,
             ..Script::default()
         })
     }

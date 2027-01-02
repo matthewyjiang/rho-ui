@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rho_ui_core::fake_daemon::{
     runtimes::{ANTIGRAVITY_UNAVAILABLE, LOST_PROMPT},
-    Answers, Antigravity, RuntimeMethods, StartedRuntimes,
+    Answers, Antigravity, RuntimeMethods,
 };
 use rho_ui_core::Runtime;
 
@@ -418,37 +418,12 @@ fn a_lost_conversation_starts_fresh_on_the_same_runtime() {
     });
 }
 
-/// A daemon from before runtimes lists none: the picker is rho's models
-/// alone, as it was, and a session opens without naming a runtime.
-#[test]
-fn an_older_daemon_lists_rho_models_alone() {
-    let script = Script {
-        runtimes: RuntimeMethods::Absent,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("runtime-absent", script);
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-s1")
-    });
-    ui.open_draft();
-    ui.click("config-panel");
-    ui.wait_until("rho's models", |window, _, _| {
-        is_visible(window, "model-fake/small")
-    });
-    ui.act(|window, _| assert!(!is_visible(window, "model-runtime-rho")));
-    assert_eq!(ui.fake().asked_runtime(), None);
-}
-
 /// A draft moved to another machine opens there on rho's own loop: the
-/// runtime picked may not run there, and a rho from before runtimes would
-/// ignore it and run its own loop under the picked runtime's name.
+/// runtime picked may not run there.
 #[test]
 fn a_draft_moved_to_another_machine_opens_on_rho() {
     let local = FakeDaemon::start(Script::default());
-    let remote = FakeDaemon::start(Script {
-        runtimes: RuntimeMethods::Absent,
-        ..Script::default()
-    });
+    let remote = FakeDaemon::start(Script::default());
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -552,31 +527,11 @@ fn the_sessions_a_session_starts_can_run_on_another_runtime() {
     });
 }
 
-/// A daemon that can't start sessions on another runtime offers only rho's
-/// models for them.
-#[test]
-fn an_older_daemon_starts_sessions_on_rhos_loop_alone() {
-    let script = Script {
-        started_runtimes: StartedRuntimes::RhoOnly,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("started-rho-only", script);
-    open_started_tab(&mut ui);
-    ui.wait_until("rho's models", |window, _, _| {
-        is_visible(window, "model-fake/large")
-    });
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "model-runtime-claude-code"));
-        assert!(!is_visible(window, "model-runtime-antigravity"));
-    });
-}
-
-/// Where a lead runs on rho's own loop alone, on an older daemon or as the
-/// user's own `lead` does, its own list is rho's models; the sessions it
+/// Where a lead runs on rho's own loop alone, as the user's own `lead` may,
+/// its own list is rho's models; the sessions it
 /// starts can still run on another runtime.
 #[test]
 fn a_leads_draft_offers_other_runtimes_for_the_sessions_it_starts() {
-    lead_on_rho_alone(FakeDaemon::start(Script::default()));
     let own_lead = FakeDaemon::start(Script {
         runtimes: RuntimeMethods::ClaudeDelegates,
         ..Script::default()

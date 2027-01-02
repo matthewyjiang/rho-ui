@@ -10,21 +10,18 @@
 //! one, sends another prompt.
 
 use rho_protocol::{
-    methods, ClientEnvironment, DaemonFeature, LoginId, RuntimeLoginCodeParams, RuntimeLoginParams,
+    methods, ClientEnvironment, LoginId, RuntimeLoginCodeParams, RuntimeLoginParams,
     RuntimeLogoutOutcome, RuntimeLogoutParams, RuntimeSignInStatusParams,
     RuntimeSignInStatusResponse,
 };
 
-use super::{Daemon, DaemonError, DaemonInfo};
+use super::{Daemon, DaemonError};
 use crate::Runtime;
 
-impl DaemonInfo {
-    /// Whether it tells if `runtime`'s agent is signed in, and signs it in
-    /// (`runtime_sign_in`).
-    pub fn signs_in(&self, runtime: Runtime) -> bool {
-        matches!(runtime, Runtime::ClaudeCode | Runtime::Antigravity)
-            && self.features.contains(&DaemonFeature::RuntimeSignIn)
-    }
+/// Whether a daemon tells if `runtime`'s agent is signed in, and signs it
+/// in.
+pub fn signs_in(runtime: Runtime) -> bool {
+    matches!(runtime, Runtime::ClaudeCode | Runtime::Antigravity)
 }
 
 impl Daemon {
@@ -35,7 +32,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon doesn't [`DaemonInfo::signs_in`] it, or the
+    /// Fails if the daemon doesn't [sign it in](signs_in), or the
     /// connection is gone. A check that can't tell is no error.
     pub async fn sign_in_status(
         &self,

@@ -1959,7 +1959,6 @@ fn a_local_daemon_finds_an_agent_on_the_login_path() {
         let runtimes = daemon.list_runtimes().await.expect("a runtime list");
         let claude = runtimes
             .iter()
-            .flatten()
             .find(|info| info.runtime() == Runtime::ClaudeCode)
             .expect("Claude Code is listed");
         assert_eq!(claude.unavailable(), None);
