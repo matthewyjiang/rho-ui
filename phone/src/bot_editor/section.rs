@@ -24,21 +24,17 @@ pub(crate) fn section(live: Live, machine: String, label: String) -> impl IntoEl
     });
     dynamic(move || {
         let group = view().child(section_heading("Bots").pt(px(24.)).pb(px(4.)));
-        let (bots, can_add) = match bots.get()? {
+        let bots = match bots.get()? {
             MachineBots::Reading => return Some(group.child(note("Loading…".into()))),
             MachineBots::Failed => {
                 return Some(group.child(note(format!("Can’t read bots on {label}."))));
             }
-            MachineBots::TooOld => {
-                let words = format!("Update Rho on {label} to add a bot here.");
-                return Some(group.child(note(words)));
-            }
-            MachineBots::Known { bots, can_add } => (bots, can_add),
+            MachineBots::Known(bots) => bots,
         };
         Some(
             group
                 .children(bots.into_iter().map(|bot| row(&machine, bot)))
-                .children(can_add.then(|| add(machine.clone()))),
+                .child(add(machine.clone())),
         )
     })
 }

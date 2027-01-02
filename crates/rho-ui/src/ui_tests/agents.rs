@@ -667,14 +667,11 @@ const STARTER: &str = "rho-ui 0.5.0 and rho 3.8.0 takeaways for the next release
 /// session's to answer: the child's row says it asks that session, and
 /// neither the starter's activity nor the rail counts it as needing the user, though
 /// it stays answerable once opened. Once rho takes it back from the
-/// starter it needs the user, open or not: from a rho before 3.12, as
-/// here, only the jobs say so; a later one's stream does too (see
-/// `rho-ui-core`'s session tests). An approval on the same child needs the
-/// user too.
+/// starter it needs the user, open or not. An approval on the same child
+/// needs the user too.
 #[test]
 fn a_question_for_its_starter_does_not_need_the_user() {
     let fake = FakeDaemon::start(Script::default());
-    fake.name_no_holders();
     fake.retitle("s1", STARTER);
     fake.start_session("s1", "w1", "Write the parser", Started::Idle);
     keep(&fake, &["s1", "old"]);

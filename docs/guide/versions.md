@@ -4,8 +4,6 @@ title: Rho versions
 
 Rho UI [requires Rho 4](./requirements). [Update Rho](./update-rho).
 
-[Older versions (3.1–3.20)](./versions-older).
-
 | Rho | New in Rho UI |
 | --- | --- |
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |

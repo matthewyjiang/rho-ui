@@ -297,7 +297,7 @@ impl PullRequestReads {
     }
 
     /// When the next list is due; never from a daemon that doesn't serve
-    /// it. The follow loop wakes for it even while the jobs push nothing.
+    /// it. The follow loop wakes for it even while no job changes.
     fn due_in(&self) -> Option<Duration> {
         if self.unserved || self.listed.is_empty() {
             return None;

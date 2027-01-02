@@ -1185,7 +1185,7 @@ mod tests {
 
     #[test]
     fn a_typed_reply_comes_from_the_dots_and_leaves_earlier_ones_alone() -> Result<(), String> {
-        let machine = FakeMachine::start_with_bot();
+        let machine = FakeMachine::start();
         let mut app = bot_chat(&machine)?;
         let unseen = unseen(&mut app);
         let done = |app: &mut Headless| {

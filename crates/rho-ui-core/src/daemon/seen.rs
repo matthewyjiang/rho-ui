@@ -1,5 +1,5 @@
 //! Seen: whether a person has seen a session since its last turn ended,
-//! which the daemon keeps (rho 3.14), so every client of one daemon says
+//! which the daemon keeps, so every client of one daemon says
 //! the same sessions are Done. Each session's state comes with the jobs
 //! ([`crate::Jobs::seen`]), and [`Daemon::see_session`] says a person saw
 //! one.
@@ -15,8 +15,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon is from before rho 3.14, doesn't know the
-    /// session, or the connection is gone.
+    /// Fails if the daemon doesn't know the session or the connection is
+    /// gone.
     pub async fn see_session(&self, id: &SessionId) -> Result<(), DaemonError> {
         let params = SessionSeenParams::new(id.to_wire());
         self.client

@@ -139,9 +139,7 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                         );
                     }
                     items.extend(
-                        edits().map(|(words, _)| {
-                            MenuButtonItem::new("edit-bot", words).icon("pencil")
-                        }),
+                        edits().map(|_| MenuButtonItem::new("edit-bot", "Edit bot").icon("pencil")),
                     );
                     items
                         .push(MenuButtonItem::new("details", "Show details").icon("sidebar.right"));
@@ -153,7 +151,7 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                         open.details.set(true);
                     }
                     "edit-bot" => {
-                        if let (Some(editors), Some((_, target))) = (editors, untracked(edits)) {
+                        if let (Some(editors), Some(target)) = (editors, untracked(edits)) {
                             editors.show(&open.target.get_untracked().0, target);
                         }
                     }

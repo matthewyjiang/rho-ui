@@ -14,12 +14,10 @@ const LEAD_SHARE: f32 = 0.6;
 
 impl ChannelRow {
     /// The lead, or that there is none, in the button that changes it.
-    /// `None` for a Rho from before designated leads: 3.36 brought them
-    /// together with the work approval setting, which the channel itself
-    /// reports.
+    /// `None` for a channel with no work approval setting, whose revision
+    /// says that the lead changed.
     pub(super) fn lead(&self, cx: &App) -> Option<Div> {
         const LABEL: &str = "Lead";
-        self.key.id.as_ref()?;
         self.channel.work_approval.as_ref()?;
         let bots = self.bots.read(cx);
         let asked = bots.asked_lead(&self.key, &self.channel.id);

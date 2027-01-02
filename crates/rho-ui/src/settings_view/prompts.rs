@@ -46,7 +46,6 @@ use crate::{
     workspaces::tilde,
 };
 use delete::Deletion;
-pub(super) use dialogs::form;
 use dialogs::Template;
 
 /// Where rho reads the global instructions, for a machine that couldn't say.

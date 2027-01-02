@@ -10,9 +10,7 @@ use rho_protocol::{
     WorktreeVerdict,
 };
 
-use super::{
-    git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose, Script,
-};
+use super::{git::git, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose, Script};
 
 impl FakeDaemon {
     /// Starts one with a session "tally" in `folder`, which it makes: a git
@@ -37,7 +35,6 @@ impl FakeDaemon {
         let fake = Self::start(Script {
             // "old" is long enough to scroll.
             replay_turns: 20,
-            bot: BotMethods::Multiple,
             // Its server "github" needs a sign-in.
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
@@ -141,7 +138,7 @@ impl FakeDaemon {
         let bot = Bot::new("helper", BotFace::Cat, None, Some(discord));
         let id = self.add_bot(bot);
         assert_eq!(id.as_str(), "fake-1", "it had a bot");
-        let opened = self.service.lock().open_chat(Some(&id));
+        let opened = self.service.lock().open_chat(&id);
         let opened = opened.expect("it has a bot");
         let said = [
             Delivered::Prompt("Count the words."),

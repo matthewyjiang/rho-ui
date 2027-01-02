@@ -3,42 +3,11 @@
 //! by hand. A client adds, changes, lists, runs, pauses and deletes them.
 
 use rho_protocol::{
-    methods, DaemonFeature, ListedTrigger, Trigger, TriggerRunAnswer, TriggersListParams,
-    TriggersPauseParams, TriggersRemoveParams, TriggersRunParams, TriggersSaveParams,
+    methods, ListedTrigger, Trigger, TriggerRunAnswer, TriggersListParams, TriggersPauseParams,
+    TriggersRemoveParams, TriggersRunParams, TriggersSaveParams,
 };
 
-use super::{Daemon, DaemonError, DaemonInfo};
-
-impl DaemonInfo {
-    /// Whether it keeps triggers (`triggers`, rho 3.33 on).
-    pub fn keeps_triggers(&self) -> bool {
-        self.features.contains(&DaemonFeature::Triggers)
-    }
-
-    /// Whether it says how each saved turn ended (`past_turn_end`), which it
-    /// has done as long as it has kept triggers.
-    pub fn tells_past_ends(&self) -> bool {
-        self.keeps_triggers()
-    }
-
-    /// Whether a trigger may run once ([`rho_protocol::TriggerTime::Once`],
-    /// rho 3.36 on).
-    pub fn takes_one_time_triggers(&self) -> bool {
-        self.features.contains(&DaemonFeature::TriggerOnce)
-    }
-
-    /// Whether a trigger may have a daily limit of its own; an earlier
-    /// daemon ignores it.
-    pub fn takes_trigger_limit(&self) -> bool {
-        self.features.contains(&DaemonFeature::TriggerDailyLimit)
-    }
-
-    /// Whether a trigger may name the agent and the permission mode of its
-    /// new sessions; an earlier daemon ignores both.
-    pub fn takes_trigger_agent_and_mode(&self) -> bool {
-        self.features.contains(&DaemonFeature::TriggerAgentAndMode)
-    }
-}
+use super::{Daemon, DaemonError};
 
 impl Daemon {
     /// Every trigger on the machine, by name. From then on each change
@@ -47,8 +16,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects the request, as one whose
-    /// [`DaemonInfo::keeps_triggers`] is false, or the connection is gone.
+    /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn triggers(&self) -> Result<Vec<ListedTrigger>, DaemonError> {
         let list = self
             .client

@@ -31,7 +31,7 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
@@ -158,7 +158,7 @@ use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
-pub use marks::{KeepsOrder, SessionMark};
+pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_login::{McpLogin, McpLoginError, McpReturn, MCP_CALLBACK_PATH};
 pub use mcp_probe::McpProbeError;
@@ -559,17 +559,6 @@ impl DaemonInfo {
         self.identity.as_ref()
     }
 
-    /// Whether it keeps each session's ended background work and lists it
-    /// (`ended_background`, rho 3.14 on).
-    pub(crate) fn keeps_ended_background(&self) -> bool {
-        self.features.contains(&DaemonFeature::EndedBackground)
-    }
-
-    /// Whether it pushes what changes in its job list (`job_changes`).
-    pub(crate) fn pushes_jobs(&self) -> bool {
-        self.features.contains(&DaemonFeature::JobChanges)
-    }
-
     /// Whether the daemon has a browser for its sessions: it serves the
     /// `rho/browser/*` methods. A rho before 3.10, or one built without
     /// the browser feature, has none.
@@ -639,9 +628,7 @@ pub struct SessionListing {
     pub by_holder: Vec<HolderRemoteSession>,
 }
 
-/// A saved session, as [`Daemon::list_sessions`] lists it: from
-/// `rho/session/list_detailed`, or from `rho/session/list` on a rho from
-/// before it.
+/// A saved session, as [`Daemon::list_sessions`] lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionSummary {
     id: SessionId,
@@ -662,30 +649,14 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
-    /// A row of `rho/session/list`, which names no agent, parent or mark.
-    fn from_wire(session: rho_protocol::SessionSummary) -> Self {
+    fn from_wire(session: rho_protocol::DetailedSessionSummary) -> Self {
+        let summary = session.summary;
         Self {
-            id: session.session.into(),
-            cwd: session.cwd,
-            added_dirs: session.added_dirs,
-            title: session.title.or(session.first_user_message),
-            updated_at: session.updated_at,
-            agent: None,
-            parent: None,
-            parent_address: None,
-            started_by_machine: None,
-            mark: None,
-            place: None,
-            created: None,
-            runtime: None,
-            bot_channel: None,
-            last_turn: LastTurn::default(),
-        }
-    }
-
-    /// A row of `rho/session/list_detailed`.
-    fn from_detailed(session: rho_protocol::DetailedSessionSummary) -> Self {
-        Self {
+            id: summary.session.into(),
+            cwd: summary.cwd,
+            added_dirs: summary.added_dirs,
+            title: summary.title.or(summary.first_user_message),
+            updated_at: summary.updated_at,
             agent: session.agent,
             parent: session.parent.map(SessionId::from),
             parent_address: session.parent_address,
@@ -699,7 +670,6 @@ impl SessionSummary {
                 seen: session.seen,
                 ..LastTurn::default()
             },
-            ..Self::from_wire(session.summary)
         }
     }
 
@@ -1078,10 +1048,6 @@ pub struct Daemon {
     host: Host,
     /// Its machine's terminals.
     shells: Shells,
-    /// Set once the daemon answers `rho/session/list_detailed` with
-    /// `MethodNotFound`: this connection lists with `rho/session/list`
-    /// alone from then on, and a new one asks again.
-    plain_lists: Arc<AtomicBool>,
     /// The job list's changes, for [`Self::follow_jobs`] to take.
     job_changes: JobChanges,
     /// Where the frames of this connection's browser watches go.
@@ -1439,7 +1405,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         environment,
         link: machine.link,
         wire: machine.wire,
-        plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
         guest_install: Arc::default(),
@@ -1631,10 +1596,7 @@ impl Daemon {
 
     /// Saved sessions in every workspace, newest first, each with the agent
     /// it runs as, the session that started it and its mark, and the
-    /// sessions they started on linked machines. A rho from before
-    /// `rho/session/list_detailed` (`MethodNotFound`), as on a machine not
-    /// updated yet, lists them with none of those, and isn't asked for it
-    /// again on this connection.
+    /// sessions they started on linked machines.
     ///
     /// # Errors
     ///
@@ -1648,6 +1610,10 @@ impl Daemon {
     /// rho whose first page brings the later ones' sessions that place all
     /// others, `part` gets that page with those, and no other.
     ///
+    /// A session saved while the pages are read moves ahead of the cursor,
+    /// onto the first page, so no later page lists it: with more than one
+    /// page, the first is read again, and its rows win.
+    ///
     /// # Errors
     ///
     /// As [`Self::list_sessions`], also once `part` had some pages.
@@ -1655,61 +1621,26 @@ impl Daemon {
         &self,
         mut part: impl FnMut(&SessionListing),
     ) -> Result<SessionListing, DaemonError> {
-        if !self.plain_lists.load(Ordering::Relaxed) {
-            let detailed = self
-                .list_pages::<methods::SessionListDetailed>(&mut part, |page| {
-                    let sessions = page.sessions.into_iter();
-                    let listing = SessionListing {
-                        sessions: sessions.map(SessionSummary::from_detailed).collect(),
-                        remote: page.remote,
-                        by_holder: page.remote_by_holder,
-                    };
-                    let top = page.top.into_iter().map(SessionSummary::from_detailed);
-                    (listing, page.next_cursor, top.collect())
-                })
-                .await;
-            match detailed {
-                Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                    self.plain_lists.store(true, Ordering::Relaxed);
-                }
-                listed => return listed.map_err(DaemonError::from),
-            }
-        }
-        let listing = self
-            .list_pages::<methods::SessionList>(&mut part, |page| {
-                let sessions = page.sessions.into_iter();
-                let listing = SessionListing {
-                    sessions: sessions.map(SessionSummary::from_wire).collect(),
-                    ..SessionListing::default()
-                };
-                (listing, page.next_cursor, Vec::new())
-            })
-            .await?;
-        Ok(listing)
-    }
-
-    /// Every page of the session list method `M`, from the first, each read
-    /// by `read` into its sessions, with the sessions started elsewhere that
-    /// it lists (on the first page alone), and the next page's cursor;
-    /// newest first, each session once. A session saved while the pages are
-    /// read moves ahead of the cursor, onto the first page, so no later page
-    /// lists it: with more than one page, the first is read again, and its
-    /// rows win. `part` is given each before the next is asked for.
-    async fn list_pages<M>(
-        &self,
-        part: &mut impl FnMut(&SessionListing),
-        read: impl Fn(M::Result) -> (SessionListing, Option<String>, Vec<SessionSummary>),
-    ) -> Result<SessionListing, ClientError>
-    where
-        M: methods::Method<Params = SessionListParams>,
-    {
         let page = async |cursor, limit| {
             let params = SessionListParams {
                 cwd: None,
                 cursor,
                 limit,
             };
-            Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
+            let page = self
+                .client
+                .request::<methods::SessionListDetailed>(&params)
+                .await?;
+            let rows = |rows: Vec<rho_protocol::DetailedSessionSummary>| -> Vec<_> {
+                rows.into_iter().map(SessionSummary::from_wire).collect()
+            };
+            // The first page alone lists the sessions started elsewhere.
+            let listing = SessionListing {
+                sessions: rows(page.sessions),
+                remote: page.remote,
+                by_holder: page.remote_by_holder,
+            };
+            Ok::<_, DaemonError>((listing, page.next_cursor, rows(page.top)))
         };
         let (mut listing, mut next, top) = page(None, Some(SESSIONS_PAGE)).await?;
         if next.is_none() {
@@ -2171,22 +2102,18 @@ impl Daemon {
 
     /// What the daemon kept of session `id`'s ended background work, for
     /// [`Self::attach`] and [`Self::observe`], asked for alongside them, so
-    /// opening a session waits no longer; `None` from a daemon that keeps
-    /// none. A piece both it and the attach's list or events name is told
+    /// opening a session waits no longer. A piece both it and the attach's list or events name is told
     /// apart by its ID ([`crate::Session::attached`]).
     async fn ended_background(
         &self,
         id: &SessionId,
-    ) -> Result<Option<SessionBackgroundEndedResponse>, DaemonError> {
-        if !self.info.keeps_ended_background() {
-            return Ok(None);
-        }
+    ) -> Result<SessionBackgroundEndedResponse, DaemonError> {
         let params = SessionBackgroundEndedParams::new(id.to_wire());
         let ended = self
             .client
             .request::<methods::SessionBackgroundEnded>(&params)
             .await?;
-        Ok(Some(ended))
+        Ok(ended)
     }
 
     /// Stops following session `id`. The session and any turn it runs stay

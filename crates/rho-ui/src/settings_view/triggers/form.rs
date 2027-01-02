@@ -24,8 +24,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::Moment, Became, Daemon, DaemonInfo, PermissionMode, SessionId, Trigger, TriggerTarget,
-    TriggerTime,
+    surface::Moment, Became, PermissionMode, SessionId, Trigger, TriggerTarget, TriggerTime,
 };
 
 use super::TriggersFields;
@@ -162,25 +161,6 @@ enum Problem {
     Limit,
 }
 
-/// Which of the later fields the machine's rho takes.
-#[derive(Clone, Copy)]
-struct Takes {
-    once: bool,
-    limit: bool,
-    agent_and_mode: bool,
-}
-
-impl Takes {
-    fn of(daemon: Option<&Daemon>) -> Self {
-        let takes = |what: fn(&DaemonInfo) -> bool| daemon.is_some_and(|it| what(it.info()));
-        Self {
-            once: takes(DaemonInfo::takes_one_time_triggers),
-            limit: takes(DaemonInfo::takes_trigger_limit),
-            agent_and_mode: takes(DaemonInfo::takes_trigger_agent_and_mode),
-        }
-    }
-}
-
 /// A save as it was sent.
 pub(super) struct Sent {
     trigger: Trigger,
@@ -196,7 +176,6 @@ pub(super) struct TriggerForm {
     machine: MachineId,
     /// The machine, as a sentence names it.
     place: String,
-    takes: Takes,
     /// The trigger edited, or that a save whose answer was lost added.
     base: Option<Trigger>,
     /// When it ran as the dialog opened or last saved, and what the fields
@@ -457,7 +436,6 @@ impl TriggerForm {
         let listed = name.and_then(|name| triggers.get(machine, name));
         let is_agents = listed.is_some_and(|listed| listed.added_by.is_some());
         let base = listed.map(|listed| listed.trigger.clone());
-        let takes = Takes::of(triggers.daemon(machine));
         let was = base.as_ref();
         let start = Start::of(was);
         let unit = Unit::of(start.seconds);
@@ -499,7 +477,6 @@ impl TriggerForm {
             triggers: fields.triggers.clone(),
             machine: machine.clone(),
             place: pull_requests::on(machine),
-            takes,
             is_agents,
             name,
             prompt: cx.new(|cx| {
@@ -508,7 +485,7 @@ impl TriggerForm {
                     .placeholder("Summarize what changed since yesterday")
                     .default_value(prompt)
             }),
-            runs: cx.new(|cx| choices(run_choices(takes), Some(&start.runs), window, cx)),
+            runs: cx.new(|cx| choices(run_choices(), Some(&start.runs), window, cx)),
             daily: time::of_day(&start.daily, window, cx),
             every,
             unit,
@@ -545,9 +522,7 @@ impl TriggerForm {
         };
         form.opened.1 = form.when(cx);
         form.edits = form.follow(window, cx);
-        if takes.agent_and_mode {
-            form.read_agents(window, cx);
-        }
+        form.read_agents(window, cx);
         form
     }
 

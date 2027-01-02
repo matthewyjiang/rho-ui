@@ -1,5 +1,5 @@
-//! Keeping the sidebar's jobs current for one connected daemon: by what a
-//! daemon that can pushes, else by asking every [`JobFeed::POLL`].
+//! Keeping the sidebar's jobs current for one connected daemon, by what it
+//! pushes.
 
 use std::pin::pin;
 

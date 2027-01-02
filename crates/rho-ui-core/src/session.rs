@@ -298,10 +298,8 @@ impl Worktree {
 #[derive(Debug)]
 pub struct Attached {
     pub(crate) answer: Box<SessionAttachAnswer>,
-    /// The session's ended background work, read just before the attach,
-    /// from a daemon that keeps it (`ended_background`); `None` from an
-    /// earlier one.
-    pub(crate) ended: Option<SessionBackgroundEndedResponse>,
+    /// The session's ended background work, read just before the attach.
+    pub(crate) ended: SessionBackgroundEndedResponse,
     /// Whether it only watches the session, whose answer may then lack what
     /// the session runs without.
     pub(crate) observed: bool,
@@ -1836,9 +1834,7 @@ impl Session {
         for request in response.inputs {
             self.open_input(InputRequest::from_wire(request));
         }
-        if let Some(ended) = attached.ended {
-            self.keep_ended(ended);
-        }
+        self.keep_ended(attached.ended);
         self.set_background(response.background, None);
         let replay = match response.replay_events {
             0 => Sync::Live,

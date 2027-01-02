@@ -127,9 +127,6 @@ fn bot_items(
         let revision = bots.read(cx).revision(&owner);
         Some((bots, owner, revision))
     });
-    let label = asked.as_ref().map_or("Rename…", |(bots, owner, _)| {
-        bots.read(cx).edit_label(owner)
-    });
     let of = view.clone();
     let menu = menu
         .item(
@@ -143,7 +140,7 @@ fn bot_items(
                     });
                 }),
         )
-        .item(crate::menus::action(label, Lucide::Pencil).on_click({
+        .item(crate::menus::action("Edit…", Lucide::Pencil).on_click({
             move |_, window, cx| {
                 if let Some((bots, owner, revision)) = &asked {
                     if revision.upgrade().is_some() {

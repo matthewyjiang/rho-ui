@@ -1293,7 +1293,6 @@ impl RhoApp {
             version: info.version().to_owned().into(),
             fit: Fit::of(info),
             updates_rho: info.updates_rho(),
-            keeps_order: info.keeps_order(),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {

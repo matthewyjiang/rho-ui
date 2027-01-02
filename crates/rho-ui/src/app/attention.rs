@@ -29,10 +29,10 @@ use crate::{
 
 /// How long the first session to want the user waits for others, to go in
 /// one notification with them. A session that isn't open here changes on
-/// the daemon's jobs, pushed as they change or polled every [`JobFeed::POLL`]
-/// from a daemon before rho 3.10, so sessions that call together, as a
+/// the daemon's jobs, pushed as they change, or read again after
+/// [`JobFeed::POLL`] where that failed, so sessions that call together, as a
 /// lead that ends its turn and one of its workers that asks, land at most
-/// one poll apart: two polls catch them, and a notification two seconds
+/// one of those apart: two catch them, and a notification two seconds
 /// late costs nothing to someone away from the window.
 const COALESCE: Duration = JobFeed::POLL.saturating_mul(2);
 

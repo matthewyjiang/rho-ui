@@ -2510,7 +2510,6 @@ impl SessionView {
             );
             let cut = self.session.cut_short().filter(|_| failed);
             self.transcript.set_boxed(cut);
-            self.transcript.tells_ends = self.daemon.info().tells_past_ends();
             let changes = self.transcript.sync(self.session.entries(), feed, cx);
             self.sync_marks(changes, cx);
             if replaced {

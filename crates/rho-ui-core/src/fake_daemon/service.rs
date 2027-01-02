@@ -13,8 +13,8 @@ use rho_protocol::{
         HistoryFilter, JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId,
         Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
-        SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
-        SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
+        SessionListParams, SessionObserveQuery, SessionRenameParams, SessionRenameResponse,
+        SessionReportParams, SessionReportResponse, SessionRewindParams,
         SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
         SessionSummary, SessionToolOutputParams, SessionToolOutputResponse, SessionTreeParams,
         SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SharedFollowParams,
@@ -83,7 +83,6 @@ use super::hooks_files::Observers;
 use super::{
     auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
-    bot::BotMethods,
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
@@ -94,19 +93,14 @@ use super::{
     runtimes::{self, Antigravity},
     shell_card, shell_output,
     started::StartedChange,
-    steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
-    Settings, Stamp, Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH,
-    TOOL_IMAGE,
+    steers, surface, Card, FakeSession, Prompter, SavedReplay, Settings, Stamp, Started, State,
+    Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
-/// The features every fake daemon names, whatever its script. rho-protocol
-/// asks for those of uploads before it sends one.
-const ALWAYS_NAMED: [DaemonFeature; 7] = [
-    DaemonFeature::EntryCursors,
-    DaemonFeature::ReplayWindows,
-    DaemonFeature::DeferredToolOutput,
-    DaemonFeature::ToldStarter,
-    DaemonFeature::SessionSeen,
+/// The features every fake daemon names, whatever its script: rho-protocol
+/// asks for them before it sends an upload or a bot's request.
+const ALWAYS_NAMED: [DaemonFeature; 3] = [
+    DaemonFeature::MultipleBots,
     DaemonFeature::SessionUploads,
     DaemonFeature::UploadNames,
 ];
@@ -383,7 +377,7 @@ pub(super) fn detailed(id: &str, session: &FakeSession) -> DetailedSessionSummar
     .on_engine(session.engine())
 }
 
-/// Session `id` as a row of `rho/session/list`.
+/// What a row of `rho/session/list_detailed` says of session `id` itself.
 fn summary(id: &str, session: &FakeSession) -> SessionSummary {
     SessionSummary {
         session: SessionId::new(id),
@@ -418,7 +412,6 @@ pub(super) fn start_prompt(
     let prompt = checked_text(params)?;
     let date = state.next_date();
     let turn = state.next_turn();
-    let holders = state.holders;
     let runtimes = state.runtimes;
     let claude_lacks = state.claude_lacks();
     let turn_id = turn.id.clone();
@@ -511,7 +504,7 @@ pub(super) fn start_prompt(
     }
     let (ask, timeout) = other_ask(&prompt, session.secret_asks)
         .unwrap_or_else(|| (ls_approval(&session.cwd), None));
-    session.ask(params, (turn, prompter), ask, timeout, holders);
+    session.ask(params, (turn, prompter), ask, timeout);
     Ok(SessionPromptResponse { turn: turn_id })
 }
 
@@ -1117,14 +1110,13 @@ impl FakeSession {
 
     /// Starts `turn` for the prompt `params` from `prompter`, which waits on
     /// `ask`. An approval asks for the turn's tool call, `ls`, which shows
-    /// pending. A question for the starter names it as `holders` says.
+    /// pending. A question for the starter names it.
     pub(super) fn ask(
         &mut self,
         params: &SessionPromptParams,
         (turn, prompter): (Turn, Prompter),
         ask: Ask,
         timeout: Option<InputTimeout>,
-        holders: Holders,
     ) {
         let (turn_id, tool) = (turn.id.clone(), turn.tool.clone());
         let runs_ls = matches!(ask, Ask::Approval(_));
@@ -1141,11 +1133,7 @@ impl FakeSession {
             told_starter: false,
             held_by: None,
         };
-        if holders == Holders::Named {
-            request.set_held_by(starter.map(SessionId::new));
-        } else {
-            request.told_starter = starter.is_some();
-        }
+        request.set_held_by(starter.map(SessionId::new));
         self.turn = Some(Turn {
             input: Some(request.clone()),
             ..turn
@@ -1600,31 +1588,10 @@ impl Service for Fake {
         let state = self.lock();
         let mut features = BTreeSet::new();
         features.extend(state.guest_features());
-        if state.job_pushes != JobLists::Polled {
-            features.insert(DaemonFeature::JobChanges);
-        }
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }
         features.extend(ALWAYS_NAMED);
-        if state.keeps_order() {
-            features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
-        }
-        if state.triggers.served() {
-            features.extend([
-                DaemonFeature::Triggers,
-                DaemonFeature::TriggerDailyLimit,
-                DaemonFeature::TriggerAgentAndMode,
-                DaemonFeature::TriggerOnce,
-            ]);
-        }
-        bot_features(&state, &mut features);
-        if state.holders == Holders::Named {
-            features.insert(DaemonFeature::HeldQuestions);
-        }
-        if state.ended_work == super::ended::EndedWork::Kept {
-            features.insert(DaemonFeature::EndedBackground);
-        }
         state.host.methods.add_features(&mut features);
         if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
             features.insert(DaemonFeature::DaemonUpdateCheck);
@@ -2214,7 +2181,7 @@ impl Service for Fake {
         &self,
         params: SessionBackgroundEndedParams,
     ) -> Result<SessionBackgroundEndedResponse, RpcError> {
-        self.lock().ended_background(&params)
+        Ok(self.lock().ended_background(&params))
     }
 
     async fn answer_session_background_list(
@@ -2222,12 +2189,6 @@ impl Service for Fake {
     ) -> Result<SessionBackgroundListAnswer, RpcError> {
         let mut state = self.lock();
         state.background_lists += 1;
-        if state.session_lists == SessionLists::Plain {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/background/list",
-            ));
-        }
         refuse(
             &mut state.failed_job_reads,
             "could not list background work: database is locked",
@@ -2266,33 +2227,6 @@ impl Service for Fake {
         Ok(session.processes.read(&session.background, &params))
     }
 
-    async fn list_sessions(
-        &self,
-        params: SessionListParams,
-    ) -> Result<SessionListResponse, RpcError> {
-        let (answer, wait) = {
-            let mut state = self.lock();
-            refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
-            let answer =
-                state
-                    .saved_page(params.cursor.as_deref())
-                    .map(|page| SessionListResponse {
-                        sessions: page
-                            .sessions
-                            .iter()
-                            .map(|(id, session)| summary(id, session))
-                            .collect(),
-                        next_cursor: page.next_cursor,
-                    });
-            (
-                answer,
-                state.answer_holds.of(Answers::SessionLists).arrive(),
-            )
-        };
-        hold::released(wait).await?;
-        answer
-    }
-
     async fn list_sessions_detailed(
         &self,
         params: SessionListParams,
@@ -2300,12 +2234,6 @@ impl Service for Fake {
         let (answer, wait) = {
             let mut state = self.lock();
             state.detailed_lists += 1;
-            if state.session_lists == SessionLists::Plain {
-                return Err(RpcError::new(
-                    ErrorCode::MethodNotFound,
-                    "this rho daemon does not serve rho/session/list_detailed",
-                ));
-            }
             refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
             // The sessions started on linked machines come on the first
             // page alone.
@@ -2316,12 +2244,6 @@ impl Service for Fake {
                 Some(_) => (Vec::new(), Vec::new()),
             };
             let is_first = params.cursor.is_none();
-            let keeps_order = state.keeps_order();
-            let detailed = |id: &str, session: &FakeSession| {
-                let mut row = detailed(id, session);
-                row.created_at = row.created_at.filter(|_| keeps_order);
-                row
-            };
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let saved = state.saved();
                 let top = saved
@@ -2384,14 +2306,14 @@ impl Service for Fake {
             .arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        if state.session_lists == SessionLists::Plain {
+        if state.refuses_marks {
             return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/mark",
+                ErrorCode::InternalError,
+                "could not save the session's mark: database is locked",
             ));
         }
         let at = state.mark_time();
-        let place = params.place.filter(|_| state.keeps_order());
+        let place = params.place;
         let mark = match &params.mark {
             None => None,
             Some(new) => Some(crate::SessionMark::stamp(new, at).ok_or_else(|| {
@@ -2896,9 +2818,6 @@ impl Service for Fake {
         let wait = self.lock().answer_holds.of(Answers::JobLists).arrive();
         let _ = hold::released(wait).await;
         let mut state = self.lock();
-        if state.job_pushes == JobLists::Polled {
-            return None;
-        }
         state.job_lists += 1;
         Some(
             JobWatch::built(self.jobs.subscribe())
@@ -2986,7 +2905,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
             usage: None,
-            activity: (state.job_pushes == JobLists::Pushed && !session.jobs.is_run()).then(|| {
+            activity: (!session.jobs.is_run()).then(|| {
                 // rho counts the turns it started in other sessions.
                 let awaits_turn = state.sessions.values().any(|other| {
                     !other.subagent && other.parent.as_deref() == Some(id) && other.turn.is_some()
@@ -3097,12 +3016,6 @@ impl SettingsService for Fake {
             .arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
-        if !state.keeps_order() {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/place",
-            ));
-        }
         let session = state.session(&params.session)?;
         let mark = session.mark.clone();
         session.remark(mark, Some(params.place));
@@ -3644,20 +3557,5 @@ impl SettingsService for Fake {
             .mcp_write(|state| state.secrets.set_mcp(params))
             .await?;
         Ok(McpConfigSetResponse::new(revision))
-    }
-}
-
-fn bot_features(state: &super::State, features: &mut BTreeSet<DaemonFeature>) {
-    if state.bot.methods == BotMethods::Multiple {
-        features.extend([DaemonFeature::MultipleBots, DaemonFeature::BotLook]);
-        if state.bot.pictures {
-            features.insert(DaemonFeature::BotDiscordPicture);
-        }
-    }
-    if state.bot.methods != BotMethods::Missing {
-        features.insert(DaemonFeature::Bot);
-    }
-    if !matches!(state.bot.methods, BotMethods::Missing | BotMethods::Alone) {
-        features.insert(DaemonFeature::LinkedBot);
     }
 }

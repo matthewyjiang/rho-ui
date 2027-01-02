@@ -1,6 +1,5 @@
 //! `openSession` of a custom panel's `rho-ui`.
 
-use rho_ui_core::fake_daemon::BotMethods;
 use serde_json::json;
 
 use super::{
@@ -110,7 +109,6 @@ fn the_panel_comes_along_to_the_session_it_opens() {
     alone(|| {
         let daemon = FakeDaemon::start(Script {
             replay_turns: 4,
-            bot: BotMethods::Served,
             ..Script::default()
         });
         keep(&daemon, &["s1", "old"]);

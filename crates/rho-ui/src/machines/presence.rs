@@ -300,7 +300,6 @@ mod tests {
                 version: "3.16.0".into(),
                 fit: super::super::Fit::Fits,
                 updates_rho: true,
-                keeps_order: rho_ui_core::KeepsOrder::Always,
             },
         );
         let mac_link = rho_ui_core::MachineLink {

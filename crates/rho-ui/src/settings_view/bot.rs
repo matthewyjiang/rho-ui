@@ -50,7 +50,6 @@ use crate::{
     machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines},
     menus::DropdownMenu as _,
     projects::Projects,
-    pull_requests,
     settings::Settings,
     sidebar::SidebarView,
     workspaces::Workspaces,
@@ -138,12 +137,12 @@ fn bot_hosts(machines: &Machines, selected: Option<&MachineId>, cx: &App) -> Vec
 enum RosterStatus {
     Loading,
     Failed(String),
-    Listed(MachineId),
+    Listed,
     Offline,
 }
 
-/// Older machines can only keep the first bot. Wait until we know there
-/// isn't already one elsewhere, including on a machine that's away.
+/// The `machines` of `hosts` that can take a new bot, and how reading all
+/// their bots stands.
 fn availability(
     bots: &Bots,
     machines: &Machines,
@@ -161,28 +160,16 @@ fn availability(
         Some(Listing::Failed(why)) => Some(why),
         _ => None,
     });
-    let known = hosts.iter().any(|id| {
-        !matches!(bots.listing(id), Some(Listing::TooOld)) && bots.keys(id).next().is_some()
-    });
-    let first = !known && !loading && failed.is_none();
     let can: Vec<_> = ids()
-        .filter(|id| {
-            let Some(Listing::Read(roster)) = bots.listing(id) else {
-                return false;
-            };
-            (first && roster.is_empty())
-                || bots
-                    .daemon(id)
-                    .is_some_and(|daemon| daemon.info().multiple_bots())
-        })
+        .filter(|id| matches!(bots.listing(id), Some(Listing::Read(_))))
         .cloned()
         .collect();
     let status = if let Some(why) = failed {
         RosterStatus::Failed(format!("Couldn't read: {why}"))
     } else if loading {
         RosterStatus::Loading
-    } else if let Some(id) = ids().find(|id| bots.listing(id).is_some()) {
-        RosterStatus::Listed(id.clone())
+    } else if ids().any(|id| bots.listing(id).is_some()) {
+        RosterStatus::Listed
     } else {
         RosterStatus::Offline
     };
@@ -204,8 +191,7 @@ pub(crate) fn new_bot(
     let why = match status {
         RosterStatus::Loading => "Loading…".to_owned(),
         RosterStatus::Failed(why) => why,
-        RosterStatus::Listed(id) => update_for_bot(&id),
-        RosterStatus::Offline => "Not connected".to_owned(),
+        RosterStatus::Listed | RosterStatus::Offline => "Not connected".to_owned(),
     };
     crate::failure::explain(why, window, cx);
 }
@@ -255,8 +241,7 @@ impl SettingsView {
         let mut page = Destination::new();
         let mut held = Vec::new();
         let (can, status) = availability(bots, machines, &hosts);
-        let can_add = !can.is_empty();
-        if can_add {
+        if !can.is_empty() {
             page = page.action(&["Add a bot"], self.add_bot(can));
         }
         if let RosterStatus::Failed(_) = status {
@@ -318,10 +303,7 @@ impl SettingsView {
         let section = match status {
             RosterStatus::Loading => reading(),
             RosterStatus::Failed(why) => one(said(why)),
-            RosterStatus::Listed(_) if can_add || !held.is_empty() => {
-                one(said("No bot".to_owned()))
-            }
-            RosterStatus::Listed(machine) => one(too_old(&machine)),
+            RosterStatus::Listed => one(said("No bot".to_owned())),
             RosterStatus::Offline => ids()
                 .find_map(|id| unreachable_section(machines, id))
                 .unwrap_or_else(reading),
@@ -352,7 +334,7 @@ impl SettingsView {
                 let bot = state.bot.as_ref()?;
                 let channels = bot.discord.iter().flat_map(|on| &on.channels);
                 let mut named = bot.clone();
-                named.name = bots.label(machine, key.id.as_ref(), &bot.name);
+                named.name = bots.label(machine, &key.id, &bot.name);
                 let row = BotRow {
                     revision: bots.revision(key),
                     bots: self.bot.bots.clone(),
@@ -374,7 +356,6 @@ impl SettingsView {
                 );
             }
             Some(Listing::Failed(why)) => (Some(format!("Couldn't read: {why}")), None),
-            Some(Listing::TooOld) => return None,
             Some(Listing::Reading) => (Some("Loading…".to_owned()), None),
             // Its row in the sidebar has the cause.
             None => match machines.status(machine) {
@@ -393,7 +374,7 @@ impl SettingsView {
             },
         };
         let mut bot = bots.last_known(key)?.clone();
-        bot.name = bots.label(machine, key.id.as_ref(), &bot.name).into();
+        bot.name = bots.label(machine, &key.id, &bot.name).into();
         let row = away_row(key.clone(), bot, tag, why.map(Into::into));
         Some(Section::new().item(row).items(update))
     }
@@ -507,16 +488,6 @@ fn add_channel(bots: &Entity<Bots>, machine: &BotKey, window: &mut Window, cx: &
                 .unwrap_or_default())
         },
     );
-}
-
-/// That Rho on `machine` is too old for a bot, with what updates it.
-fn update_for_bot(machine: &MachineId) -> String {
-    let on = pull_requests::on(machine);
-    format!("Update Rho on {on} to add a bot here.")
-}
-
-fn too_old(machine: &MachineId) -> SettingItem {
-    outdated_item("bot-too-old", update_for_bot(machine), machine)
 }
 
 /// The row of `bot` as it was last, and `why` it isn't known as it is.
@@ -703,9 +674,7 @@ impl BotRow {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(beside)
-            .when(self.bots.read(cx).can_edit_look(&self.machine), |end| {
-                end.child(self.edit())
-            })
+            .child(self.edit())
             .child(self.menu());
         let mark = face(Portrait::from(&self.bot), FACE);
         bot_head(mark, self.title(), end, under)
@@ -817,11 +786,6 @@ impl BotRow {
             self.machine.clone(),
             self.bot.name.clone(),
         );
-        let rename = (
-            bots.clone(),
-            machine.clone(),
-            std::rc::Weak::clone(&self.revision),
-        );
         let revision = std::rc::Weak::clone(&self.revision);
         let waits = self.removal_waits.is_some();
         let delete = Rc::new(move |part, window: &mut Window, cx: &mut App| {
@@ -831,17 +795,9 @@ impl BotRow {
         });
         more_button(self.machine.element("bot-menu"), &self.bot.name)
             .with_size(TOOL)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let (delete, disconnect) = (Rc::clone(&delete), Rc::clone(&delete));
-                let (bots, key, revision) = rename.clone();
-                menu.when(!bots.read(cx).can_edit_look(&key), |menu| {
-                    menu.item(crate::menus::rename().on_click(move |_, window, cx| {
-                        if current(&revision, window, cx) {
-                            add::edit(&bots, &key, window, cx);
-                        }
-                    }))
-                })
-                .when_some(on_discord.clone(), |menu, (invite, replace)| {
+                menu.when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
                         crate::menus::action("Add to server", Lucide::Plus)
                             .on_click(move |_, _, cx| cx.open_url(&invite)),

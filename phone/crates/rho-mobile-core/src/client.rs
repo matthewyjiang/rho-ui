@@ -3335,14 +3335,12 @@ impl MachineLink {
             }
         });
         let bot_read = async {
-            if daemon.info().keeps_bot() {
-                let result = daemon.bot().await;
-                let mut machines = lock(&inner.machines);
-                if machines.on_connection(&machine, generation)
-                    && machines.bots.read(&machine.id, generation, result)
-                {
-                    machines.emit_bots();
-                }
+            let result = daemon.bot().await;
+            let mut machines = lock(&inner.machines);
+            if machines.on_connection(&machine, generation)
+                && machines.bots.read(&machine.id, generation, result)
+            {
+                machines.emit_bots();
             }
         };
         futures::future::join3(
@@ -3408,10 +3406,6 @@ impl MachineLink {
             set_writer(events, &self.id, session, open, Writer::Person);
         }
         self.apply_change(inner, session, state, |open| {
-            // An attach can beat the connection's first roster update.
-            if !daemon.info().keeps_bot() {
-                open.transcript.set_chat(None);
-            }
             open.transcript.note_workspace(attached.workspace());
             open.workspace = Some(attached.workspace().to_path_buf());
             let continuity = open.session.attached(attached);

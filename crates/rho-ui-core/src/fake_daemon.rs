@@ -38,33 +38,26 @@
 //!   in supervised mode that replays its parent's conversation. The list
 //!   leaves forks out, and deleting a session deletes its forks. Forking a fork, a subagent's session or one that
 //!   saved nothing is refused as rho refuses it.
-//! - `rho/session/list` returns pages of two: new sessions that have had a
-//!   prompt, newest first, then "s1" (titled "first") and "old" (untitled).
+//! - `rho/session/list_detailed` returns pages of two: new sessions that
+//!   have had a prompt, newest first, then "s1" (titled "first") and "old"
+//!   (untitled), each with its agent and the session that started it, which [`FakeDaemon::start_session`]
+//!   records, as does that session's job in `rho/job/list`.
 //!   `rho/session/delete` drops one, and `rho/session/rename` titles one.
-//!   `rho/session/list_detailed` pages the same, each with its agent and
-//!   the session that started it, which [`FakeDaemon::start_session`]
-//!   records, as does that session's job in `rho/job/list`. With
-//!   [`Script::session_lists`] [`SessionLists::Plain`], the daemon is from
-//!   before `list_detailed`, which answers `MethodNotFound`, as
-//!   `rho/session/background/list` does.
 //!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
 //!   [`Script::failed_session_lists`] refuses the first lists, and
 //!   [`Script::failed_job_reads`] the first background lists, which a
 //!   job read makes, with the connection up, for a client's stale list.
 //! - `rho/job/list` lists a job for each session, then the runs no session
-//!   writes. A `follow` gets `rho/job/changed` as the list changes, as from
-//!   rho 3.10, which names `job_changes`, but none for a turn's time alone,
-//!   which rho sends every half second; with [`Script::jobs`]
-//!   [`JobLists::Polled`] the daemon is from before that, and answers every
-//!   list once. [`FakeDaemon::job_lists`] counts the job lists asked for.
+//!   writes. A `follow` gets `rho/job/changed` as the list changes, but
+//!   none for a turn's time alone, which rho sends every half second.
+//!   [`FakeDaemon::job_lists`] counts the job lists asked for.
 //! - `rho/session/search` finds the saved sessions with a user or agent
 //!   message that holds every word of the query (see `search.rs`).
 //! - `rho/session/mark` saves a session's mark, stamped with the time,
 //!   which `rho/session/list_detailed` lists and its followers hear of.
 //!   No session starts with a mark. [`FakeDaemon::set_mark`] marks one as
-//!   another client, or the daemon itself, would. A daemon from before
-//!   `list_detailed` ([`SessionLists::Plain`]) is from before marks too,
-//!   and answers `MethodNotFound`.
+//!   another client, or the daemon itself, would. With
+//!   [`Script::refuses_marks`] it can't save one.
 //! - A session's job stamps when its turn ends and clears that as the next
 //!   starts, and `rho/session/seen` records a sight while it is Done, as
 //!   rho's do; the job list carries both ([`FakeDaemon::seen`]).
@@ -220,7 +213,7 @@
 //! - `rho/session/background/list` lists each session's background work as
 //!   its `background` event last said, each item awaited unless it is a
 //!   service. `rho/session/background/ended` lists what of it ended, kept
-//!   as rho 3.14 keeps it (see `ended.rs`).
+//!   as rho keeps it (see `ended.rs`).
 //! - Settings are shaped like rho's: four permission modes, three models,
 //!   three reasoning levels, and fast mode. A test may list models with five
 //!   or seven levels (`FIVE_LEVELS`, `SEVEN_LEVELS`); a switch to a model
@@ -373,8 +366,7 @@
 //!   directory (`fake_daemon/worktrees.rs`).
 //! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
 //!   ([`FakeDaemon::put_trigger`]), as the list shows them.
-//! - `rho/bot/*` keep a bot that signs in nowhere (`fake_daemon/bot.rs`),
-//!   for [`BotMethods::Served`], or a roster for [`BotMethods::Multiple`].
+//! - `rho/bot/*` keep bots that sign in nowhere (`fake_daemon/bot.rs`).
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -805,9 +797,9 @@ pub struct Script {
     /// How many more saved sessions, `past-0` and on, each an hour older
     /// than the last and older than "old", to fill long lists.
     pub past_sessions: usize,
-    /// Whether the daemon lists sessions with the session that started
-    /// each, or is from before that.
-    pub session_lists: SessionLists,
+    /// Whether the daemon refuses each `rho/session/mark`, as when it can't
+    /// write its database.
+    pub refuses_marks: bool,
     /// Whether [`KEY_AUTH`], which every session runs on, starts signed
     /// out, so a session opens only with `sign_in: later`.
     pub signed_out: bool,
@@ -827,9 +819,6 @@ pub struct Script {
     pub old_cards: bool,
     /// Whether "old" ends with a turn whose image and diff rho defers.
     pub old_outputs: OldOutputs,
-    /// Whether the daemon pushes what changes in its job list, or is from
-    /// before that.
-    pub jobs: JobLists,
     /// What sessions on Claude Code can do besides their turns.
     pub runtimes: RuntimeMethods,
     /// Whether the daemon's machine has Claude Code's adapter.
@@ -863,9 +852,8 @@ pub struct Script {
     /// answers one; the connection stays up. Each fails a client's job
     /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
     /// but a follow's first answer: rho-protocol's `rho/job/list` can't
-    /// answer an error. None fail on a daemon from before the background
-    /// list ([`SessionLists::Plain`]), nor while its jobs say that every
-    /// session at rest is settled ([`JobLists::Pushed`]).
+    /// answer an error. None fail while its jobs say that every session at
+    /// rest is settled.
     pub failed_job_reads: usize,
     /// Whether the daemon updates its rho.
     pub host: HostMethods,
@@ -883,12 +871,10 @@ pub struct Script {
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
-    /// Whether the daemon keeps triggers, or is from before them.
+    /// Whether the daemon can read its triggers.
     pub triggers: TriggerMethods,
-    /// Whether the daemon keeps a bot.
+    /// Whether the daemon can read its bots.
     pub bot: BotMethods,
-    /// A Rho that saves looks but cannot keep a Discord picture.
-    pub without_bot_pictures: bool,
 }
 
 /// [`Script::long_replies`].
@@ -927,36 +913,6 @@ pub enum ConversationModel {
     /// As a rho no one has set up yet: `model` is unset, and the daemon
     /// lists no models until a profile signs in.
     Unchosen,
-}
-
-/// Whether the fake daemon follows its job list for a client that asks
-/// (`job_changes`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum JobLists {
-    /// It names `job_changes`, and pushes changes to a list a client
-    /// follows. A session's job says its activity.
-    #[default]
-    Pushed,
-    /// As a daemon from before a job said that: it pushes the rest.
-    PushedWithoutActivity,
-    /// As a daemon from before rho 3.10: it answers every list once, so a
-    /// client polls.
-    Polled,
-}
-
-/// Whether the fake daemon serves `rho/session/list_detailed`, and with it
-/// `rho/session/mark`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SessionLists {
-    /// It serves `list_detailed` as well as `list`.
-    #[default]
-    Detailed,
-    /// As a daemon from before the user's order: it ignores the places of
-    /// pinned sessions and bots, and doesn't say when a session was made.
-    Unordered,
-    /// As a daemon from before `list_detailed`: it serves `list` alone, and
-    /// `list_detailed` and `mark` answer `MethodNotFound`.
-    Plain,
 }
 
 /// What a session [`FakeDaemon::start_session`] starts is doing.
@@ -1423,14 +1379,6 @@ impl FakeDaemon {
     /// a client finds a daemon that restarts but isn't listening yet.
     pub fn turn_away(&self, connections: usize) {
         self.service.lock().turn_away = connections;
-    }
-
-    /// Has the daemon name no session that holds a question, nor say when
-    /// one moves, as a rho from before 3.12 does: it gives a question only
-    /// to the session that started the asking one, and
-    /// [`Self::move_question`] to the person says so in the job list alone.
-    pub fn name_no_holders(&self) {
-        self.service.lock().holders = Holders::Unnamed;
     }
 
     /// Stops the daemon, as `rho daemon stop` in a terminal does: every
@@ -1966,30 +1914,21 @@ impl FakeDaemon {
     /// Moves the question open in session `id`'s turn to session `held_by`,
     /// or with `None` to the person, as rho does once its holder's turn
     /// ends without answering it: up to the session the holder reports to,
-    /// else to the person. The job list says, and from rho 3.12 on the
-    /// session's stream too (`InputHolderChanged`); see
-    /// [`Self::name_no_holders`].
+    /// else to the person. The job list says, and the session's stream too
+    /// (`InputHolderChanged`).
     ///
     /// # Panics
     ///
-    /// If session `id` has no open request, or a daemon before 3.12 is to
-    /// move it to another session: the test has a bug.
+    /// If session `id` has no open request: the test has a bug.
     pub fn move_question(&self, id: &str, held_by: Option<&str>) {
         let mut state = self.service.lock();
-        let names_holders = state.holders == Holders::Named;
-        assert!(
-            names_holders || held_by.is_none(),
-            "rho before 3.12 moves a question only to the person"
-        );
         let session = state.sessions.get_mut(id).expect("a session of the test's");
         let request = session.turn.as_mut().and_then(|turn| turn.input.as_mut());
         let request = request.expect("an open request");
         let held_by = held_by.map(SessionId::new);
         request.set_held_by(held_by.clone());
         let id = request.id;
-        if names_holders {
-            session.publish(SessionEvent::InputHolderChanged { id, held_by });
-        }
+        session.publish(SessionEvent::InputHolderChanged { id, held_by });
     }
 
     /// Gives session `id` a saved choice for the sessions it starts that
@@ -4671,17 +4610,6 @@ impl Default for OnDemand {
     }
 }
 
-/// Whether the fake daemon names the session that holds a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Holders {
-    /// It names it, and says when a question moves, as rho does from 3.12
-    /// on.
-    Named,
-    /// It says only that the starter holds a question, and a move back to
-    /// the person only in the job list, as rho before 3.12 does.
-    Unnamed,
-}
-
 #[derive(Debug)]
 struct State {
     guest: Option<rho_protocol::GuestStatusResponse>,
@@ -4696,8 +4624,8 @@ struct State {
     unlisted: BTreeSet<String>,
     /// The saved sessions whose folder is gone.
     folderless: BTreeSet<String>,
-    /// Whether it serves `rho/session/list_detailed`.
-    session_lists: SessionLists,
+    /// [`Script::refuses_marks`].
+    refuses_marks: bool,
     /// How many saved sessions a page of a list has.
     sessions_page: usize,
     /// What the first of a list's pages names of the others.
@@ -4709,8 +4637,6 @@ struct State {
     background_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
-    /// Whether it follows its job list for a client that asks.
-    job_pushes: JobLists,
     /// How many job lists it answered, followed or not.
     job_lists: usize,
     /// Whether it runs sessions on other runtimes than rho's own loop.
@@ -4779,12 +4705,6 @@ struct State {
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
-    /// Whether it keeps each session's ended background work
-    /// (`ended_background`); see `ended.rs`.
-    ended_work: ended::EndedWork,
-    /// Whether it names the session that holds a question and says when
-    /// it moves ([`rho_protocol::DaemonFeature::HeldQuestions`]).
-    holders: Holders,
     /// How it ended last, which each connection it closed was told.
     ending: Option<DaemonEnding>,
     /// How many hellos it refused for their protocol.
@@ -4990,14 +4910,13 @@ impl State {
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
             folderless: BTreeSet::new(),
-            session_lists: script.session_lists,
+            refuses_marks: script.refuses_marks,
             sessions_page: 1000,
             top: BTreeSet::new(),
             detailed_lists: 0,
             repo_reads: Vec::new(),
             background_lists: 0,
             process_reads: 0,
-            job_pushes: script.jobs,
             job_lists: 0,
             runtimes: script.runtimes,
             antigravity: script.antigravity,
@@ -5029,8 +4948,6 @@ impl State {
             older: None,
             newer: false,
             turn_away: 0,
-            ended_work: ended::EndedWork::Kept,
-            holders: Holders::Named,
             ending: None,
             refusals: 0,
             hellos: 0,
@@ -5096,11 +5013,6 @@ impl State {
         let newest = self.sessions.values().map(|session| session.updated_at);
         let now = unix_now();
         newest.max().map_or(now, |newest| now.max(newest + 1))
-    }
-
-    /// Whether it keeps the user's order of sessions and bots.
-    fn keeps_order(&self) -> bool {
-        self.session_lists == SessionLists::Detailed
     }
 
     /// The time a mark set now is stamped with: the time, as a daemon's
