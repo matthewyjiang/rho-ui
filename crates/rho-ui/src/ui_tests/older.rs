@@ -786,6 +786,39 @@ fn a_page_that_opens_calls_shown_already_moves_and_doubles_nothing() {
     assert_eq!(steps.count(), READS);
 }
 
+/// A page that names a call among the results shown a bot's post shows the
+/// post as a message, between the work before and after it.
+#[test]
+fn a_page_that_names_a_post_splits_the_work_around_it() {
+    const POST: usize = READS - 5;
+    let fake = FakeDaemon::start(Script::default());
+    fake.start_session("s1", "w9", "Read every part", Started::Working);
+    fake.post_in_parallel("w9", READS, POST, "Halfway there.");
+    keep(&fake, &["s1", "old"]);
+    fake.hold(Answers::HistoryPages);
+    let target = fake.target();
+    let mut ui = Harness::open("paging-split-post", target, Some(fake), Projects::default());
+    ui.search_sidebar("Read every part");
+    ui.click("session-local-w9");
+    ui.wait_for_session("w9 caught up", |session| {
+        session.id().as_str() == "w9" && !session.is_replaying()
+    });
+    assert!(
+        ui.session().entries().len() < READS,
+        "opened in the middle of the batch"
+    );
+
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("the whole history", |session| session.earlier().is_none());
+    ui.settle();
+    let post = (ui.session().entries().iter())
+        .position(|entry| matches!(entry, Entry::Tool(tool) if tool.post().is_some()))
+        .expect("the post");
+    let post = ui.entry_id("post", post);
+    ui.wait_until("the post", |window, _, _| is_visible(window, post.clone()));
+    ui.shot("posted");
+}
+
 /// Find, paging in older history, finds a call whose result showed already by
 /// the name the page gives it.
 #[test]

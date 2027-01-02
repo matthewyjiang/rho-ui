@@ -71,7 +71,7 @@ impl Transcript {
     /// `added` entries of older history went before the first: what the
     /// transcript built moves along with its entries, rows and turns, and
     /// the new entries get rows above the one being read. A work row the
-    /// first entries joined is built again.
+    /// page joined or split is built again.
     pub(crate) fn prepend(
         &mut self,
         added: usize,
@@ -83,7 +83,7 @@ impl Transcript {
         let mut timeline = Timeline::default();
         let _ = timeline.sync(entries);
         let (replaced, front) = self.front_rows(&timeline, added);
-        let joined = (replaced == 1).then(|| self.first_run_shows());
+        let joined = (replaced > 0).then(|| self.first_run_shows());
         let new_turns = self.replace_timeline(timeline);
         self.names.prepend(added, new_turns);
         self.entries_moved(added, cx);
@@ -238,25 +238,22 @@ impl Transcript {
 
     /// How the rows of the entries before entry `added` meet the rows built
     /// before they came, in `timeline`, built with them: how many of the
-    /// old rows went, the first if the new entries' work joined it, and how
-    /// many new rows come before the first old one that stayed.
+    /// old rows went, and how many new rows come before the first old one
+    /// that stayed. The first goes if the new entries' work joined it, and a
+    /// run of work does if the page named one of its calls a bot's post,
+    /// which is a message and splits it.
     fn front_rows(&self, timeline: &Timeline, added: usize) -> (usize, usize) {
-        let Some(first) = self.timeline.rows().first() else {
-            return (0, timeline.rows().len());
-        };
-        let start = match first {
-            Row::Message(ix) => *ix,
-            Row::Work(run) => run.start,
-        } + added;
-        let row = timeline
-            .row_of(start)
-            .expect("an entry that had a row has one with older history before it");
-        let joined = matches!(&timeline.rows()[row], Row::Work(run) if run.start < start);
-        if joined {
-            (1, row + 1)
-        } else {
-            (0, row)
-        }
+        let (old, new) = (self.timeline.rows(), timeline.rows());
+        let stayed = old.iter().rev().zip(new.iter().rev());
+        let stayed = stayed.take_while(|(old, new)| match (old, new) {
+            (Row::Message(old), Row::Message(new)) => old + added == *new,
+            (Row::Work(old), Row::Work(new)) => {
+                old.start + added == new.start && old.end + added == new.end
+            }
+            (Row::Message(_) | Row::Work(_), _) => false,
+        });
+        let stayed = stayed.count();
+        (old.len() - stayed, new.len() - stayed)
     }
 
     /// The row above the first while older history is left.
