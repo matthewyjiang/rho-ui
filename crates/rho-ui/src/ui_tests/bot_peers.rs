@@ -105,7 +105,7 @@ pub(super) fn approval_bot() -> rho_ui_core::Bot {
     let mut bot = on_discord("Robin");
     let discord = bot.discord.as_mut().unwrap();
     let channel = &mut discord.channels[0];
-    let approval = rho_ui_core::BotWorkApproval::new(true, "original".into());
+    let approval = rho_ui_core::BotApprovalSetting::new(true, "original".into());
     channel.work_approval = Some(approval.clone());
     channel.post_approval = Some(approval);
     channel.web_access = Some(false);
@@ -153,7 +153,7 @@ fn a_channels_switches_belong_to_one_bot_and_channel() {
         let setting = setting.as_mut().unwrap();
         assert!(!setting.required);
         assert_ne!(setting.revision, "original");
-        *setting = rho_ui_core::BotWorkApproval::new(true, "original".into());
+        *setting = rho_ui_core::BotApprovalSetting::new(true, "original".into());
     }
     assert_eq!(channel.web_access.replace(false), Some(true));
     assert_eq!(channel.shell_access.replace(false), Some(true));
@@ -197,8 +197,10 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
     });
     local.edit_bot_by_id(&id, |bot| {
         let discord = bot.as_mut().unwrap().discord.as_mut().unwrap();
-        discord.channels[0].work_approval =
-            Some(rho_ui_core::BotWorkApproval::new(true, "relinked".into()));
+        discord.channels[0].work_approval = Some(rho_ui_core::BotApprovalSetting::new(
+            true,
+            "relinked".into(),
+        ));
     });
     ui.wait_until("new link", |window, _, _| is_usable(window, APPROVAL));
     local.release(Answers::BotCalls);

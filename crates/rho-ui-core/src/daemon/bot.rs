@@ -5,12 +5,12 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
-    BotChannelLeadParams, BotChannelLevelParams, BotChannelParams, BotChannelShellAccessParams,
-    BotChannelWebAccessParams, BotChannelWorkApprovalParams, BotChannelsParams,
-    BotDiscordAddParams, BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel,
-    BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState,
-    BotVisibleChannel, DaemonFeature, DaemonId, Place, SecretValue,
+    methods, BotAccount, BotAddParams, BotChannelApprovalParams, BotChannelCanReadParams,
+    BotChannelDefaultModeParams, BotChannelLeadParams, BotChannelLevelParams, BotChannelParams,
+    BotChannelShellAccessParams, BotChannelWebAccessParams, BotChannelsParams, BotDiscordAddParams,
+    BotDiscordRemoveParams, BotFace, BotGetParams, BotId, BotLevel, BotOpenParams, BotPart,
+    BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState, BotVisibleChannel,
+    DaemonFeature, DaemonId, Place, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -436,14 +436,14 @@ impl BotClient {
             }
             BotChannelChange::WorkApproval { revision, required } => {
                 let (bot, channel) = (self.named()?, channel.to_owned());
-                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                let params = BotChannelApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
                     .await?
             }
             BotChannelChange::PostApproval { revision, required } => {
                 let (bot, channel) = (self.named()?, channel.to_owned());
-                let params = BotChannelWorkApprovalParams::new(bot, channel, revision, required);
+                let params = BotChannelApprovalParams::new(bot, channel, revision, required);
                 client
                     .request::<methods::BotChannelSetPostApproval>(&params)
                     .await?

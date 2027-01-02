@@ -117,11 +117,9 @@ impl FakeDaemon {
     pub fn ended_while_away(&self, session: &UiSessionId, dropped: u64) {
         let mut state = self.service.lock();
         let ended = &mut state.session_mut(session).ended;
-        let process = |id: &str, title: &str, status, exit_code| BackgroundWork {
-            item: BackgroundItem::Process { id: id.to_owned() },
-            title: title.to_owned(),
-            status,
-            exit_code,
+        let process = |id: &str, title: &str, status, exit_code| {
+            let item = BackgroundItem::Process { id: id.to_owned() };
+            BackgroundWork::new(item, title.to_owned(), status).with_exit_code(exit_code)
         };
         ended.keep(process(
             "away-1",

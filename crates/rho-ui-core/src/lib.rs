@@ -260,8 +260,8 @@ pub use rho_protocol::{
 /// The machine's bot, as [`Daemon::bot`] reads it and its sibling methods
 /// change it, as rho-protocol has it.
 pub use rho_protocol::{
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotId, BotLevel,
-    BotPart, BotRemoval, BotServer, BotState, BotVisibleChannel, BotWorkApproval, DiscordMessage,
+    Bot, BotAccount, BotApprovalSetting, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder,
+    BotId, BotLevel, BotPart, BotRemoval, BotServer, BotState, BotVisibleChannel, DiscordMessage,
     SecretValue,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
@@ -362,20 +362,14 @@ pub use rho_protocol::{
     LimitsFailure, LimitsOrigin, LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow,
     LimitsSample, LimitsWindow,
 };
-/// A session's background processes and their output, as
-/// [`Daemon::processes`] reads them, as rho-protocol has them.
-pub use rho_protocol::{
-    ListedProcess, ProcessChunk, ProcessOutput, ProcessOutputParams, ProcessState, ProcessStream,
-    SessionProcess, SessionProcessesAnswer,
-};
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and
 /// what they offer, as [`Daemon::mcp_catalog`] lists it, as rho-protocol
 /// has them.
 pub use rho_protocol::{
-    McpSecretSlot, SessionMcpCatalog, SessionMcpInventoryAnswer, SessionMcpPrompt,
-    SessionMcpReloadAnswer, SessionMcpReloadOutcome, SessionMcpResource, SessionMcpServer,
-    SessionMcpServerAnswer, SessionMcpStatus,
+    McpSecretSlot, SessionMcpCatalog, SessionMcpInventory, SessionMcpPrompt,
+    SessionMcpReloadOutcome, SessionMcpReloadResponse, SessionMcpResource, SessionMcpServer,
+    SessionMcpStatus,
 };
 /// How each fetch of [`Daemon::refresh_models`] went, as rho-protocol has
 /// it.
@@ -387,6 +381,12 @@ pub use rho_protocol::{
 pub use rho_protocol::{
     Plugin, PluginConflict, PluginInstallSource, PluginScope, PluginSource, PluginStatus,
     PluginTarget, PluginUpdate, PluginUpdateOutcome, PluginsUpdateResponse,
+};
+/// A session's background processes and their output, as
+/// [`Daemon::processes`] reads them, as rho-protocol has them.
+pub use rho_protocol::{
+    ProcessChunk, ProcessOutput, ProcessOutputParams, ProcessState, ProcessStream, SessionProcess,
+    SessionProcessesResponse,
 };
 /// Whether an agent is signed in, as [`Daemon::sign_in_status`] answers, as
 /// rho-protocol has it.

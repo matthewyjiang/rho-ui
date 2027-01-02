@@ -405,16 +405,15 @@ use rho_protocol::{
         SessionSurfaceActionParams, SessionWorktree, StartedSessionDefaults, SteerId, StreamId,
         ToolCallId, ToolCallUpdate, ToolOutputDeferral, TurnId,
     },
-    serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
+    serve_connection, subscription, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
     ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
     PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
     RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
-    SessionActivity, SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent,
-    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch,
-    VersionRefusal, PROTOCOL_VERSION,
+    SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent,
+    ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -743,11 +742,9 @@ const PLAN: &str = "## Split the parser\n\n\
 /// If the client's protocol were 0.0, which no older one precedes.
 #[must_use]
 pub fn refused_start(cost: RestartCost) -> String {
-    let mismatch = VersionMismatch {
-        restart: Some(cost),
-        ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
-            .expect("rho-ui speaks a protocol newer than 0.0")
-    };
+    let mismatch = VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+        .expect("rho-ui speaks a protocol newer than 0.0")
+        .with_restart(cost);
     json!({"outcome": "refused", "mismatch": mismatch}).to_string()
 }
 
@@ -2417,12 +2414,11 @@ impl FakeDaemon {
             .sessions
             .get_mut(session.as_str())
             .unwrap_or_else(|| panic!("the fake daemon has no session {session}"));
-        parent.background.push(BackgroundWork {
-            item: BackgroundItem::Workflow { run: run.clone() },
-            title: WORKFLOW_NAME.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+        parent.background.push(BackgroundWork::new(
+            BackgroundItem::Workflow { run: run.clone() },
+            WORKFLOW_NAME.to_owned(),
+            BackgroundStatus::Running,
+        ));
         parent.report_background();
         let cwd = parent.cwd.clone();
         let job = |id: String, kind, state, parent: String| JobSummary {
@@ -3453,7 +3449,7 @@ impl FakeSession {
         after_entry: Option<&EntryId>,
         (window, deferral): (Option<&ReplayWindow>, Option<ToolOutputDeferral>),
         runtimes: RuntimeMethods,
-    ) -> (SessionAttachAnswer, deferral::Follower, Subscription) {
+    ) -> (SessionAttachResponse, deferral::Follower, Subscription) {
         let thin = |sent| deferral::thinned(sent, deferral.as_ref());
         let (after, after_entry) = self.places.known(after, after_entry);
         let tail = after
@@ -3534,21 +3530,16 @@ impl FakeSession {
                 sent.after_entry = Some(entry);
             }
         }
-        let response = SessionAttachResponse {
-            stream,
-            workspace: self.cwd.clone(),
-            replay,
-            replay_events: u64::try_from(replayed.len()).unwrap_or(u64::MAX),
-            state: self.state,
-            turn: self.turn.as_ref().map(|turn| turn.id.clone()),
-            turn_elapsed_ms: self.turn.as_ref().map(Turn::elapsed_ms),
-            inputs: self.inputs(),
-            title: self.title.clone(),
-            options: self.settings.options(),
-            background: self.background.clone(),
-        };
+        let replay_events = u64::try_from(replayed.len()).unwrap_or(u64::MAX);
+        let (cwd, options) = (self.cwd.clone(), self.settings.options());
         let mut answer =
-            SessionAttachAnswer::new(response).with_missing(self.missing_hooks.clone());
+            SessionAttachResponse::new(stream, cwd, replay, replay_events, self.state, options)
+                .with_missing(self.missing_hooks.clone());
+        answer.turn = self.turn.as_ref().map(|turn| turn.id.clone());
+        answer.turn_elapsed_ms = self.turn.as_ref().map(Turn::elapsed_ms);
+        answer.inputs = self.inputs();
+        answer.title.clone_from(&self.title);
+        answer.background.clone_from(&self.background);
         if !self.messages.is_empty() {
             answer = answer.with_queue(self.messages.to_wire());
         }
@@ -3558,7 +3549,7 @@ impl FakeSession {
         if let Some(entry) = earlier {
             answer = answer.with_earlier(entry);
         }
-        let (publisher, subscription) = subscription_of(BACKLOG, replayed);
+        let (publisher, subscription) = subscription(BACKLOG, replayed);
         let follower = deferral::Follower::new(publisher, deferral);
         (answer, follower, subscription)
     }
@@ -3856,7 +3847,7 @@ impl FakeSession {
             Stamp::Untimed => {}
         }
         self.publishers.retain(|publisher| {
-            match publisher.try_publish_event(sent.clone()) {
+            match publisher.try_publish(sent.clone()) {
                 Ok(()) => true,
                 // The client detached or left.
                 Err(Published::Gone) => false,
@@ -4048,12 +4039,11 @@ impl FakeSession {
     /// Starts background process `command` with ID `id`.
     fn start_process(&mut self, id: String, command: &str) {
         self.processes.start(&id, command);
-        self.background.push(BackgroundWork {
-            item: BackgroundItem::Process { id },
-            title: command.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+        self.background.push(BackgroundWork::new(
+            BackgroundItem::Process { id },
+            command.to_owned(),
+            BackgroundStatus::Running,
+        ));
         self.report_background();
     }
 
@@ -4078,15 +4068,14 @@ impl FakeSession {
 
     /// Starts subagent run `run`, [`SUBAGENT_TASK`], writing session `child`.
     fn start_subagent(&mut self, run: String, child: &str) {
-        self.background.push(BackgroundWork {
-            item: BackgroundItem::Subagent {
+        self.background.push(BackgroundWork::new(
+            BackgroundItem::Subagent {
                 run,
                 session: Some(SessionId::new(child)),
             },
-            title: SUBAGENT_TASK.to_owned(),
-            status: BackgroundStatus::Running,
-            exit_code: None,
-        });
+            SUBAGENT_TASK.to_owned(),
+            BackgroundStatus::Running,
+        ));
         self.report_background();
     }
 
@@ -4943,14 +4932,12 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
     };
     let older = mismatch.fix == VersionFix::RestartDaemon;
     let serves = (older || releases) && frontend && answers;
-    let refusal = VersionRefusal::new(
-        mismatch,
-        serves.then(|| {
-            RefusedConnection::new(true, false)
-                .with_update_check(checks)
-                .with_release_channels(releases)
-        }),
-    );
+    let mut refusal = mismatch;
+    refusal.connection = serves.then(|| {
+        RefusedConnection::new(true, false)
+            .with_update_check(checks)
+            .with_release_channels(releases)
+    });
     let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);
     let mut answer = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
@@ -5005,11 +4992,11 @@ impl State {
             );
         }
         match (&self.older, self.skew) {
-            (Some(older), _) => Greeting::Refuse(VersionMismatch {
-                restart: Some(older.cost),
-                ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+            (Some(older), _) => Greeting::Refuse(
+                VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
                     .expect("rho-ui speaks a protocol newer than 0.0")
-            }),
+                    .with_restart(older.cost),
+            ),
             (None, Some(_)) => Greeting::Serve(BuildId::new("another-build")),
             (None, None) => Greeting::Serve(BuildId::of_this_crate()),
         }

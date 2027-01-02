@@ -24,7 +24,7 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        self, SessionEventEnvelope, SessionListParams, SessionObserveParams, SessionOptions,
+        self, SessionEventParams, SessionListParams, SessionObserveParams, SessionOptions,
         ToolContent,
     },
     ClientHello, ClientInfo, DaemonNotification, JobState, SessionEvent,
@@ -42,7 +42,7 @@ pub struct Recording {
     /// Its saved sessions, newest first.
     pub sessions: Vec<RecordedSession>,
     /// The followed session's events, in the order they came.
-    pub events: Vec<SessionEventEnvelope>,
+    pub events: Vec<SessionEventParams>,
 }
 
 /// One saved session of a [`Recording`], as the daemon's list gave it.
@@ -92,7 +92,7 @@ pub struct RecordedChange {
 enum Line {
     Daemon { version: String },
     Session(Box<RecordedSession>),
-    Event(Box<SessionEventEnvelope>),
+    Event(Box<SessionEventParams>),
 }
 
 impl Recording {
@@ -124,13 +124,10 @@ impl Recording {
     /// edits' cards had it: the text before the first and after the last.
     pub fn changes(&self) -> Vec<RecordedChange> {
         let mut changes = BTreeMap::<PathBuf, RecordedChange>::new();
-        let diffs = self
-            .events
-            .iter()
-            .filter_map(|event| match &event.params.event {
-                SessionEvent::ToolCall(call) => call.content.as_ref(),
-                _ => None,
-            });
+        let diffs = self.events.iter().filter_map(|event| match &event.event {
+            SessionEvent::ToolCall(call) => call.content.as_ref(),
+            _ => None,
+        });
         for content in diffs.flatten() {
             let ToolContent::Diff {
                 path,
@@ -207,10 +204,10 @@ impl FakeDaemon {
             let events = recording
                 .events
                 .iter()
-                .filter(|event| event.params.session.as_str() == recorded.id);
+                .filter(|event| event.session.as_str() == recorded.id);
             for event in events {
                 session.publish_with(
-                    event.params.event.clone(),
+                    event.event.clone(),
                     Stamp::Recorded(event.at, event.notification.clone()),
                     event.origin.clone(),
                     event.about.clone(),
@@ -251,13 +248,9 @@ impl Recorder {
         let session = methods::SessionId::new(session);
         let thread = std::thread::spawn(move || {
             runtime().block_on(async move {
-                let (client, notifications, hello) = connect(&home).await?;
-                let mut notifications = notifications.with_session_event_envelopes();
+                let (client, mut notifications, hello) = connect(&home).await?;
                 let observed = client
-                    .request::<methods::SessionObserve>(&SessionObserveParams {
-                        session: session.clone(),
-                        after: None,
-                    })
+                    .request::<methods::SessionObserve>(&SessionObserveParams::new(session.clone()))
                     .await
                     .map_err(|error| format!("following {session}: {error}"))?;
                 let _ = ready.send(());
@@ -353,7 +346,7 @@ async fn connect(
 async fn follow_turn(
     notifications: &mut rho_protocol::Notifications,
     session: &methods::SessionId,
-) -> Result<(RecordedTurn, Vec<SessionEventEnvelope>), String> {
+) -> Result<(RecordedTurn, Vec<SessionEventParams>), String> {
     let mut events = Vec::new();
     let (mut began, mut ended) = (None, None);
     let (mut idle, mut titled) = (false, false);
@@ -371,13 +364,13 @@ async fn follow_turn(
             }
             return Err("the daemon closed the connection mid-turn".to_owned());
         };
-        let DaemonNotification::SessionEventEnvelope(envelope) = notification else {
+        let DaemonNotification::SessionEvent(envelope) = notification else {
             continue;
         };
-        if envelope.params.session != *session {
+        if envelope.session != *session {
             continue;
         }
-        match &envelope.params.event {
+        match &envelope.event {
             SessionEvent::State {
                 state: JobState::Running,
                 ..

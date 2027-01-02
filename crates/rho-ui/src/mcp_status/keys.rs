@@ -83,7 +83,7 @@ impl McpStatus {
             .servers
             .iter()
             .flat_map(|server| {
-                let identity = &server.server.identity;
+                let identity = &server.identity;
                 server
                     .missing_secrets
                     .iter()

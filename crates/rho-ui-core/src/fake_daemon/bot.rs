@@ -6,15 +6,15 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
-    Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
-    BotChannelDefaultModeParams, BotChannelLeadParams, BotChannelLeadResponse,
-    BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelShellAccessParams,
-    BotChannelShellAccessResponse, BotChannelWebAccessParams, BotChannelWorkApprovalParams,
-    BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord,
-    BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder, BotGetParams, BotId,
-    BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval, BotRemovalParams,
-    BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse, BotState,
-    BotVisibleChannel, BotWatch, BotWorkApproval, DaemonIdentity, ErrorCode, RpcError, SessionId,
+    Bot, BotAccount, BotAddParams, BotApprovalSetting, BotChangeResponse, BotChannel,
+    BotChannelApprovalParams, BotChannelCanReadParams, BotChannelDefaultModeParams,
+    BotChannelLeadParams, BotChannelLeadResponse, BotChannelLevelParams, BotChannelOpenResponse,
+    BotChannelParams, BotChannelShellAccessParams, BotChannelShellAccessResponse,
+    BotChannelWebAccessParams, BotChannelWritersResponse, BotChannelsParams, BotChannelsResponse,
+    BotConnection, BotDiscord, BotDiscordAddParams, BotDiscordRemoveParams, BotEntry, BotFolder,
+    BotGetParams, BotId, BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval,
+    BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse,
+    BotState, BotVisibleChannel, BotWatch, DaemonIdentity, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -206,8 +206,8 @@ impl FakeBot {
     /// client read it.
     fn set_approval(
         &self,
-        params: &BotChannelWorkApprovalParams,
-        of: impl FnOnce(&mut BotChannel) -> Option<&mut BotWorkApproval>,
+        params: &BotChannelApprovalParams,
+        of: impl FnOnce(&mut BotChannel) -> Option<&mut BotApprovalSetting>,
     ) -> Result<BotChangeResponse, RpcError> {
         self.change(Some(&params.bot_id), &params.channel, |channel| {
             let approval = of(channel)
@@ -611,7 +611,7 @@ impl BotService for Fake {
 
     async fn set_work_approval(
         &self,
-        params: BotChannelWorkApprovalParams,
+        params: BotChannelApprovalParams,
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         self.lock()
@@ -621,7 +621,7 @@ impl BotService for Fake {
 
     async fn set_post_approval(
         &self,
-        params: BotChannelWorkApprovalParams,
+        params: BotChannelApprovalParams,
     ) -> Result<BotChangeResponse, RpcError> {
         self.bot_call().await?;
         self.lock()

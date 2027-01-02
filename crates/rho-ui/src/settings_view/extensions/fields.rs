@@ -113,7 +113,6 @@ struct Editor {
 impl Editor {
     fn save(&self, key: &str, value: Option<Value>, cx: &mut App) {
         let params = Setting::new(
-            self.target.spot.workspace.clone(),
             self.id.clone(),
             self.revision.clone(),
             key.to_owned(),

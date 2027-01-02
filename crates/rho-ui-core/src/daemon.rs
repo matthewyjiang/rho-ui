@@ -42,18 +42,17 @@ use rho_protocol::{
     methods, BotState, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo,
     ConfigGetParams, ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams,
     ConfigSetParams, ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork,
-    DetachReason, ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession,
-    IdempotencyKey, IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt,
-    MachineStarter, ModelListParams, ModelListRefresh, Notifications, ParseError,
-    RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
-    SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
-    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
-    SessionCancelQuery, SessionChange, SessionConfigureParams, SessionDeleteParams,
+    DetachReason, ErrorCode, FrameError, HelloResponse, HolderRemoteSession, IdempotencyKey,
+    IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
+    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
+    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
+    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
-    SessionPromptParams, SessionPromptQuery, SessionRenameParams, SessionStartedInheritParams,
-    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
-    SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionObserveParams, SessionOwnedParams, SessionPromptParams, SessionPromptQuery,
+    SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
+    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
+    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -1135,7 +1134,7 @@ impl DaemonEvents {
                 }
             };
             match notification {
-                DaemonNotification::SessionEventEnvelope(envelope) => {
+                DaemonNotification::SessionEvent(envelope) => {
                     let (session, update) = SessionUpdate::from_wire(envelope);
                     return Some(DaemonEvent::Update { session, update });
                 }
@@ -1319,10 +1318,11 @@ impl Machine {
     /// As [`crate::host::served_machine_info`]'s.
     pub(crate) async fn unscripted(
         client: &Client,
+        hello: &HelloResponse,
         wire: Wire,
         limit: Duration,
     ) -> Result<Self, DaemonError> {
-        let info = crate::host::served_machine_info(client, limit).await?;
+        let info = crate::host::served_machine_info(client, hello, limit).await?;
         let (environment, home, paths) = info.map_or_else(
             || {
                 let paths = crate::HostPathStyle::Unknown;
@@ -1353,13 +1353,13 @@ impl Machine {
     ///
     /// Fails if the connection is gone, or the daemon doesn't say its
     /// machine within [`MACHINE_DEADLINE`].
-    async fn this_one(client: &Client) -> Result<Self, DaemonError> {
+    async fn this_one(client: &Client, hello: &HelloResponse) -> Result<Self, DaemonError> {
         // Windows has no login shell, and a program the Start menu starts
         // has the user's whole PATH already.
         let login = if cfg!(windows) {
             None
         } else {
-            match crate::host::served_machine_info(client, MACHINE_DEADLINE).await {
+            match crate::host::served_machine_info(client, hello, MACHINE_DEADLINE).await {
                 Ok(info) => info,
                 // A daemon that can't say, as where a home isn't UTF-8,
                 // or that is stopping, which closes the connection next:
@@ -1501,19 +1501,13 @@ pub(crate) async fn handshake(
     where_: &str,
     reach: Reach,
 ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-    let (options, deadline) = match reach {
-        Reach::Local => (HandshakeOptions::default(), HANDSHAKE_DEADLINE),
-        Reach::Remote => (
-            HandshakeOptions::compressed().with_host_info(),
-            HANDSHAKE_DEADLINE,
-        ),
-        Reach::Bridge => (
-            HandshakeOptions::compressed().with_host_info(),
-            MACHINE_DEADLINE,
-        ),
+    let hello = hello.with_hooks_setting();
+    let (hello, deadline) = match reach {
+        Reach::Local => (hello, HANDSHAKE_DEADLINE),
+        Reach::Remote => (hello.compressed().with_host_info(), HANDSHAKE_DEADLINE),
+        Reach::Bridge => (hello.compressed().with_host_info(), MACHINE_DEADLINE),
     };
-    let options = options.with_hooks_setting();
-    let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
+    let (handshake, io) = Client::handshake_with_io(stream, hello);
     exec::spawn_io(io);
     match exec::within(deadline, handshake).await {
         Err(_) => Err(DaemonError::Unreachable(format!(
@@ -1551,7 +1545,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
                 }
                 Start::Never => platform::endpoint::connect_running(home, hello).await?,
             };
-            let machine = Machine::this_one(&client).await?;
+            let machine = Machine::this_one(&client, &hello).await?;
             (client, notifications, hello, machine)
         }
         #[cfg(local)]
@@ -1567,7 +1561,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
             let where_ = format!("at {}", socket.display());
             let (client, notifications, hello) =
                 handshake(stream, hello, &where_, Reach::Local).await?;
-            let machine = Machine::this_one(&client).await?;
+            let machine = Machine::this_one(&client, &hello).await?;
             (client, notifications, hello, machine)
         }
         #[cfg(ssh)]
@@ -1583,14 +1577,16 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         skew: hello.skew.map(|skew| skew.restart),
         home: machine.home,
         paths: machine.paths,
-        identity: client.daemon_identity().cloned(),
+        identity: hello.identity,
     };
     let (sender, changes) = mpsc::unbounded();
     let stalls = machine.link.as_ref().and_then(Link::stalls);
     let stalls = stalls.or_else(|| machine.wire.as_ref().and_then(Wire::stalls));
     let browser_watches = SharedRoutes::default();
     let client = Arc::new(client);
-    let host = info.serves_host().then(|| Host::new(&client));
+    let host = info
+        .serves_host()
+        .then(|| Host::new(&client, hello.host_info));
     let environment = Arc::new(machine.environment);
     let shells = host
         .clone()
@@ -1611,7 +1607,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
-        notifications: notifications.with_session_event_envelopes(),
+        notifications,
         job_changes: sender,
         browser_watches,
         stalls,
@@ -1914,17 +1910,16 @@ impl Daemon {
     pub async fn status(&self) -> Result<DaemonStatus, DaemonError> {
         let status = self
             .client
-            .request::<methods::StatusAnswered>(&StatusParams {})
+            .request::<methods::Status>(&StatusParams {})
             .await?;
-        let (clients, service, status) = (status.clients, status.service, status.status);
         Ok(DaemonStatus {
             in_progress: status.in_progress,
-            clients,
+            clients: status.clients,
             upgrade: status.upgrade.map(|upgrade| PendingUpgrade {
                 version: upgrade.version,
                 waiting_for: upgrade.waiting_for,
             }),
-            service,
+            service: status.service,
         })
     }
 
@@ -2144,37 +2139,19 @@ impl Daemon {
             .filter(|_| with.runtime == Runtime::Rho)
             .filter(|_| features.contains(&DaemonFeature::SetupModels))
             .map(|model| SetupModel::new(model.into_wire()));
-        let params = SessionNewParams {
-            cwd: cwd.to_path_buf(),
-            environment: self.session_environment(),
-            agent: agent.map(str::to_owned),
-            setup,
-            parent: None,
-            grant: None,
-            worktree: checkout == Checkout::NewWorktree,
-        };
-        let mode = with
+        let mut params = SessionNewParams::new(cwd.to_path_buf(), self.session_environment())
+            .agent(agent.map(str::to_owned))
+            .setup(setup)
+            .worktree(checkout == Checkout::NewWorktree)
+            .runtime(with.runtime.external().map(Runtime::to_wire));
+        params.permission_mode = with
             .mode
-            .filter(|_| features.contains(&DaemonFeature::NewSessionPermissionMode));
-        let runtime_options = match with.runtime.external() {
-            Some(_) if features.contains(&DaemonFeature::RuntimeOptions) => with.runtime_options,
-            _ => BTreeMap::new(),
-        };
-        // The plain request, unless there is another runtime or a mode to
-        // send: a daemon before rho 3.10 reads no query.
-        let response = if with.runtime.external().is_some() || mode.is_some() {
-            let mut query = SessionNewQuery::new(
-                params.clone(),
-                with.runtime.external().map(Runtime::to_wire),
-            );
-            query.permission_mode = mode.map(PermissionMode::to_wire);
-            query.runtime_options = runtime_options;
-            self.client
-                .request::<methods::SessionNewQueried>(&query)
-                .await?
-        } else {
-            self.client.request::<methods::SessionNew>(&params).await?
-        };
+            .filter(|_| features.contains(&DaemonFeature::NewSessionPermissionMode))
+            .map(PermissionMode::to_wire);
+        if with.runtime.external().is_some() && features.contains(&DaemonFeature::RuntimeOptions) {
+            params.runtime_options = with.runtime_options;
+        }
+        let response = self.client.request::<methods::SessionNew>(&params).await?;
         Ok(SessionSetup {
             id: response.session.into(),
             options: response.options,
@@ -2260,13 +2237,9 @@ impl Daemon {
         attendance: Attendance,
     ) -> Result<Attached, DaemonError> {
         let (after, entry, known) = Cursor::parts(after);
-        let params = SessionAttachParams {
-            session: id.to_wire(),
-            after,
-            environment: self.session_environment(),
-            setup: session_setup(),
-        };
-        let mut query = SessionAttachQuery::new(params)
+        let mut query = SessionAttachParams::new(id.to_wire(), self.session_environment())
+            .with_after(after)
+            .with_setup(session_setup())
             .with_window(window())
             .with_known_surfaces(known.iter().cloned());
         if attendance == Attendance::Nobody {
@@ -2278,7 +2251,7 @@ impl Daemon {
         if let Some(deferral) = self.deferral() {
             query = query.with_defer_tool_output(deferral);
         }
-        let attach = self.client.request::<methods::SessionAttachQueried>(&query);
+        let attach = self.client.request::<methods::SessionAttach>(&query);
         let (ended, answer) = futures::future::join(self.ended_background(id), attach).await;
         Ok(Attached {
             observed: false,
@@ -2314,11 +2287,8 @@ impl Daemon {
         after: Option<&Cursor>,
     ) -> Result<Attached, DaemonError> {
         let (after, entry, known) = Cursor::parts(after);
-        let params = SessionObserveParams {
-            session: id.to_wire(),
-            after,
-        };
-        let mut query = SessionObserveQuery::new(params)
+        let mut query = SessionObserveParams::new(id.to_wire())
+            .with_after(after)
             .with_window(window())
             .with_known_surfaces(known.iter().cloned());
         if let Some(entry) = entry {
@@ -2327,9 +2297,7 @@ impl Daemon {
         if let Some(deferral) = self.deferral() {
             query = query.with_defer_tool_output(deferral);
         }
-        let observe = self
-            .client
-            .request::<methods::SessionObserveQueried>(&query);
+        let observe = self.client.request::<methods::SessionObserve>(&query);
         let (ended, answer) = futures::future::join(self.ended_background(id), observe).await;
         Ok(Attached {
             observed: true,
@@ -2347,22 +2315,16 @@ impl Daemon {
     ///
     /// Fails if the session does not exist, or the connection is gone.
     pub async fn read_options(&self, id: &SessionId) -> Result<SessionOptions, DaemonError> {
-        let params = SessionObserveParams {
-            session: id.to_wire(),
-            after: None,
-        };
         // Nothing of the conversation is wanted: the window's least.
-        let mut query = SessionObserveQuery::new(params).with_window(ReplayWindow::new(0));
+        let mut query = SessionObserveParams::new(id.to_wire()).with_window(ReplayWindow::new(0));
         if let Some(deferral) = self.deferral() {
             query = query.with_defer_tool_output(deferral);
         }
-        let observe = self
-            .client
-            .request::<methods::SessionObserveQueried>(&query);
+        let observe = self.client.request::<methods::SessionObserve>(&query);
         let answer = observe.await?;
         // One the daemon has loaded is followed now.
         self.detach(id).await?;
-        Ok(SessionOptions::from_wire(&answer.response.options))
+        Ok(SessionOptions::from_wire(&answer.options))
     }
 
     /// What the daemon kept of session `id`'s ended background work, for
@@ -2562,15 +2524,9 @@ impl Daemon {
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn cancel(&self, id: &SessionId, turn: Option<&TurnId>) -> Result<(), DaemonError> {
-        let params = SessionCancelParams {
-            session: id.to_wire(),
-        };
-        let query = match turn {
-            Some(turn) => SessionCancelQuery::of_turn(params, turn.to_wire()),
-            None => params.into(),
-        };
+        let params = SessionCancelParams::new(id.to_wire()).of_turn(turn.map(TurnId::to_wire));
         self.client
-            .request::<methods::SessionCancelQueried>(&query)
+            .request::<methods::SessionCancel>(&params)
             .await?;
         Ok(())
     }
@@ -2612,11 +2568,11 @@ impl Daemon {
         request: InputId,
         answer: &Answer,
     ) -> Result<Answered, DaemonError> {
-        let params = SessionAnswerParams {
-            session: id.to_wire(),
-            request: rho_protocol::InputRequestId(request.0),
-            answer: answer.0.clone(),
-        };
+        let params = SessionAnswerParams::new(
+            id.to_wire(),
+            rho_protocol::InputRequestId(request.0),
+            answer.0.clone(),
+        );
         match self.client.request::<methods::SessionAnswer>(&params).await {
             Ok(_) => Ok(Answered::Taken),
             Err(error) if error.error_code() == Some(ErrorCode::InputNotOpen) => {

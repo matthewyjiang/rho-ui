@@ -23,11 +23,10 @@ use std::path::PathBuf;
 use rho_protocol::{
     ErrorCode, McpSecretDeleteParams, McpSecretKind, McpSecretSetParams, McpSecretSlot, RpcError,
     SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpMode, SessionMcpParams,
-    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpReloadAnswer, SessionMcpReloadOutcome,
-    SessionMcpReloadParams, SessionMcpResource, SessionMcpResourceContent,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpServerAnswer,
-    SessionMcpStatus,
+    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpMode, SessionMcpParams,
+    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpReloadOutcome, SessionMcpReloadParams,
+    SessionMcpReloadResponse, SessionMcpResource, SessionMcpResourceContent,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpStatus,
 };
 
 use super::{service::Fake, FakeDaemon, Script, State};
@@ -195,7 +194,7 @@ impl State {
     pub(super) fn mcp_inventory(
         &mut self,
         params: &SessionMcpParams,
-    ) -> Result<SessionMcpInventoryAnswer, RpcError> {
+    ) -> Result<SessionMcpInventory, RpcError> {
         self.session(&params.session)?;
         let connecting = self.mcp.startup == McpStartup::Connecting;
         // As rho words them: a failed server's error is in its detail too,
@@ -206,14 +205,11 @@ impl State {
                 .map(|&line| line.to_owned())
                 .chain(error.map(|error| format!("error: {error}")))
                 .collect();
-            SessionMcpServer {
-                identity: identity.to_owned(),
-                enabled: true,
-                status,
-                tool_count,
-                detail: detail.join("\n"),
-                error: error.map(str::to_owned),
-            }
+            let (identity, detail) = (identity.to_owned(), detail.join("\n"));
+            let mut server =
+                SessionMcpServer::new(identity, /*enabled*/ true, status, tool_count, detail);
+            server.error = error.map(str::to_owned);
+            server
         };
         let docs_up = server(
             MCP_DOCS,
@@ -249,7 +245,7 @@ impl State {
             )),
             McpStartup::Connecting | McpStartup::Done | McpStartup::NeedsLogin => None,
         };
-        let (docs, github) = match (self.mcp.startup, waits) {
+        let (docs, mut github) = match (self.mcp.startup, waits) {
             (McpStartup::Connecting, _) => (
                 server(
                     MCP_DOCS,
@@ -276,27 +272,22 @@ impl State {
                 ),
             ),
         };
-        let missing = if self.mcp.startup == McpStartup::NeedsKey {
+        github.missing_secrets = if self.mcp.startup == McpStartup::NeedsKey {
             vec![McpSecretSlot::new(McpSecretKind::Header, MCP_GITHUB_SECRET)]
         } else {
             Vec::new()
         };
-        let notes = SessionMcpServer {
-            identity: MCP_NOTES.to_owned(),
-            enabled: false,
-            status: SessionMcpStatus::Disabled,
-            tool_count: 0,
-            detail: "stdio · notes-mcp\nenabled = false".to_owned(),
-            error: None,
-        };
-        Ok(SessionMcpInventoryAnswer::new(
+        let notes = SessionMcpServer::new(
+            MCP_NOTES.to_owned(),
+            /*enabled*/ false,
+            SessionMcpStatus::Disabled,
+            /*tool_count*/ 0,
+            "stdio · notes-mcp\nenabled = false".to_owned(),
+        );
+        Ok(SessionMcpInventory::new(
             PathBuf::from("/home/me/.rho/config.toml"),
             SessionMcpMode::Native,
-            vec![
-                docs.into(),
-                SessionMcpServerAnswer::new(github, missing),
-                notes.into(),
-            ],
+            vec![docs, github, notes],
             connecting,
         ))
     }
@@ -309,7 +300,7 @@ impl State {
     pub(super) fn mcp_reload(
         &mut self,
         params: &SessionMcpReloadParams,
-    ) -> Result<SessionMcpReloadAnswer, RpcError> {
+    ) -> Result<SessionMcpReloadResponse, RpcError> {
         if self.session(&params.session)?.turn.is_some() {
             return Err(RpcError::new(
                 ErrorCode::SessionBusy,
@@ -345,7 +336,7 @@ impl State {
         let inventory = self.mcp_inventory(&SessionMcpParams {
             session: params.session.clone(),
         })?;
-        Ok(SessionMcpReloadAnswer::new(outcome, inventory))
+        Ok(SessionMcpReloadResponse::new(outcome, inventory))
     }
 
     /// `rho/session/mcp/catalog`: what the docs server offers.

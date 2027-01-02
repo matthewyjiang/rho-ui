@@ -479,7 +479,7 @@ pub(crate) async fn connect(
         let own = own().await?;
         let reached = through(own.socket.clone()).await.ok()?;
         // Without it, sessions need the script's environment.
-        reached.0.host_info()?;
+        reached.2.host_info.as_ref()?;
         Some((reached, own))
     };
     let reached = async {
@@ -491,7 +491,7 @@ pub(crate) async fn connect(
         // daemon, or says what is wrong.
         let mut setup = setup::run(&link, target.rho(), start).await?;
         let reached = through(setup.socket.clone()).await?;
-        if target.is_own() && reached.0.host_info().is_some() {
+        if target.is_own() && reached.2.host_info.is_some() {
             if let Some(own) = own().await {
                 setup.environment = own.environment;
             }
@@ -507,7 +507,7 @@ pub(crate) async fn connect(
         }
         reached => reached?,
     };
-    let environment = match client.host_info() {
+    let environment = match &hello.host_info {
         Some(info) if target.is_own() => {
             served_environment(setup.environment, info.login_environment.clone())
         }
@@ -516,9 +516,7 @@ pub(crate) async fn connect(
     let machine = Machine {
         environment,
         home: Some(setup.home),
-        paths: client
-            .host_info()
-            .map_or(crate::HostPathStyle::Unix, |info| info.paths),
+        paths: (hello.host_info.as_ref()).map_or(crate::HostPathStyle::Unix, |info| info.paths),
         link: Some(link),
         wire: None,
     };

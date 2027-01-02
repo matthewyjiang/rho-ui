@@ -1,16 +1,16 @@
-//! A write returns the complete inventory for the project it targeted.
+//! A write returns the complete inventory.
 use super::{Answer, Configured};
 use crate::machines::MachineId;
 use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString};
 use rho_ui_core::{Daemon, ExtensionsSetEnabledParams, ExtensionsSetSettingParams};
-use std::{collections::VecDeque, path::PathBuf};
+use std::collections::VecDeque;
 
 pub(crate) enum ExtensionChange {
     Idle,
     Saving(VecDeque<ExtensionWrite>),
     Refreshing(oneshot::Sender<()>),
-    Failed(Option<PathBuf>, SharedString),
+    Failed(SharedString),
 }
 
 pub(crate) enum ExtensionWrite {
@@ -67,22 +67,13 @@ impl Configured {
             let mut write = write;
             loop {
                 let mut applied = None;
-                let (workspace, result) = match write {
+                let result = match write {
                     ExtensionWrite::Apply(params, done) => {
                         applied = Some(done);
-                        (
-                            params.request.workspace.clone(),
-                            daemon.apply_extension(&params).await,
-                        )
+                        daemon.apply_extension(&params).await
                     }
-                    ExtensionWrite::Approval(params) => (
-                        params.workspace.clone(),
-                        daemon.set_extension_enabled(params).await,
-                    ),
-                    ExtensionWrite::Setting(params) => (
-                        params.workspace.clone(),
-                        daemon.set_extension_setting(params).await,
-                    ),
+                    ExtensionWrite::Approval(params) => daemon.set_extension_enabled(params).await,
+                    ExtensionWrite::Setting(params) => daemon.set_extension_setting(params).await,
                 };
                 let Ok(Some(next)) = this.update(cx, |this, cx| {
                     let entry = this
@@ -96,11 +87,7 @@ impl Configured {
                     entry.extension_change = ExtensionChange::Idle;
                     match result {
                         Ok(entries) if entry.asking.is_none() && entry.latest() == before => {
-                            if let Some(read) = entry
-                                .read
-                                .as_mut()
-                                .filter(|read| read.workspace == workspace)
-                            {
+                            if let Some(read) = &mut entry.read {
                                 read.extensions = Answer::Listed(entries);
                                 if let Some(done) = applied {
                                     let _ = done.send(());
@@ -111,17 +98,15 @@ impl Configured {
                         }
                         Err(error) => {
                             entry.extension_change =
-                                ExtensionChange::Failed(workspace, error.to_string().into());
+                                ExtensionChange::Failed(error.to_string().into());
                         }
                         Ok(_) => {
-                            if let Some(done) =
-                                applied.filter(|_| entry.last_asked() == Some(&workspace))
-                            {
+                            if let Some(done) = applied {
                                 entry.extension_change = ExtensionChange::Refreshing(done);
                             }
                         }
                     }
-                    // Recover the latest revisions after a refusal or a concurrent project read.
+                    // Recover the latest revisions after a refusal or a concurrent read.
                     this.reread(&machine, cx);
                     None
                 }) else {

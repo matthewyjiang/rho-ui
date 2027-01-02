@@ -2,7 +2,7 @@
 //! ([`crate::MessageQueue`]).
 
 use rho_protocol::{
-    methods, ContentBlock, QueueRemoval, SessionPromptAnswer, SessionPromptSentParams,
+    methods, ContentBlock, QueueRemoval, SessionPromptResponse, SessionPromptSentParams,
     SessionQueueMessageParams,
 };
 
@@ -29,8 +29,8 @@ pub enum Prompted {
 }
 
 impl Prompted {
-    pub(super) fn from_wire(answer: &SessionPromptAnswer) -> Self {
-        let turn = TurnId::from_wire(&answer.response.turn);
+    pub(super) fn from_wire(answer: &SessionPromptResponse) -> Self {
+        let turn = TurnId::from_wire(&answer.turn);
         if answer.queued {
             Self::Queued(turn)
         } else {

@@ -22,8 +22,8 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, Pixels, SharedString, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    BackgroundKind, BackgroundStatus, BackgroundWork, Daemon, DaemonError, ListedProcess,
-    LogChange, ProcessLog, ProcessOutput, ProcessOutputParams, SessionId, SessionProcessesAnswer,
+    BackgroundKind, BackgroundStatus, BackgroundWork, Daemon, DaemonError, LogChange, ProcessLog,
+    ProcessOutput, ProcessOutputParams, SessionId, SessionProcess, SessionProcessesResponse,
 };
 
 use super::is_live;
@@ -89,7 +89,7 @@ pub(crate) struct Processes {
     /// Each process the daemon listed, by ID, as it last said. Kept after
     /// it leaves the list, so an ended row still has its name and command; it
     /// holds no more than the processes the session ran.
-    known: HashMap<String, ListedProcess>,
+    known: HashMap<String, SessionProcess>,
     /// The session's processes and their status, as its background list
     /// last had them.
     listed: Vec<(String, BackgroundStatus)>,
@@ -155,7 +155,7 @@ impl Processes {
     }
 
     /// Process `id` as the daemon last read it, if it did.
-    pub(crate) fn process(&self, id: &str) -> Option<&ListedProcess> {
+    pub(crate) fn process(&self, id: &str) -> Option<&SessionProcess> {
         self.known.get(id)
     }
 
@@ -322,7 +322,7 @@ impl Processes {
     fn answered(
         &mut self,
         read: Read,
-        answer: Result<SessionProcessesAnswer, DaemonError>,
+        answer: Result<SessionProcessesResponse, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) -> Duration {
         let mut changed = false;
@@ -338,7 +338,7 @@ impl Processes {
                 if let Some(followed) = followed {
                     if let Some(output) = answer.output {
                         let process = output.process.clone();
-                        changed |= show(followed, output.into(), cx);
+                        changed |= show(followed, output, cx);
                         changed |= self.learn([process]);
                     } else {
                         followed.done = Some(Done::Gone);
@@ -363,11 +363,11 @@ impl Processes {
 
     /// Keeps what the daemon said of `processes`; returns whether it said
     /// anything new.
-    fn learn(&mut self, processes: impl IntoIterator<Item = ListedProcess>) -> bool {
+    fn learn(&mut self, processes: impl IntoIterator<Item = SessionProcess>) -> bool {
         let mut changed = false;
         for process in processes {
-            changed |= self.known.get(&process.process.id) != Some(&process);
-            self.known.insert(process.process.id.clone(), process);
+            changed |= self.known.get(&process.id) != Some(&process);
+            self.known.insert(process.id.clone(), process);
         }
         changed
     }
