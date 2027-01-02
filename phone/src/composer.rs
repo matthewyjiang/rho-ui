@@ -12,8 +12,11 @@ pub(crate) const DOUBLE_TAP: Duration = Duration::from_millis(300);
 #[derive(Clone, Copy)]
 pub(super) struct EditorHeight(pub Signal<Points>);
 
+/// The room over and under its name grows with the words, until they need the
+/// page for themselves.
 pub(super) fn header_height() -> Points {
-    px(48.).max(px(40.) * font_scale())
+    let scale = font_scale();
+    (px(20.) * scale + px(28.) * scale.clamp(1., 1.6)).max(px(40.) * scale)
 }
 
 // Decide from the room before layout: hiding the header changes the measured transcript.

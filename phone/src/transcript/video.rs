@@ -160,6 +160,19 @@ enum Failure {
     Refused(&'static str),
 }
 
+/// The clip at `path` from the session's folder, on a page of its own, where
+/// it plays at once.
+pub(crate) fn alone(open: Open, path: &str, height: Signal<Points>) -> impl IntoElement {
+    install(open);
+    let player = use_context::<Player>().expect("just installed");
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let raw = format!("```video\n{path}\n```");
+    dynamic(move || {
+        player.active.set(Some(Owner::current()));
+        offer(player, height, raw.clone(), name.clone())
+    })
+}
+
 fn offer(player: Player, height: Signal<Points>, raw: String, name: String) -> impl IntoElement {
     let id = Owner::current();
     let active = player.active;

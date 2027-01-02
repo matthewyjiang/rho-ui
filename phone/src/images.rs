@@ -1,7 +1,7 @@
 //! A mounted cell owns its thumbnail, and a small cache keeps the last ones for
 //! the next cell. Only the open viewer keeps a large image.
 
-use std::{cell::RefCell, collections::VecDeque, io::Cursor};
+use std::{cell::RefCell, collections::VecDeque, io::Cursor, rc::Rc};
 
 use ::image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use nsh_base::{button, theme};
@@ -10,7 +10,8 @@ use nsh_core::{
     element::{ImageSrc, modal},
     prelude::*,
 };
-use rho_mobile_core::{ImageError, ImageRef, WorkStep};
+use rho_mobile_core::{Client, ImageError, ImageRef, WorkStep};
+use rho_ui_core::shared::Pasted;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
@@ -40,7 +41,44 @@ pub(crate) fn still(width: u32, height: u32, rgba: &[u8]) -> String {
 #[derive(Clone, Copy)]
 struct Gallery {
     open: Open,
-    shown: Signal<Option<ImageRef>>,
+    shown: Signal<Option<Picture>>,
+}
+
+/// A picture to fetch: one a row shows, or one the list of things shared has
+/// of a message that may not be loaded.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Picture {
+    Ref(ImageRef),
+    Pasted(Pasted),
+}
+
+impl From<ImageRef> for Picture {
+    fn from(image: ImageRef) -> Self {
+        Self::Ref(image)
+    }
+}
+
+impl Picture {
+    async fn fetch(
+        self,
+        client: &Client,
+        machine: &str,
+        session: &str,
+    ) -> Result<Vec<u8>, ImageError> {
+        match self {
+            Self::Ref(image) => client.image(machine, session, image).await,
+            Self::Pasted(pasted) => client.shared_picture(machine, session, &pasted).await,
+        }
+    }
+}
+
+/// How a picture stands on a page. The viewer's has none.
+pub(crate) struct Place {
+    pub(crate) label: String,
+    /// It fills its place, whatever its own shape.
+    pub(crate) fills: bool,
+    /// What holding it does, where no message around it says so.
+    pub(crate) held: Option<Rc<dyn Fn()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,24 +144,24 @@ impl Attached {
 /// A held picture is known by its bytes, so the one just sent is the one its
 /// saved message shows. A file is what it was when its message named it.
 #[derive(PartialEq)]
-struct Key(Option<(String, String)>, ImageRef);
+struct Key(Option<(String, String)>, Picture);
 
 impl Key {
     fn held((bytes, hash): (u64, u64)) -> Self {
         Self(
             None,
-            ImageRef::Held {
+            Picture::Ref(ImageRef::Held {
                 entry: 0,
                 index: 0,
                 bytes,
                 hash,
-            },
+            }),
         )
     }
 
-    fn new(open: Open, source: &ImageRef) -> Self {
+    fn new(open: Open, source: &Picture) -> Self {
         match source {
-            ImageRef::Held { bytes, hash, .. } => Self::held((*bytes, *hash)),
+            Picture::Ref(ImageRef::Held { bytes, hash, .. }) => Self::held((*bytes, *hash)),
             other => Self(Some(open.target.get_untracked()), other.clone()),
         }
     }
@@ -178,7 +216,8 @@ impl Pictures {
         CACHE.with_borrow_mut(|cache| {
             cache.0.retain(|(Key(session, source), _)| {
                 session.as_ref() != Some(target)
-                    || matches!(source, ImageRef::File { entry, .. } if *entry < from)
+                    || matches!(source, Picture::Pasted(_))
+                    || matches!(source, Picture::Ref(ImageRef::File { entry, .. }) if *entry < from)
             });
         });
         self.cut.update(|cut| *cut = (cut.0 + 1, from));
@@ -199,7 +238,7 @@ impl Pictures {
 
 type Preview = Signal<Option<Result<Thumbnail, ImageError>>>;
 
-fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
+fn preview(gallery: Gallery, source: Picture, cacheable: bool) -> Preview {
     let loaded = signal(None);
     effect(move || {
         if loaded.get().is_some() {
@@ -222,7 +261,7 @@ fn preview(gallery: Gallery, source: ImageRef, cacheable: bool) -> Preview {
             let key = Key::new(gallery.open, &source);
             let result = async {
                 let permit = FETCH.acquire().await.expect("never closed");
-                let bytes = client.image(&machine, &session, source).await?;
+                let bytes = source.fetch(&client, &machine, &session).await?;
                 decode(permit, bytes, thumbnail).await
             }
             .await;
@@ -247,9 +286,11 @@ pub(crate) fn markdown(doc: nsh_base::TextViewElement) -> nsh_base::TextViewElem
         .pictures
         .revision(entry.unwrap_or_default())
         .get();
-    let picture = move |src: &str| ImageRef::File {
-        entry: entry.unwrap_or_default(),
-        src: src.into(),
+    let picture = move |src: &str| {
+        Picture::Ref(ImageRef::File {
+            entry: entry.unwrap_or_default(),
+            src: src.into(),
+        })
     };
     let owner = Owner::current();
     let previews = stored(std::collections::HashMap::<String, Preview>::new());
@@ -410,7 +451,7 @@ pub(crate) fn viewer(open: Open) -> impl IntoElement {
                 view()
                     .flex_1()
                     .bg(AdaptiveColor::rgb(0x111215, 0x111215))
-                    .child(pixels(gallery, source, None, px(11.)))
+                    .child(pixels(gallery, source, None, false, None, px(11.)))
                     .child(
                         button()
                             .absolute()
@@ -464,7 +505,21 @@ fn tile_group(images: Vec<ImageRef>, mine: bool, radius: Points) -> impl IntoEle
         } else {
             frame.items_start()
         };
-        frame.child(pixels(gallery, source, Some((i + 1, count)), radius))
+        let place = Place {
+            label: format!("Image {}", i + 1),
+            fills: false,
+            held: None,
+        };
+        let alone = count == 1;
+        let mark = (i == 0).then(use_context::<crate::bot_chat::PictureMark>);
+        frame.child(pixels(
+            gallery,
+            source.into(),
+            Some(place),
+            alone,
+            mark.flatten(),
+            radius,
+        ))
     };
     let mut images = images.into_iter().enumerate();
     let mut group = view()
@@ -510,17 +565,18 @@ impl From<Result<Thumbnail, ImageError>> for Tile {
 
 fn pixels(
     gallery: Gallery,
-    picture: ImageRef,
-    tile: Option<(usize, usize)>,
+    picture: Picture,
+    place: Option<Place>,
+    single: bool,
+    mark: Option<crate::bot_chat::PictureMark>,
     radius: Points,
 ) -> impl IntoElement {
     let hold = use_context::<crate::bot_chat::actions::Hold>();
     let client = use_context::<Live>().unwrap().client;
     let shown = signal(Tile::Loading { aspect: None });
     let source = picture.clone();
-    let mark =
-        use_context::<crate::bot_chat::PictureMark>().filter(|_| tile.is_some_and(|(i, _)| i == 1));
-    let full = tile.is_none();
+    let full = place.is_none();
+    let fills = place.as_ref().is_some_and(|place| place.fills);
     let owner = Owner::current();
     let waits = signal(false);
     let load = move || {
@@ -532,7 +588,10 @@ fn pixels(
         let source = source.clone();
         let (machine, session) = gallery.open.target.get_untracked();
         let client = client.get_untracked();
-        let held = client.held_image(&machine, &session, &source);
+        let held = match &source {
+            Picture::Ref(image) => client.held_image(&machine, &session, image),
+            Picture::Pasted(_) => None,
+        };
         shown.set(Tile::Loading {
             aspect: held.as_ref().and_then(|bytes| aspect(bytes.as_ref().ok()?)),
         });
@@ -552,7 +611,7 @@ fn pixels(
                     let permit = FETCH.acquire().await.expect("never closed");
                     let bytes = match held {
                         Some(bytes) => bytes?,
-                        None => client.image(&machine, &session, source).await?,
+                        None => source.fetch(&client, &machine, &session).await?,
                     };
                     if full {
                         return decode(permit, bytes, |picture| {
@@ -584,10 +643,9 @@ fn pixels(
             }
         }
     });
-    let single = tile.is_some_and(|(_, count)| count == 1);
     // A lone picture, or a tall one, keeps its shape. Others fill their tile.
     let frame = move |aspect: Option<f32>| match aspect {
-        Some(aspect) if single || aspect < 1.0 => view()
+        Some(aspect) if !fills && (single || aspect < 1.0) => view()
             .h_full()
             .min_w(px(44.))
             .min_h(px(44.))
@@ -647,15 +705,20 @@ fn pixels(
             )
             .into_element(),
         Tile::Shown { src, aspect } => {
-            let position = tile.unwrap().0;
+            let place = place.as_ref().expect("only the viewer has none");
+            let held = place.held.clone();
             let show = picture.clone();
             let tile = button()
                 .rounded(radius)
                 .overflow_hidden()
-                .accessibility_label(format!("Image {position}"))
+                .accessibility_label(place.label.clone())
                 .on_press(move || {
                     dismiss_keyboard();
                     gallery.shown.set(Some(show.clone()));
+                })
+                .when_some(place.held.clone(), |tile, held| {
+                    tile.accessibility_actions(crate::shared::actions)
+                        .on_accessibility_action(move |_: &str| held())
                 })
                 .when_some(hold, |tile, hold| {
                     tile.on_press_down(move || hold.press(true))
@@ -667,6 +730,7 @@ fn pixels(
                         view()
                             .size_full()
                             .when_some(hold, |b, h| b.on_long_press(move || h.show()))
+                            .when_some(held, |b, held| b.on_long_press(move || held()))
                             .child(image(src).size_full()),
                     ),
                 )
@@ -674,6 +738,22 @@ fn pixels(
                 .into_element()
         }
     })
+}
+
+/// `picture` filling its place, which opens it in the viewer.
+pub(crate) fn filling(
+    picture: Picture,
+    label: String,
+    held: impl Fn() + 'static,
+    radius: Points,
+) -> impl IntoElement {
+    let gallery = use_context::<Gallery>().expect("a viewer around it");
+    let place = Place {
+        label,
+        fills: true,
+        held: Some(Rc::new(held)),
+    };
+    pixels(gallery, picture, Some(place), false, None, radius)
 }
 
 static FETCH: Semaphore = Semaphore::const_new(2);

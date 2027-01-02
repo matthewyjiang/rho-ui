@@ -85,6 +85,19 @@ impl Location {
     }
 }
 
+impl From<&Location> for rho_protocol::SearchLocation {
+    fn from(location: &Location) -> Self {
+        match location {
+            Location::Message(id) => Self::Message {
+                id: rho_protocol::MessageId::new(id.as_str()),
+            },
+            Location::ToolCall(id) => Self::ToolCall {
+                id: rho_protocol::ToolCallId::new(id.as_str()),
+            },
+        }
+    }
+}
+
 impl Excerpt {
     fn from_wire(excerpt: rho_protocol::SearchExcerpt) -> Self {
         let role = match excerpt.role {

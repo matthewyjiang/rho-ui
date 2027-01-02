@@ -789,6 +789,7 @@ fn messages(
         .children(main.then(|| jump(open, handle, show_arrow)))
         .child(crate::panel(showing, "Work", details))
         .child(conversation.sheet())
+        .children(main.then(|| crate::shared::sheet_of(open, search)))
 }
 
 fn history_failure(retry: impl Fn() + 'static) -> impl IntoElement {

@@ -10,7 +10,7 @@ mod lines;
 
 use std::{
     collections::{HashMap, HashSet},
-    rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -26,10 +26,11 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, Pixels, SharedString, Subscription, Task, WeakEntity,
     Window,
 };
+use rho_ui_core::shared::lines::{lines, Item, Kind, Line, Shown};
 use rho_ui_core::shared::{Pasted, Shared, SharedKey, SharedList, Synced, UnreadMessages, Voice};
 use web_time::Instant;
 
-use self::lines::{Item, Kind, Line, RowId, Shown, Way};
+use self::lines::{RowId, Way};
 use super::{PanelLayout, RightPanel, Surface, Tab, TabKey, TabLinks};
 use crate::{
     attachments::Preview,
@@ -298,7 +299,7 @@ impl SharedSurface {
             .map(|pr| {
                 let id = pr.id.clone();
                 let url = String::new();
-                (Shared::PullRequest { id, url }.key(), Rc::new(pr))
+                (Shared::PullRequest { id, url }.key(), Arc::new(pr))
             })
             .collect();
         let items: Vec<Item> = self
@@ -310,7 +311,7 @@ impl SharedSurface {
                 Item {
                     pull_request: known.get(&key).cloned(),
                     key,
-                    shared: Rc::new(item.clone()),
+                    shared: Arc::new(item.clone()),
                 }
             })
             .collect();
@@ -320,7 +321,7 @@ impl SharedSurface {
             columns: draw::columns(self.width, cx),
             open: &self.open,
         };
-        let mut lines = lines::lines(&items, &shown);
+        let mut lines = lines(&items, &shown);
         if self.list.earlier().is_some() {
             lines.push(Line::Older);
         }
@@ -338,7 +339,7 @@ impl SharedSurface {
             self.scroll.scroll_to(ListOffset::default());
         }
         self.lines = lines;
-        self.walked = self.lines.iter().flat_map(Line::rows).collect();
+        self.walked = self.lines.iter().flat_map(lines::rows).collect();
         self.cursor.follow(&self.walked);
     }
 
@@ -666,7 +667,10 @@ impl SharedSurface {
         let Some(at) = self.cursor.at() else {
             return;
         };
-        let line = self.lines.iter().position(|line| line.rows().contains(at));
+        let line = self
+            .lines
+            .iter()
+            .position(|line| lines::rows(line).contains(at));
         match line {
             // With the heading over it.
             Some(1) => self.scroll.scroll_to(ListOffset::default()),

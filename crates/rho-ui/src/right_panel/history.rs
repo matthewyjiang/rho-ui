@@ -36,8 +36,6 @@ use crate::previews;
 use crate::scroll_keys;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::sidebar::SidebarView;
-
-use crate::time;
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 use crate::updates::UpdateRho;
 use crate::words::counted;
@@ -698,7 +696,7 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
 }
 
 fn day_heading(day: chrono::NaiveDate, indent: usize, cx: &App) -> AnyElement {
-    let label = time::day_name(day, Local::now().date_naive());
+    let label = rho_ui_core::shared::lines::day_name(day, Local::now().date_naive());
     div()
         .pl(inset(indent, 1.))
         .pt_3()

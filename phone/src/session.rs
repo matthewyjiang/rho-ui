@@ -139,6 +139,8 @@ pub struct Open {
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
+    /// Whether the list of what was shared shows.
+    pub(crate) shared: Signal<bool>,
     /// The height of its message box on screen, which a notice stays above.
     pub(crate) message_box: Signal<Points>,
     /// The bot of a private chat, as the row it was opened from had it: its
@@ -196,6 +198,7 @@ impl Open {
             first: signal(0),
             chat_first: signal(0),
             details: signal(false),
+            shared: signal(false),
             message_box: signal(px(0.)),
             bot: signal(None),
             retry: signal(None),

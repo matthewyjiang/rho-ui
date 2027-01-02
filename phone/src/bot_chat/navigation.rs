@@ -40,7 +40,7 @@ impl Search {
         search
     }
 
-    pub(super) fn find(self, target: SearchLocation) {
+    pub(crate) fn find(self, target: SearchLocation) {
         self.state.set(Some(Step::Find(target)));
     }
 
