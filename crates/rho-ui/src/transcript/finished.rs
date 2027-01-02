@@ -176,8 +176,8 @@ impl Transcript {
             } else {
                 Working::Past
             };
-            if working == Working::Kept {
-                self.keep_steps(turn, cx);
+            if matches!(working, Working::Kept | Working::Past) {
+                self.keep_steps(turn, working, cx);
             }
             self.worked[turn] = working;
         }
@@ -201,7 +201,7 @@ impl Transcript {
                 continue;
             }
             if self.scroll.is_read(cx) {
-                self.keep_steps(turn, cx);
+                self.keep_steps(turn, Working::Kept, cx);
             }
             self.worked[turn] = Working::Kept;
             self.remeasure(self.timeline.turn_rows(turn), cx);
@@ -215,19 +215,35 @@ impl Transcript {
             .is_some_and(|rows| rows.len() == 1 && self.has_summary(rows.start))
     }
 
-    /// A running row begins with a summary. Once that line belongs to the
-    /// prompt instead, the same step is one line nearer the top of the row.
-    fn keep_steps(&self, turn: usize, cx: &mut App) {
+    /// If the top item loses its summary, hold the first step below it,
+    /// or the following answer when the whole row folds away.
+    fn keep_steps(&self, turn: usize, working: Working, cx: &mut App) {
         let top = self.scroll.top(cx);
-        if let Some(place) = self.items.borrow().locate(top.item_ix) {
-            if self.timeline.turn_of(place.row) == Some(turn)
-                && self.has_summary(place.row)
-                && self.steps[place.row].is_open()
-            {
-                let down = cx.theme().font_size * work::ICON_REMS - top.offset_in_item;
-                self.scroll.put(top.item_ix, down, cx);
-            }
+        if let Some(down) = self.after_summary(turn, top.item_ix, -top.offset_in_item, working, cx)
+        {
+            self.scroll.put(top.item_ix, down, cx);
         }
+    }
+
+    /// Where the same item starts after the turn takes over its summary.
+    pub(super) fn after_summary(
+        &self,
+        turn: usize,
+        item: usize,
+        down: Pixels,
+        working: Working,
+        cx: &App,
+    ) -> Option<Pixels> {
+        let row = self.items.borrow().locate(item)?.row;
+        if self.timeline.turn_of(row) != Some(turn) || !self.has_summary(row) {
+            return None;
+        }
+        if working == Working::Past {
+            return Some(self.scroll.down(item + 1, cx));
+        }
+        self.steps[row]
+            .is_open()
+            .then(|| down + cx.theme().font_size * work::ICON_REMS)
     }
 
     pub(super) fn has_summary(&self, row: usize) -> bool {

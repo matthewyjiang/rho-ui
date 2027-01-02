@@ -174,6 +174,10 @@ impl Transcript {
         let joined = joined_turn.map_or(first, |joined| self.timeline.turn_rows(joined));
         self.remeasure(joined, cx);
         if let Some((item, down)) = read {
+            let down = joined_turn
+                .filter(|&turn| self.worked[turn] == Working::Kept)
+                .and_then(|turn| self.after_summary(turn, item, down, Working::Kept, cx))
+                .unwrap_or(down);
             self.scroll.keep(item, down, cx);
         }
         // Laid out anew, the older-history row asks for the next page once
