@@ -53,21 +53,22 @@ impl Fit {
     pub(crate) fn of(info: &DaemonInfo) -> Self {
         match info.skew() {
             None => Self::Fits,
-            Some(_) => Self::of_another_build(info.version()),
+            Some(_) => Self::of_another_build(info.version(), needed()),
         }
     }
 
-    /// Of another build, which says it is Rho `version`. Compared by
+    /// Of another build, which says it is Rho `version`, for a rho-ui that
+    /// needs `needed`. Compared by
     /// semver's precedence: a prerelease is older than its release and newer
     /// than the release before, and a build suffix (`+abc`) doesn't count.
-    fn of_another_build(version: &str) -> Self {
+    fn of_another_build(version: &str, needed: &Version) -> Self {
         let Ok(version) = Version::parse(version) else {
             return Self::Unordered;
         };
-        match version.cmp_precedence(&NEEDED) {
+        match version.cmp_precedence(needed) {
             Ordering::Less => Self::Older,
             Ordering::Equal => Self::Unordered,
-            Ordering::Greater if version.major == NEEDED.major => Self::Fits,
+            Ordering::Greater if version.major == needed.major => Self::Fits,
             Ordering::Greater => Self::NewerMajor,
         }
     }
@@ -81,24 +82,26 @@ mod tests {
     /// word, whatever suffix it carries.
     #[test]
     fn another_build_is_ordered_by_its_version() {
-        let Version {
-            major,
-            minor,
-            patch,
-            ..
-        } = *needed();
-        for (version, fit) in [
-            (format!("{major}.{minor}.{}", patch + 1), Fit::Fits),
-            (format!("{major}.{}.0", minor + 1), Fit::Fits),
-            (format!("{major}.{}.0-rc.1", minor + 1), Fit::Fits),
-            (format!("{}.0.0", major + 1), Fit::NewerMajor),
-            (format!("{major}.{minor}.{patch}-rc.1"), Fit::Older),
-            (format!("{}.99.0", major - 1), Fit::Older),
-            (format!("{major}.{minor}.{patch}"), Fit::Unordered),
-            (format!("{major}.{minor}.{patch}+abc"), Fit::Unordered),
-            ("dev".to_owned(), Fit::Unordered),
+        for (needed, version, fit) in [
+            ("3.46.0", "3.46.1", Fit::Fits),
+            ("3.46.0", "3.47.0", Fit::Fits),
+            ("3.46.0", "3.47.0-rc.1", Fit::Fits),
+            ("3.46.0", "4.0.0-beta.1", Fit::NewerMajor),
+            ("3.46.0", "3.46.0-rc.1", Fit::Older),
+            ("3.46.0", "2.99.0", Fit::Older),
+            ("3.46.0", "3.46.0", Fit::Unordered),
+            ("3.46.0", "3.46.0+abc", Fit::Unordered),
+            ("3.46.0", "dev", Fit::Unordered),
+            ("4.0.0-beta.1", "4.0.0-beta.2", Fit::Fits),
+            ("4.0.0-beta.1", "4.0.0", Fit::Fits),
+            ("4.0.0-beta.1", "3.46.0", Fit::Older),
         ] {
-            assert_eq!(Fit::of_another_build(&version), fit, "Rho {version}");
+            let needed = Version::parse(needed).expect("a version");
+            assert_eq!(
+                Fit::of_another_build(version, &needed),
+                fit,
+                "Rho {version}, needing {needed}"
+            );
         }
     }
 }
