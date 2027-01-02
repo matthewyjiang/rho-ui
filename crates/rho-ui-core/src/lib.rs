@@ -52,6 +52,7 @@ mod prompt;
 mod queue;
 #[cfg(local)]
 pub mod release;
+mod rereading;
 mod rho_install;
 mod runtime;
 #[cfg(feature = "scaling")]
@@ -171,13 +172,17 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
-pub use pr_set::{found_pr, marking_prs, same_pr, set_prs, PrFrom, PrKey, SetPr};
+pub use pr_set::{
+    branches, found_pr, is_looking, marking_prs, same_pr, set_prs, still_looking, PrFrom, PrKey,
+    SetPr,
+};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 pub use queue::{MessageQueue, QueuedMessage};
+pub use rereading::{pull_requests_every, rest_after, PULL_REQUESTS_EVERY, REREAD};
 pub use rho_install::{
     check_switch_through_bridge, check_through_bridge, update_through_bridge, DaemonUpdate,
     RhoCheck, RhoInstall, RhoSwitch, Unscripted, Update, UpdateProgress,

@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started, StreamPart},
-    DaemonId, DaemonIdentity, JobFeed, NewSessionMark, PromptedBy, SessionId,
+    DaemonId, DaemonIdentity, JobFeed, NewSessionMark, PromptedBy, SessionId, REREAD,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
     menu_labels, page_update, restore, says, Harness, Machines,
 };
 use crate::{
-    app::{RELIST, REREAD},
+    app::RELIST,
     machines::{MachineId, SessionKey},
     store::StateDb,
 };

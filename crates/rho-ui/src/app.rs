@@ -56,8 +56,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    folders, server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon,
-    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
+    folders, rest_after, server, Attached, BotState, Child, Circumstances, ConnectionFailure,
+    Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonStatus,
     DaemonTarget, Detached, Job, Jobs, Kind, PendingUpgrade, Prompt, Runs, Runtime, ServiceState,
     Session, SessionId, SessionListing, Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT,
     RESTART_DEADLINE,
@@ -96,9 +96,9 @@ pub(crate) mod views;
 
 use attention::Attention;
 use drafts::{Drafts, Origin};
-use relist::{relist_after, rest_after, Missing};
 #[cfg(test)]
-pub(crate) use relist::{RELIST, REREAD};
+pub(crate) use relist::RELIST;
+use relist::{relist_after, Missing};
 
 use self::link::Redialing;
 use crate::machines::{token::GoneBy, RemoteMachine};

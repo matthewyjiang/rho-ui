@@ -22,6 +22,8 @@ use rho_protocol::{
     JobListResponse, JobSummary, ListedSessionBackground, SessionBackgroundListParams,
 };
 
+use web_time::Instant;
+
 use super::{Daemon, DaemonError};
 use crate::jobs::{activity, awaiting, Jobs};
 
@@ -92,6 +94,7 @@ impl Daemon {
             source,
             background: Vec::new(),
             stale: true,
+            awaited: AwaitedRead::default(),
         })
     }
 
@@ -125,6 +128,24 @@ pub struct JobFeed {
     /// Whether the next [`Self::refresh`] has something to read: the
     /// background work, and from a daemon that pushes nothing the list too.
     stale: bool,
+    awaited: AwaitedRead,
+}
+
+/// When the background work a session waits on is read again. The jobs'
+/// changes don't put it off: on a busy machine they come more often than it
+/// is due.
+#[derive(Debug, Default)]
+struct AwaitedRead {
+    due: Option<Instant>,
+}
+
+impl AwaitedRead {
+    /// How long after `now` it is due, `wait` after it was first asked for;
+    /// never while there is no `wait`.
+    fn due_in(&mut self, wait: Option<Duration>, now: Instant) -> Option<Duration> {
+        self.due = wait.map(|wait| self.due.unwrap_or(now + wait));
+        self.due.map(|due| due.saturating_duration_since(now))
+    }
 }
 
 /// How a [`JobFeed`] keeps its list current.
@@ -191,13 +212,15 @@ impl JobFeed {
     /// as the saved sessions it lists again when the jobs change. A failed
     /// refresh counts as a failed read whatever `read` says.
     /// [`Self::POLL`] alone after a failed read or from a daemon that
-    /// pushes nothing; else the next change, or [`Self::AWAITED_POLL`]
-    /// first while a session [`Self::awaits_background`].
-    pub fn next_wait<T, E>(&self, read: &Result<T, E>) -> FeedWait {
+    /// pushes nothing; else the next change, or what is left of
+    /// [`Self::AWAITED_POLL`] first while a session
+    /// [`Self::awaits_background`]. `now` is the caller's clock.
+    pub fn next_wait<T, E>(&mut self, read: &Result<T, E>, now: Instant) -> FeedWait {
         if self.stale || read.is_err() || !self.is_pushed() {
             FeedWait::Timer(Self::POLL)
         } else {
-            FeedWait::Changed(self.awaits_background().then_some(Self::AWAITED_POLL))
+            let wait = self.awaits_background().then_some(Self::AWAITED_POLL);
+            FeedWait::Changed(self.awaited.due_in(wait, now))
         }
     }
 
@@ -247,6 +270,7 @@ impl JobFeed {
     /// while [`Self::awaits_background`], in case that work ended with no
     /// turn to say so, as when its results are held.
     pub fn elapsed(&mut self) {
+        self.awaited = AwaitedRead::default();
         self.stale |= !self.is_pushed() || self.awaits_background();
     }
 
@@ -310,4 +334,29 @@ fn changes_waits(list: &JobListResponse, changed: &JobChangedParams) -> bool {
                 listed.is_none_or(|listed| listed.state != job.state)
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changes that come more often than background work is read again don't
+    /// put that read off, and the next session to wait has its whole time.
+    #[test]
+    fn changes_do_not_put_the_awaited_read_off() {
+        let secs = |secs| Some(Duration::from_secs(secs));
+        let mut awaited = AwaitedRead::default();
+        let mut now = Instant::now();
+        for (wait, left) in [
+            (secs(10), secs(10)),
+            (secs(10), secs(6)),
+            (secs(10), secs(2)),
+            (secs(10), secs(0)),
+            (None, None),
+            (secs(10), secs(10)),
+        ] {
+            assert_eq!(awaited.due_in(wait, now), left);
+            now += Duration::from_secs(4);
+        }
+    }
 }

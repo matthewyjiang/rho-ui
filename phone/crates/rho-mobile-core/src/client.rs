@@ -880,7 +880,7 @@ impl Client {
         // A session's first prompt saves it, and a turn that starts and
         // ends between two job reads changes no work under way: listed
         // again, as rho-ui's desktop lists once a prompt was taken.
-        link.relist.notify_one();
+        link.relist.now.notify_one();
         Ok(())
     }
 }
@@ -1602,7 +1602,7 @@ impl Client {
             commands,
             retry: Notify::new(),
             task: Mutex::new(None),
-            relist: Notify::new(),
+            relist: session_list::Relist::default(),
             pull_request_events: Mutex::new(HashMap::new()),
             state: Mutex::new(LinkState::new(machines.link_events())),
             changes,
@@ -2006,7 +2006,7 @@ impl Inner {
             Ok(())
         }
         .await;
-        link.relist.notify_one();
+        link.relist.now.notify_one();
         marked
     }
 
@@ -2332,7 +2332,7 @@ pub(crate) struct MachineLink {
     task: Mutex<Option<JoinHandle<()>>>,
     /// Lists the machine's saved sessions again, through its connection's
     /// follow loop ([`session_list::follow`]), which alone reads them.
-    relist: Notify,
+    relist: session_list::Relist,
     /// How many pull-request events each session has sent on this link,
     /// so a list answer asked before one doesn't replace it.
     pull_request_events: Mutex<HashMap<SessionId, u64>>,
@@ -3629,7 +3629,7 @@ impl MachineLink {
                 // marked the sessions it started, which nothing here
                 // follows.
                 if update.mark_changed().is_some() {
-                    self.relist.notify_one();
+                    self.relist.now.notify_one();
                 }
                 // `Session::apply` holds no pull requests, so what this
                 // says of them replaces the list's own, as rho-ui's
@@ -3730,7 +3730,7 @@ impl MachineLink {
                 }
             }
             // Those of a machine linked with it, which its jobs don't say.
-            DaemonEvent::SessionsChanged => self.relist.notify_one(),
+            DaemonEvent::SessionsChanged => self.relist.changed.send_modify(|said| *said += 1),
             // Not the phone's: settings, logins, and the link's state,
             // which the connection's loop reads itself.
             _ => {}

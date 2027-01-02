@@ -38,7 +38,7 @@ mod workspaces;
 
 use agents::agents;
 pub use agents::{AgentItem, AgentLine, AgentPart, AgentsListing, AgentsPart};
-pub(crate) use follow::{follow, PullRequestList, Read};
+pub(crate) use follow::{follow, PullRequestList, Read, Relist};
 use listing::listing;
 pub use listing::{
     Heard, InboxActivity, ListBotKind, ListFold, ListItem, ListLine, ListRow, ListSection,
