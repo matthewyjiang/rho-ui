@@ -11,7 +11,7 @@ Links to any PR the session machine’s Rho can read open there, at the part lin
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 
 - **The session machine's Rho reads it** and acts on it, through its forge for the PR's host, such as a signed-in `gh` for GitHub. See [Source control](./source-control).
-- **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until it's in [`[forges]`](./source-control#github-enterprise).
+- **Your own server's branches aren't looked up.** A session whose `origin` is on a server Rho knows only from a sign-in, GitHub Enterprise included, shows no PR for its branch. [Link it](./source-control#your-own-server) instead.
 - **Over several sessions, what needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review holding it up), other open PRs, then running CI.
 - **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so any Rho UI shows them, and those its agent links or watches.
 - **Only Unlink unlinks a PR**, ending the agent's watch.

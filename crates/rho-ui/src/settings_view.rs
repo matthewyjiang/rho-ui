@@ -105,7 +105,6 @@ use providers::ProvidersFields;
 use rho::{choices, RhoFields};
 use shared_setup::SharedSetupFields;
 use skills::SkillsFields;
-pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use triggers::TriggersFields;
 use worktrees::WorktreesFields;
@@ -171,8 +170,6 @@ pub(crate) enum Start {
     HooksFile(OpenHooksFile),
     /// The page to add a machine, on Machines.
     AddMachine,
-    /// Add forge… on Source control, over the page.
-    AddForge(AddForge),
 }
 
 /// Opens settings at `start`, unless a dialog is already open. The dialog
@@ -186,7 +183,6 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
     app.installs.update(cx, Installs::check_bridges);
     match &start {
-        Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
         Start::HooksFile(asked) => {
             app.machine = Some(asked.machine.clone());
             // A project's file: that project, whichever is on screen.
@@ -202,14 +198,13 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         if !matches!(start, Start::FirstPage | Start::AddMachine) {
             view.select_one();
         }
-        match &start {
-            Start::HooksFile(asked) => view.reveal_hooks_file(asked.path.clone(), cx),
+        match start {
+            Start::HooksFile(asked) => view.reveal_hooks_file(asked.path, cx),
             Start::AddMachine => view.start_add_machine(window, cx),
             Start::Bot => {
                 view.start_on(Tab::Bots, cx);
             }
-            Start::BotChannels(bot) => view.start_on_channels(bot, window, cx),
-            Start::AddForge(_) => view.start_on(Tab::SourceControl, cx),
+            Start::BotChannels(bot) => view.start_on_channels(&bot, window, cx),
             Start::FirstPage => {}
         }
         view
@@ -233,9 +228,6 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
             view.focus_view(window, cx);
         }
     });
-    if let Start::AddForge(asked) = start {
-        shown.update(cx, |view, cx| view.add_forge(&asked.host, window, cx));
-    }
 }
 
 /// The dialog's size in `window`, inside its border: [`VIEWPORT_SHARE`] of
@@ -565,7 +557,7 @@ impl SettingsView {
         self.providers
             .auths
             .update(cx, |auths, cx| auths.refresh(machine, cx));
-        self.source_control.read_afresh(machine, cx);
+        self.source_control.read(machine, cx);
         self.worktrees.check(machine, cx);
         self.configured.read(machine, cx);
     }

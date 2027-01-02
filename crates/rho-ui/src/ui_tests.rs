@@ -240,7 +240,7 @@ mod sidebar_press;
 mod sign_ins;
 mod skills;
 mod source_control;
-mod source_control_edit;
+mod source_control_switch;
 mod stale_lists;
 mod started_leads;
 mod started_reasoning;

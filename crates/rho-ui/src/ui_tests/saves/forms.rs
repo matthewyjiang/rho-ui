@@ -1,4 +1,4 @@
-//! A hook's, a forge's, an MCP server's and a trigger's form after a save whose answer was
+//! A hook's, an MCP server's and a trigger's form after a save whose answer was
 //! lost.
 
 use rho_ui_core::{
@@ -27,13 +27,6 @@ const HOOK: Form = Form {
     said: "hooks-form-refused",
 };
 
-const FORGE: Form = Form {
-    ids: "forge-form",
-    save: "forge-save",
-    cancel: "forge-cancel",
-    said: "forge-refused",
-};
-
 const SERVER: Form = Form {
     ids: "mcp-form",
     save: "mcp-save",
@@ -47,8 +40,6 @@ const TRIGGER: Form = Form {
     cancel: "trigger-form-cancel",
     said: "trigger-form-refused",
 };
-
-const HOST: &str = "git.example.com";
 
 impl Form {
     /// Saves, and loses the answer as the daemon crashes. `became` is what
@@ -174,117 +165,6 @@ fn a_lost_save_of_a_hook_is_settled() {
     });
     back(&mut ui);
     HOOK.says(&mut ui, "Not saved: docs is in the hooks file already");
-}
-
-/// A forge renamed, by a save that landed, is renamed again by the next. One
-/// that is gone says so, and one that can't be read leaves it open whether
-/// the save landed.
-#[test]
-fn a_lost_save_of_a_forge_is_settled() {
-    let mut ui = open_with_s1("saves-lost-forge", Script::default());
-    let entry = |ui: &Harness, host: &str| ui.fake().config_table_entry(ConfigTable::Forges, host);
-    let put = |fake: &FakeDaemon, host: &str, value: Option<Value>| {
-        fake.edit_config_table(ConfigTable::Forges, host, value);
-    };
-    put(ui.fake(), HOST, Some(json!({"gh": "gh", "timeout": "30s"})));
-    ui.fake()
-        .set_forges(vec![gh_forge(HOST, ForgeSource::Config)]);
-    open_settings_page(&mut ui, "Git");
-    // Waits for the list too: a forge that comes or goes above a row closes
-    // the row's open menu.
-    let refresh = |ui: &mut Harness| {
-        ui.click("source-control-refresh");
-        ui.wait_until("the forges listed again", |window, _, _| {
-            is_usable(window, "source-control-refresh")
-        });
-    };
-    refresh(&mut ui);
-    let menu = "source-control-git.example.com-menu";
-    pick(&mut ui, menu, "Edit…", "forge-host");
-    retype(&mut ui, "forge-host", "new.example.com");
-    FORGE.lose(&mut ui, |fake| {
-        put(fake, HOST, None);
-        put(
-            fake,
-            "new.example.com",
-            Some(json!({"gh": "gh", "timeout": "30s"})),
-        );
-    });
-    retype(&mut ui, "forge-host", "newer.example.com");
-    back(&mut ui);
-    FORGE.says_nothing(&mut ui);
-    FORGE.saves(&mut ui);
-    assert_eq!(entry(&ui, HOST), None);
-    assert_eq!(entry(&ui, "new.example.com"), None, "renamed, not added");
-    assert_eq!(
-        entry(&ui, "newer.example.com"),
-        Some(json!({"gh": "gh", "timeout": "30s"}))
-    );
-
-    // The new host has it, but the old one does too: another's.
-    put(ui.fake(), HOST, Some(json!({"gh": "gh"})));
-    refresh(&mut ui);
-    pick(&mut ui, menu, "Edit…", "forge-host");
-    retype(&mut ui, "forge-host", "copy.example.com");
-    FORGE.lose(&mut ui, |fake| {
-        put(fake, "copy.example.com", Some(json!({"gh": "gh"})));
-    });
-    back(&mut ui);
-    FORGE.says(
-        &mut ui,
-        "Not saved: copy.example.com has a forge in config.toml already.",
-    );
-    ui.click(FORGE.cancel);
-    wait_gone(&mut ui, FORGE.ids);
-
-    // It never landed.
-    pick(&mut ui, menu, "Edit…", "forge-gh");
-    retype(&mut ui, "forge-gh", "/opt/gh");
-    FORGE.lose(&mut ui, |_| {});
-    back(&mut ui);
-    FORGE.says(&mut ui, "Not saved: The connection dropped");
-    FORGE.saves(&mut ui);
-    assert_eq!(entry(&ui, HOST), Some(json!({"gh": "/opt/gh"})));
-
-    // It lands after all, once the page looked: the next save goes over it.
-    ui.click("source-control-add");
-    shows(&mut ui, "forge-host");
-    retype(&mut ui, "forge-host", "late.example.com");
-    FORGE.lose(&mut ui, |fake| {
-        fake.set_forges(vec![
-            gh_forge(HOST, ForgeSource::Config),
-            gh_forge("late.example.com", ForgeSource::Config),
-        ]);
-    });
-    back(&mut ui);
-    FORGE.says(&mut ui, "Not saved: The connection dropped");
-    put(ui.fake(), "late.example.com", Some(json!({"gh": "gh"})));
-    retype(&mut ui, "forge-gh", "/opt/late");
-    FORGE.saves(&mut ui);
-    assert_eq!(
-        entry(&ui, "late.example.com"),
-        Some(json!({"gh": "/opt/late"}))
-    );
-
-    // Gone.
-    pick(&mut ui, menu, "Edit…", "forge-gh");
-    retype(&mut ui, "forge-gh", "/usr/bin/gh");
-    FORGE.lose(&mut ui, |fake| put(fake, HOST, None));
-    back(&mut ui);
-    FORGE.says(
-        &mut ui,
-        "Not saved: git.example.com isn't in config.toml any more.",
-    );
-    ui.click(FORGE.cancel);
-    wait_gone(&mut ui, FORGE.ids);
-
-    ui.click("source-control-add");
-    shows(&mut ui, "forge-host");
-    retype(&mut ui, "forge-host", "last.example.com");
-    FORGE.lose(&mut ui, |fake| fake.break_config_file("line 1: no value"));
-    back(&mut ui);
-    ui.click(FORGE.save);
-    FORGE.says(&mut ui, "This may not have saved: line 1: no value");
 }
 
 /// Opens Add server… filled in with `server`, as pasted.

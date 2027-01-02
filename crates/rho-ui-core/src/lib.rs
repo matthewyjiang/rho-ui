@@ -22,7 +22,6 @@ pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
 pub mod folders;
-mod forge_draft;
 mod guest_pack;
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
@@ -114,22 +113,19 @@ pub use daemon::{
     BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Connection,
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
     DaemonTarget, Detached, DeviceError, DiscordPicture, During, Enablement, Excerpt, ExcerptRole,
-    FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
-    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
-    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
-    McpServeWebhook, Mesh, MeshError, OpenSessions, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError,
-    PullRequestError, PushError, Report, ReportError, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep,
-    ServiceState, SessionId, SessionListing, SessionMark, SessionSummary, SetupSubmit, Start,
-    SurfaceActionError, TableRead, TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch,
-    VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
-};
-pub use forge_draft::{
-    forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
+    FeedWait, FolderSizes, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
+    HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, KeyThere, LeftSecret, LimitsError,
+    LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location,
+    MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpReturn, McpSave,
+    McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
+    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
+    Mesh, MeshError, OpenSessions, OpenWith, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, Prompted, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
+    PushError, Report, ReportError, ResourceAttachment, RestartCost, RevokedEverywhere,
+    RewindPreview, RuntimeDefaults, SearchHit, SearchPage, SecretStep, ServiceState, SessionId,
+    SessionListing, SessionMark, SessionSummary, SetupSubmit, Start, SurfaceActionError, TableRead,
+    TreeError, Unqueued, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]

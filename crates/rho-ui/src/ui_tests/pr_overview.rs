@@ -43,7 +43,7 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     ui.shot("list-narrow");
     ui.act(|window, _| assert!(!is_visible(window, "pr-search")));
     // Too low for them all.
-    scale_window(&mut ui, 100, (1200., 420.));
+    scale_window(&mut ui, 100, (1200., 380.));
     click_pr_search(&mut ui);
     ui.act(|window, cx| window.input("no match", cx));
     ui.wait_for_label("pr-no-match", "No matching pull requests");

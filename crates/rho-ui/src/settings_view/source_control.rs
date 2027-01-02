@@ -6,15 +6,13 @@
 //! terminal, so the page offers the command to copy rather than running
 //! it.
 //!
-//! Add forge… and a row's Edit… set one in the machine's `config.toml`
-//! ([`edit`]), and a row's Remove… takes it out ([`row`]). The list that
-//! follows says whether it works. A pull request on a host nothing serves
-//! opens the page with Add forge… on that host ([`AddForge`]).
+//! A host is there as Rho or an extension connects it, or as a program is
+//! signed in to it. Rho's own extensions are turned off and on here
+//! ([`row`]).
 //!
 //! Every machine has its own forges and sign-ins: the page shows those of
 //! the machine picked for all of Settings.
 
-mod edit;
 mod row;
 
 use crate::settings_view::{Destination, Section};
@@ -29,17 +27,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
 };
 use rho_ui_core::{
-    ExtensionEntry, ForgeDraft, ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth,
-    GhTokenSource, HostPath, ListedForge, TableEntry,
+    ExtensionEntry, ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath,
+    ListedForge,
 };
 
 use super::{
-    described,
-    navigation::{add_button, refresh_button},
-    nothing, status_mark, unreachable_section, value, Mark, SettingsView, Tone,
+    described, navigation::refresh_button, nothing, status_mark, unreachable_section, value, Mark,
+    SettingsView, Tone,
 };
 use crate::{
     design::space,
@@ -47,19 +44,7 @@ use crate::{
     machines::{MachineId, Machines},
     site_icon,
 };
-use edit::Where;
-use row::Offer;
-
-/// Opens Settings on this page with Add forge… filled in for `host`, on
-/// `machine`: what a pull request there offers when nothing serves it. The
-/// host comes from the pull request, not from the person, so the dialog
-/// warns of it, and only its own button saves.
-#[derive(Clone, Debug, PartialEq, Eq, gpui_kit::Action)]
-#[action(namespace = rho_ui, no_json)]
-pub(crate) struct AddForge {
-    pub(crate) machine: MachineId,
-    pub(crate) host: String,
-}
+use row::Where;
 
 /// The page's own state.
 pub(super) struct SourceControlFields {
@@ -93,18 +78,11 @@ impl SourceControlFields {
         self.forges
             .update(cx, |forges, cx| forges.ensure_listed(machine, cx));
     }
-
-    /// [`Self::read`], and `machine`'s `config.toml` again, for a page that
-    /// was just opened.
-    pub(super) fn read_afresh(&self, machine: &MachineId, cx: &mut App) {
-        self.forges
-            .update(cx, |forges, cx| forges.follow_config(machine, cx));
-    }
 }
 
 impl SettingsView {
     /// The page for the shown machine: the picker and Refresh, then the
-    /// configured and installed forges, followed by the other built-ins.
+    /// forges, those that are off, and the built-ins not installed.
     pub(super) fn source_control_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
         let machines = self.machine_list.read(cx);
@@ -113,19 +91,6 @@ impl SettingsView {
             return page.group(status);
         }
         let forges = self.source_control.forges.read(cx);
-        // Config diagnostics arrive independently of the forge listing.
-        let entries = forges.entries(&machine);
-        let problem = match forges.loads(&machine, cx) {
-            Some(Err(why)) => {
-                let why = format!("{why}\nRho uses no change to it until it loads.");
-                Some(config_item("Doesn't load", why.into()))
-            }
-            _ => entries
-                .err()
-                .map(|why| config_item("Can't be read", why.clone())),
-        };
-        let page = page.groups(problem.map(|item| Section::new().item(item)));
-        let entries = entries.unwrap_or_default();
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
@@ -141,10 +106,6 @@ impl SettingsView {
             }))
         });
         let target = self.forge_target(&machine, cx);
-        let page = page.action(
-            &["Add forge", "Add a forge", "adapter", "GitHub Enterprise"],
-            add(target.clone()),
-        );
         let (page, listed) = match forges.listing(&machine) {
             Some(Listing::Listed(listed)) => (page, Some(listed.as_slice())),
             Some(Listing::Failed(why)) => {
@@ -156,44 +117,26 @@ impl SettingsView {
             }
         };
         let off: Vec<_> = forges.turned_off(&machine).collect();
-        let none = listed.is_some_and(<[_]>::is_empty) && entries.is_empty() && off.is_empty();
+        let none = listed.is_some_and(<[_]>::is_empty) && off.is_empty();
         let none = none.then(|| Section::new().item(nothing("No forges")));
-        // Those rho lists, then the entries it doesn't: one just added, or
-        // every new one while it can't use the file.
-        let known = listed.unwrap_or_default();
-        let unlisted = entries
-            .iter()
-            .filter(|entry| !known.iter().any(|forge| forge.host == entry.key));
-        let rows = known
-            .iter()
-            .map(|forge| (forge.host.as_str(), Some(forge)))
-            .chain(unlisted.map(|entry| (entry.key.as_str(), None)));
         let mut page = page;
         let mut other = Vec::new();
-        for (host, forge) in rows {
-            let entry = entries.iter().find(|entry| entry.key == host);
-            let standing = match forge {
-                _ if forges.checking(&machine, host) => Standing::checking(),
-                Some(forge)
-                    if entry.is_none()
-                        && forge.source == ForgeSource::BuiltIn
-                        && matches!(forge.state, ForgeState::Missing) =>
-                {
-                    other.push((forge, forges.extension(&machine, forge)));
-                    continue;
-                }
-                Some(forge) if entry.is_none() || forges.uses_entry(&machine, host) => {
-                    Standing::of(forge, &target.place)
-                }
-                _ if forges.is_listing(&machine) => Standing::checking(),
-                // The list failed, which the page says.
-                _ if listed.is_none() => Standing::unknown("Not checked", None),
-                _ => Standing::unused(),
+        for forge in listed.unwrap_or_default() {
+            let extension = forges.extension(&machine, forge);
+            let checking = forges.checking(&machine, &forge.host);
+            if !checking
+                && forge.source == ForgeSource::BuiltIn
+                && matches!(forge.state, ForgeState::Missing)
+            {
+                other.push((forge, extension));
+                continue;
+            }
+            let standing = if checking {
+                Standing::checking()
+            } else {
+                Standing::of(forge, &target.place)
             };
-            let extension = forge.and_then(|forge| forges.extension(&machine, forge));
-            page = page.group(forge_section(
-                host, forge, entry, extension, standing, &target,
-            ));
+            page = page.group(forge_section(forge, extension, standing, &target));
         }
         if !off.is_empty() {
             let rows = off.into_iter().map(|it| turned_off(it, &target));
@@ -206,7 +149,7 @@ impl SettingsView {
         page.group(not_installed(&other, &target))
     }
 
-    /// Where the page's dialogs write.
+    /// The machine whose forges the page shows.
     fn forge_target(&self, machine: &MachineId, cx: &App) -> Where {
         let place = if machine.is_local() {
             "this machine".to_owned()
@@ -219,30 +162,6 @@ impl SettingsView {
             forges: self.source_control.forges.clone(),
         }
     }
-
-    /// Opens Add forge… over the page, filled in for `host`.
-    pub(super) fn add_forge(&self, host: &str, window: &mut Window, cx: &mut App) {
-        let target = self.forge_target(&self.machine(cx), cx);
-        edit::open_linked(target, host, window, cx);
-    }
-}
-
-/// What adds a forge at `target`.
-fn add(target: Where) -> impl Fn(&Window, &App) -> Button + 'static {
-    move |window, cx| {
-        let target = target.clone();
-        add_button("source-control-add", "Add forge…", window, cx).on_click(move |_, window, cx| {
-            edit::open(target.clone(), ForgeDraft::default(), window, cx);
-        })
-    }
-}
-
-/// Says what is wrong with `config.toml`, and `why`.
-fn config_item(says: &'static str, why: SharedString) -> SettingItem {
-    let field = SettingField::render(move |_, _, cx| {
-        status_mark("source-control-config".into(), says, Mark::Bad, says, cx)
-    });
-    SettingItem::new("config.toml", field).description(why)
 }
 
 fn other_keywords(forge: &ListedForge) -> [SharedString; 4] {
@@ -257,10 +176,7 @@ fn other_keywords(forge: &ListedForge) -> [SharedString; 4] {
 /// The built-in forges whose programs are missing at `target`, each with its
 /// extension.
 fn not_installed(forges: &[(&ListedForge, Option<&ExtensionEntry>)], target: &Where) -> Section {
-    let hint = format!(
-        "Install the program on {}. For your own server, use Add forge.",
-        target.place
-    );
+    let hint = format!("Install the program on {}.", target.place);
     let terms = forges.iter().flat_map(|(forge, _)| other_keywords(forge));
     let install =
         SettingItem::render(move |_, _, cx| Tone::Muted.text(hint.clone(), cx)).keywords(terms);
@@ -303,7 +219,7 @@ fn other_forge(
     target: &Where,
 ) -> SettingItem {
     let program = program_name(&forge.kind).to_owned();
-    let offer = Offer::of(Some(forge), None, extension);
+    let extension = extension.cloned();
     let (name, host, target) = (forge.label.clone(), forge.host.clone(), target.clone());
     let id = SharedString::from(format!("source-control-{host}"));
     SettingItem::render(move |options, _, cx| {
@@ -319,64 +235,62 @@ fn other_forge(
                 program.clone(),
                 cx,
             ))
-            .children(offer.control(&host, &target, options))
+            .children(row::menu(&host, extension.as_ref(), &target, options))
     })
     .keywords(other_keywords(forge))
 }
 
-/// The section of `host`: its row, which says how it stands, then its
-/// accounts, unless they are being checked. `forge` is as rho lists it and
-/// `entry` as `config.toml` sets it, where they do.
+/// The section of `forge`: its row, which says how it stands, then its
+/// accounts, unless they are being checked.
 fn forge_section(
-    host: &str,
-    forge: Option<&ListedForge>,
-    entry: Option<&TableEntry>,
+    forge: &ListedForge,
     extension: Option<&ExtensionEntry>,
     mut standing: Standing,
     target: &Where,
 ) -> Section {
-    let offer = Offer::of(forge, entry, extension);
-    let note = match offer {
-        Offer::Change { draft: None, .. } => {
-            Some("Edit it in config.toml: this page can't show its entry.")
-        }
-        Offer::Add => Some(
-            "Rho reads only the pull requests you link here. Add it to also find each branch's.",
-        ),
-        Offer::Change { .. } | Offer::OwnGh | Offer::BuiltIn(_) | Offer::Nothing => None,
-    };
-    let own =
-        extension.filter(|_| forge.is_some_and(|forge| forge.source == ForgeSource::Extension));
+    let own = extension.filter(|_| forge.source == ForgeSource::Extension);
     standing
         .about
         .extend(own.map(|it| format!("Connected by your extension: {}", it.display_name)));
-    standing.about.extend(note.map(str::to_owned));
-    let shown = forge.filter(|_| !standing.checking);
-    let program = forge.map_or("", |forge| program_name(&forge.kind));
-    let icon = site_icon::outline(host).map_or_else(
+    if forge.source == ForgeSource::SignedIn {
+        let limit = "Reads only linked pull requests.";
+        standing.about.push(limit.to_owned());
+    }
+    let accounts = if standing.checking {
+        Vec::new()
+    } else {
+        account_items(forge)
+    };
+    let icon = site_icon::outline(&forge.host).map_or_else(
         || Icon::new(Lucide::GitBranch),
         |svg| Icon::default().data(svg),
     );
-    let label = forge.map_or(host, |forge| &forge.label);
-    let row = host_item(host, standing, offer, target);
-    Section::named(label.to_owned())
+    let program = program_name(&forge.kind);
+    let row = host_item(&forge.host, standing, extension, target);
+    Section::named(forge.label.clone())
         .icon(icon)
         .item(row.keywords(["forge", "version", program].map(str::to_owned)))
-        .items(shown.map_or_else(Vec::new, account_items))
+        .items(accounts)
 }
 
 /// The row of `host`: how its forge stands, and what to change of it.
-fn host_item(host: &str, standing: Standing, offer: Offer, target: &Where) -> SettingItem {
+fn host_item(
+    host: &str,
+    standing: Standing,
+    extension: Option<&ExtensionEntry>,
+    target: &Where,
+) -> SettingItem {
     let Standing {
         mark,
         status,
         about,
         ..
     } = standing;
-    let (id, target, name) = (
+    let (id, target, name, extension) = (
         SharedString::from(format!("source-control-{host}")),
         target.clone(),
         host.to_owned(),
+        extension.cloned(),
     );
     let field = SettingField::render(move |options, _, cx| {
         h_flex()
@@ -389,14 +303,14 @@ fn host_item(host: &str, standing: Standing, offer: Offer, target: &Where) -> Se
                 status.clone(),
                 cx,
             ))
-            .children(offer.control(&name, &target, options))
+            .children(row::menu(&name, extension.as_ref(), &target, options))
     });
     let item = SettingItem::new(host.to_owned(), field);
     described(item, (!about.is_empty()).then(|| about.join("\n")))
 }
 
-/// Where a forge's program is, once found, or how the config names an
-/// adapter's.
+/// Where a forge's program is, once found, or how an extension names
+/// it.
 fn program_path(kind: &ForgeKind) -> Option<&str> {
     match kind {
         ForgeKind::Gh { program, .. } => program.as_ref().map(HostPath::as_str),
@@ -447,27 +361,14 @@ impl Standing {
         }
     }
 
-    /// An entry rho doesn't use, as it can't use the file that holds it.
-    fn unused() -> Self {
-        let why = "Rho can't use config.toml as it is, so it doesn't use this entry.";
-        Self::new(Mark::Warn, "Not in use", Some(why.to_owned()))
-    }
-
     fn unknown(status: &str, about: Option<String>) -> Self {
         Self::new(Mark::Off, status, about)
     }
 
     fn of(forge: &ListedForge, place: &str) -> Self {
-        let missing = |program: &str, edit: &str| {
-            let (mark, fix) = if forge.source == ForgeSource::Config {
-                (
-                    Mark::Warn,
-                    format!("Install {program}, or edit its {edit}."),
-                )
-            } else {
-                (Mark::Off, format!("Install {program} on {place}."))
-            };
-            Self::new(mark, "Not found", Some(fix))
+        let missing = |program: &str| {
+            let fix = format!("Install {program} on {place}.");
+            Self::new(Mark::Off, "Not found", Some(fix))
         };
         match (&forge.state, &forge.kind) {
             (
@@ -481,12 +382,8 @@ impl Standing {
                 };
                 Self::new(Mark::On, status, program_path(kind).map(str::to_owned))
             }
-            (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => {
-                missing(program.as_str(), "command")
-            }
-            (ForgeState::Missing, ForgeKind::Gh { .. }) => {
-                missing("gh from cli.github.com", "path")
-            }
+            (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => missing(program.as_str()),
+            (ForgeState::Missing, ForgeKind::Gh { .. }) => missing("gh from cli.github.com"),
             (ForgeState::Broken { why, .. }, kind) => {
                 let detail = match program_path(kind) {
                     Some(path) => format!("{path} · {why}"),
@@ -535,10 +432,7 @@ fn account_items(forge: &ListedForge) -> Vec<SettingItem> {
             )
             .child(copy_button(&copy_id, &command))
     });
-    let mut about = format!("Sign in with `{}`.", login_command(host));
-    if host != "github.com" {
-        about.push_str(" A token from GH_ENTERPRISE_TOKEN works but isn't listed.");
-    }
+    let about = format!("Sign in with `{}`.", login_command(host));
     vec![SettingItem::new("Account", field)
         .description(about)
         .keywords(["gh", "sign in", "login"])]

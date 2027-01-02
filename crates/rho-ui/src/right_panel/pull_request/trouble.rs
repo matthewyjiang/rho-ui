@@ -13,9 +13,7 @@ use super::{list, PullRequestSurface};
 use crate::{
     design::{space, TOOL},
     forge,
-    machines::MachineId,
     pull_requests::{site_name, Reading, Seen, Selection, Which},
-    settings_view::AddForge,
     web_link,
 };
 
@@ -90,7 +88,8 @@ impl PullRequestSurface {
             .into(),
             _ => why,
         };
-        let can_help = retry.is_some() || host.is_some() || open.is_some();
+        let turn_on = off.map(|off| self.turn_on_button(off, cx));
+        let can_help = retry.is_some() || turn_on.is_some() || open.is_some();
         v_flex()
             .id("pull-request-trouble")
             .test_support()
@@ -101,27 +100,10 @@ impl PullRequestSurface {
                     h_flex()
                         .gap(space::SIBLING)
                         .children(retry)
-                        .children(host.map(|host| match off {
-                            Some(off) => self.turn_on_button(off, cx).into_any_element(),
-                            None => add_forge_button(machine, host).into_any_element(),
-                        }))
+                        .children(turn_on)
                         .children(open),
                 )
             })
             .into_any_element()
     }
-}
-
-/// Opens Settings to add a forge for `host`, which nothing on `machine`
-/// serves.
-fn add_forge_button(machine: &MachineId, host: &str) -> impl IntoElement {
-    let add = AddForge {
-        machine: machine.clone(),
-        host: host.to_owned(),
-    };
-    Button::new("pull-request-add-forge")
-        .outline()
-        .with_size(TOOL)
-        .label("Add forge…")
-        .on_click(move |_, window, cx| window.dispatch_action(Box::new(add.clone()), cx))
 }

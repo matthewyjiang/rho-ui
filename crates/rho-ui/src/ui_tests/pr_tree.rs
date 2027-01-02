@@ -575,7 +575,7 @@ pub(super) fn opens_unlinked(ui: &mut Harness) {
 fn a_link_opens_a_pr_nobody_has() {
     let daemon = FakeDaemon::start(Script::default());
     keep(&daemon, &["s1"]);
-    daemon.set_forges(vec![gh_forge("ghe.example", ForgeSource::Config)]);
+    daemon.set_forges(vec![gh_forge("ghe.example", ForgeSource::SignedIn)]);
     let target = daemon.target();
     let mut ui = Harness::open("pr-unlinked", target, Some(daemon), Projects::default());
     ui.click("session-local-s1");

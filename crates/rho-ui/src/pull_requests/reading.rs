@@ -191,8 +191,8 @@ fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
             format!("This session's checkout is on no branch, at {commit}.")
         }
         BranchLookup::NoForge => {
-            "This repository has no origin remote on github.com or another host in Settings → Git → \
-             Source control."
+            "Rho can't look up pull requests for this repository's branch. Link a pull request by \
+             URL instead."
                 .to_owned()
         }
         BranchLookup::DefaultBranch => match name {
@@ -222,11 +222,10 @@ fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
 fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedString {
     let on = on(machine);
     match trouble {
-        PullRequestTrouble::NotInstalled => format!(
-            "gh isn't installed where Rho runs on {on}: install it on Rho's PATH there, or \
-                 correct its path if Settings → Git → Source control sets one."
-        )
-        .into(),
+        PullRequestTrouble::NotInstalled => {
+            format!("gh isn't installed where Rho runs on {on}: install it on Rho's PATH there.")
+                .into()
+        }
         PullRequestTrouble::SignedOut { host } => {
             let login = forge::login_command(host);
             format!("gh on {on} isn't signed in to {host}: run `{login}` there.").into()
@@ -234,8 +233,10 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
         PullRequestTrouble::NoForge { host } => {
             let login = forge::login_command(host);
             format!(
-                "Nothing on {on} serves {host}. If it is GitHub Enterprise, run `{login}` there. \
-                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it in Settings → Git → Source control."
+                "Nothing on {on} is signed in to {host}, so Rho can't read its pull requests. Sign \
+                 in on {on} with `{login}` for GitHub Enterprise, `glab auth login --hostname \
+                 {host}` for GitLab, or `tea login add` for Gitea and Forgejo. Any other Git host needs an \
+                 extension."
             )
             .into()
         }
