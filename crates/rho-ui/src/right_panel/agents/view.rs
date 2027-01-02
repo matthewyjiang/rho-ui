@@ -151,22 +151,27 @@ impl AgentsSurface {
         }
     }
 
+    /// Whether anything it lists waits for the user, a lead it started
+    /// included.
     pub(in crate::right_panel) fn needs_you(&self, cx: &App) -> bool {
         let list = self.sidebar.read(cx).list();
-        if self.kind == Family::Lead {
-            return list
-                .lead_tree(&self.session)
-                .is_some_and(|tree| !tree.waiting.is_empty());
-        }
-        list.agent_counts(&self.session)
-            .is_some_and(|counts| counts.waiting > 0)
-            || (self.kind == Family::Bot
-                && list.leads_started_by(&self.session).any(|lead| {
-                    list.lead_tree(&lead.id)
-                        .is_some_and(|tree| !tree.waiting.is_empty())
-                        || delegated(list, lead)
-                            .any(|row| matches!(row.status(), Some(Status::NeedsYou(_))))
-                }))
+        let waits = |row: &Row| matches!(row.status(), Some(Status::NeedsYou(_)));
+        let waits_under = |lead: &SessionKey| {
+            list.lead_tree(lead)
+                .is_some_and(|tree| !tree.waiting.is_empty())
+        };
+        let own = if self.kind == Family::Lead {
+            waits_under(&self.session)
+        } else {
+            list.agent_counts(&self.session)
+                .is_some_and(|counts| counts.waiting > 0)
+        };
+        own || (self.kind.controls()
+            && list.leads_started_by(&self.session).any(|lead| {
+                waits(lead)
+                    || (self.kind == Family::Bot
+                        && (waits_under(&lead.id) || delegated(list, lead).any(waits)))
+            }))
     }
 
     /// The session's kind is decided as `kind`, after this tab opened
