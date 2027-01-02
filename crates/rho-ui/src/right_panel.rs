@@ -57,6 +57,7 @@ mod panel;
 mod pull_request;
 mod quoted_lines;
 mod report_read;
+mod shared;
 mod tab_mark;
 mod tabs;
 mod terminal;
@@ -188,6 +189,8 @@ pub(crate) enum Surface {
     Brief,
     /// The `MEMORY.md` the machine's bot keeps for all its chats.
     Memory,
+    /// The links, pictures, videos and files of the chat's messages.
+    Shared,
     /// How full the session's context window is, and what fills it.
     Context,
     /// The hooks the session runs, and their latest runs.
@@ -203,9 +206,10 @@ pub(crate) enum Surface {
 impl Surface {
     /// Every surface of Rho UI's, in the order the panel and the ⋯ menu list
     /// them: the owner's defaults, then the work surfaces, then the rest.
-    const ALL: [Surface; 13] = [
+    const ALL: [Surface; 14] = [
         Surface::Memory,
         Surface::Agents,
+        Surface::Shared,
         Surface::Brief,
         Surface::Files,
         Surface::Browser,
@@ -226,7 +230,9 @@ impl Surface {
     fn home(self, owner: Owner) -> Option<Home> {
         match (self, owner) {
             (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead))
-            | (Surface::Memory | Surface::Agents, Owner::Bot { .. }) => Some(Home::Own),
+            | (Surface::Memory | Surface::Agents | Surface::Shared, Owner::Bot { .. }) => {
+                Some(Home::Own)
+            }
             (Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
             (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
             | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
@@ -237,7 +243,8 @@ impl Surface {
                 | Surface::Diff
                 | Surface::PullRequest
                 | Surface::Terminal
-                | Surface::SideChat,
+                | Surface::SideChat
+                | Surface::Shared,
                 _,
             ) => Some(Home::Work),
             (Surface::Agents | Surface::Background | Surface::History | Surface::Hooks, _) => {
@@ -267,6 +274,7 @@ impl Surface {
             Surface::Agents => "agents",
             Surface::Brief => "brief",
             Surface::Memory => "memory",
+            Surface::Shared => "shared",
             Surface::Context => "context",
             Surface::Hooks => "hooks",
             Surface::History => "history",
@@ -286,6 +294,7 @@ impl Surface {
             Surface::Agents => "Agents",
             Surface::Brief => "Brief",
             Surface::Memory => "Memory",
+            Surface::Shared => "Shared",
             Surface::Context => "Context",
             Surface::Hooks => "Hooks",
             Surface::History => "History",
@@ -305,6 +314,7 @@ impl Surface {
             Surface::Agents => Lucide::Bot,
             Surface::Brief => Lucide::NotebookText,
             Surface::Memory => Lucide::Brain,
+            Surface::Shared => Lucide::GalleryVerticalEnd,
             Surface::Context => Lucide::Gauge,
             Surface::Hooks => Lucide::Webhook,
             Surface::History => Lucide::ListTree,
@@ -338,6 +348,7 @@ impl Surface {
             | Surface::Browser
             | Surface::Brief
             | Surface::Memory
+            | Surface::Shared
             | Surface::Custom => None,
         }
     }
@@ -1032,6 +1043,9 @@ impl RightPanel {
             }
         }
         self.offer_agents(cx);
+        if kind == Family::Bot {
+            self.offer_shared(session, cx);
+        }
         let Some(set) = self.sets.get_mut(session) else {
             return;
         };
@@ -1043,35 +1057,6 @@ impl RightPanel {
             };
             set.active = set.active.or(Some(brief.key()));
             set.push(brief);
-        }
-        self.sync_shown(cx);
-        cx.notify();
-    }
-
-    /// Leads and bots start with Agents. Other sessions get it once the
-    /// sidebar lists their first child, even before their agent is known.
-    fn offer_agents(&mut self, cx: &mut Context<'_, Self>) {
-        let sidebar = self.sidebar.read(cx);
-        let due: Vec<_> = self
-            .sets
-            .iter()
-            .filter(|(_, set)| set.agents_offered == tabs::AgentsOffer::Pending)
-            .map(|(key, set)| (key, set.kind.unwrap_or(Family::Session)))
-            .filter(|(key, kind)| *kind != Family::Session || sidebar.list().has_children(key))
-            .map(|(key, kind)| (key.clone(), kind))
-            .collect();
-        if due.is_empty() {
-            return;
-        }
-        for (key, kind) in due {
-            let tab = self.agents_tab(&key, kind, cx);
-            if let Some(set) = self.sets.get_mut(&key) {
-                set.active = set.active.or(Some(tab.key()));
-                set.push(tab);
-                if set.active == Some(TabKey::of(Surface::Agents)) {
-                    set.agents_offered = tabs::AgentsOffer::Automatic;
-                }
-            }
         }
         self.sync_shown(cx);
         cx.notify();
@@ -1171,6 +1156,9 @@ impl RightPanel {
                 }
                 Tab::Browser(browser) => {
                     browser.update(cx, |browser, cx| browser.follow(&set.view, cx));
+                }
+                Tab::Shared(shared) => {
+                    shared.update(cx, |shared, cx| shared.follow(&set.view, cx));
                 }
                 Tab::Background
                 | Tab::Custom { .. }
@@ -1473,6 +1461,7 @@ impl RightPanel {
             }
             Surface::Brief => self.note_tab(session, Note::Brief, place, cx),
             Surface::Memory => self.note_tab(session, Note::Memory, place, cx),
+            Surface::Shared => self.shared_tab(session, place, cx),
         }
     }
 
@@ -2319,6 +2308,7 @@ impl RightPanel {
             Tab::Agents(agents) => agents.clone().into_any_element(),
             Tab::Brief(note) | Tab::Memory(note) => note.clone().into_any_element(),
             Tab::Browser(browser) => browser.clone().into_any_element(),
+            Tab::Shared(shared) => shared.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),
             Tab::History(history) => history.clone().into_any_element(),

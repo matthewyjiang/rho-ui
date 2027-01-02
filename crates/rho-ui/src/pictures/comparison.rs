@@ -13,13 +13,14 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{Plugin, Wanted, COLUMN_FLOOR};
+use super::{Plugin, COLUMN_FLOOR};
+use rho_ui_core::text_links::TextPicture;
 
 pub(crate) struct Comparison(pub(crate) Plugin);
 
 enum Cell {
     Text(SharedString),
-    Picture { start: usize, wanted: Wanted },
+    Picture { start: usize, wanted: TextPicture },
 }
 
 struct Table {
@@ -73,8 +74,8 @@ impl MarkdownPlugin for Comparison {
                         Cell::Text(label.value.clone().into())
                     }
                     [mdast::Node::Image(image)] if !rows.is_empty() => {
-                        let wanted = self.0.data.take(Wanted::markdown(image))?;
-                        text.push_str(&wanted.name());
+                        let wanted = self.0.data.take(TextPicture::from(image))?;
+                        text.push_str(wanted.name());
                         Cell::Picture {
                             start: cx.offset() + image.position.as_ref()?.start.offset,
                             wanted,

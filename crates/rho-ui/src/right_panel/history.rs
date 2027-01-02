@@ -33,9 +33,11 @@ use rho_ui_core::{
 use super::{failed_read, message, message_with_action};
 use crate::design::{space, TOOL};
 use crate::previews;
+use crate::scroll_keys;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::sidebar::SidebarView;
 
+use crate::time;
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 use crate::updates::UpdateRho;
 use crate::words::counted;
@@ -398,11 +400,9 @@ impl HistorySurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        use crate::scroll_keys::ScrollKey;
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let height = self.list.viewport_bounds().size.height;
         match event.keystroke.key.as_str() {
             "escape" => {
                 let cancelled = self
@@ -412,14 +412,7 @@ impl HistorySurface {
                     return;
                 }
             }
-            "home" => self.list.scroll_to(gpui_kit::ListOffset::default()),
-            "end" => self.list.scroll_to_end(),
-            "pageup" => self
-                .list
-                .scroll_by(ScrollKey::PageUp.distance(height, window)),
-            "pagedown" => self
-                .list
-                .scroll_by(ScrollKey::PageDown.distance(height, window)),
+            key if scroll_keys::scroll_list(&self.list, key, window) => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -705,14 +698,7 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
 }
 
 fn day_heading(day: chrono::NaiveDate, indent: usize, cx: &App) -> AnyElement {
-    let today = Local::now().date_naive();
-    let label = if day == today {
-        "Today".to_owned()
-    } else if Some(day) == today.pred_opt() {
-        "Yesterday".to_owned()
-    } else {
-        day.format("%A, %b %-d").to_string()
-    };
+    let label = time::day_name(day, Local::now().date_naive());
     div()
         .pl(inset(indent, 1.))
         .pt_3()

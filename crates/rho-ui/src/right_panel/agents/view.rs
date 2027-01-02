@@ -9,7 +9,11 @@ mod search;
 use self::keys::RowId;
 use super::parts::{ask_row, header_type, part_header, part_rows, row};
 use super::{part_id, stages, Agent};
-use crate::right_panel::{message, Family, Surface};
+use crate::right_panel::{
+    message,
+    tabs::{AgentsOffer, TabKey},
+    Family, RightPanel, Surface,
+};
 use rho_ui_core::PullRequestId;
 use std::collections::HashSet;
 
@@ -40,6 +44,37 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window,
 };
+
+impl RightPanel {
+    /// Leads and bots start with Agents. Other sessions get it once the
+    /// sidebar lists their first child, even before their agent is known.
+    pub(in crate::right_panel) fn offer_agents(&mut self, cx: &mut Context<'_, Self>) {
+        let sidebar = self.sidebar.read(cx);
+        let due: Vec<_> = self
+            .sets
+            .iter()
+            .filter(|(_, set)| set.agents_offered == AgentsOffer::Pending)
+            .map(|(key, set)| (key, set.kind.unwrap_or(Family::Session)))
+            .filter(|(key, kind)| *kind != Family::Session || sidebar.list().has_children(key))
+            .map(|(key, kind)| (key.clone(), kind))
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        for (key, kind) in due {
+            let tab = self.agents_tab(&key, kind, cx);
+            if let Some(set) = self.sets.get_mut(&key) {
+                set.active = set.active.or(Some(tab.key()));
+                set.push(tab);
+                if set.active == Some(TabKey::of(Surface::Agents)) {
+                    set.agents_offered = AgentsOffer::Automatic;
+                }
+            }
+        }
+        self.sync_shown(cx);
+        cx.notify();
+    }
+}
 
 /// Something a part lists: a row the keyboard goes to, or a plain line.
 struct Item {

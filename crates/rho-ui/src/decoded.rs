@@ -37,7 +37,8 @@ use image::ImageDecoder as _;
 use resvg::usvg::roxmltree;
 use web_time::Instant;
 
-use crate::{attachments::Preview, pictures::percent_decoded};
+use crate::attachments::Preview;
+use rho_ui_core::text_links::percent_decoded;
 
 /// The most bytes pictures may take decoded before those off screen go: five
 /// photos of 4000 by 3000, at 48 MB each, or a dozen screenshots of a

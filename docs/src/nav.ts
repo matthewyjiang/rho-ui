@@ -63,6 +63,7 @@ export const sidebar = [
       { label: 'Triggers', slug: 'guide/triggers' },
       { label: 'Images, diagrams and forms', slug: 'guide/replies' },
       { label: 'Find and search', slug: 'guide/find' },
+      { label: 'What was shared', slug: 'guide/shared' },
       { label: 'Long sessions', slug: 'guide/long-sessions' },
     ],
   },

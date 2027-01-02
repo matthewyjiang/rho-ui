@@ -64,6 +64,7 @@ pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLab
 pub(crate) use keys::Keys;
 pub(crate) use turn_rail::{draws_surface, surface_entry, Beside, Goal, RailSource, Way};
 pub(crate) use viewport::Viewport;
+pub(crate) use web_icons::link_icon;
 
 use std::{
     cell::{Cell, RefCell},

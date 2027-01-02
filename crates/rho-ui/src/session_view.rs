@@ -58,6 +58,7 @@ pub(crate) mod held_rows;
 mod history;
 mod hooks_notice;
 mod leaving;
+mod link_menus;
 mod live;
 mod messages;
 mod needs_you;
@@ -121,12 +122,13 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
-    Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
-    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
-    Delay, During, Entry, HandoffId, HandoffState, InputId, JobActivity, Kind, Location,
-    ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime,
-    Session, SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch,
-    TurnChange, TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
+    text_links, Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus,
+    BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
+    DaemonError, DaemonId, Delay, During, Entry, HandoffId, HandoffState, InputId, JobActivity,
+    Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run,
+    RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate, SteerId,
+    SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
+    UploadAction,
 };
 
 use self::back::Back;
@@ -185,7 +187,6 @@ use crate::{
     triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
-    web_link,
     window_fit::{self, Room},
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
@@ -1563,6 +1564,11 @@ impl SessionView {
     /// daemon's runtimes list them.
     pub(crate) fn model_labels(&self, cx: &App) -> ModelLabels<'_> {
         self.transcript.model_labels(cx)
+    }
+
+    /// The session, as last heard of.
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
     }
 
     /// The session, and the machine it is on.
@@ -3990,7 +3996,7 @@ impl SessionView {
                         .update(cx, |links, cx| links.follow(None, url, None, cx)),
                 }
             }
-            LinksEvent::UrlMenu { url, at } if web_link::web_url(url).is_none() => self
+            LinksEvent::UrlMenu { url, at } if text_links::web_url(url).is_none() => self
                 .transcript
                 .links()
                 .update(cx, |links, cx| links.follow(None, url, Some(*at), cx)),
@@ -4025,85 +4031,6 @@ impl SessionView {
     /// The links of its messages, whose clicks and menus it answers.
     pub(crate) fn links(&self) -> &Entity<PathLinks> {
         self.transcript.links()
-    }
-
-    /// What the session can do with a link: whether its files and
-    /// `localhost` are another machine's, and whether its Browser panel
-    /// opens pages, and is the person's to open them in.
-    fn link_here(&self, cx: &App) -> link_menu::Here {
-        let agent_browses = self.browser().is_some_and(|browser| {
-            browser.driver == BrowserDriver::Agent && browser.state == BrowserState::Running
-        });
-        let runs = if keys::in_page(cx) {
-            Runs::BehindPage
-        } else if self.transcript.links().read(cx).machine().is_local() {
-            Runs::Here
-        } else {
-            Runs::Remote
-        };
-        link_menu::Here {
-            runs,
-            browser: self.daemon.info().has_browser(),
-            agent_browses,
-        }
-    }
-
-    /// The pull requests, and the session with those under it, whose own its
-    /// panel shows. It walks the list: for a click or a menu, not a draw.
-    fn panel_pull_requests<'a>(&self, cx: &'a App) -> Option<(&'a PullRequests, PrTree)> {
-        let (prs, _) = self.prs.as_ref()?;
-        let (sidebar, _) = self.session_list.as_ref()?;
-        let tree = sidebar.read(cx).list().pr_tree(&self.key());
-        Some((prs.read(cx), tree))
-    }
-
-    /// The pull request at `url`, if the panel shows it.
-    fn pull_request_at(&self, url: &str, cx: &App) -> Option<PrLink> {
-        let (prs, tree) = self.panel_pull_requests(cx)?;
-        prs.at_url(&tree, url, cx)
-    }
-
-    /// Shows `link`'s menu at `at`, the pointer.
-    fn show_link_menu(
-        &self,
-        link: &MenuLink,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let mut here = self.link_here(cx);
-        here.browser &= !self.awaiting_join();
-        let entries = link_menu::entries(link, here);
-        let on_pick = Self::link_handler(cx);
-        self.link_menu.update(cx, |menu, cx| {
-            menu.show(
-                at,
-                |menu, _, _| link_menu::fill(menu, entries, &on_pick),
-                window,
-                cx,
-            );
-        });
-    }
-
-    fn link_handler(cx: &Context<'_, Self>) -> link_menu::PickHandler {
-        let view = cx.weak_entity();
-        Rc::new(move |pick, window, cx| {
-            let _ = view.update(cx, |this, cx| this.pick(pick, window, cx));
-        })
-    }
-
-    /// The actions for a file in the right panel.
-    pub(crate) fn file_menu(
-        &self,
-        source: link_menu::FileMenu,
-        folder: &Path,
-        path: &str,
-        menu: PopupMenu,
-        cx: &Context<'_, Self>,
-    ) -> PopupMenu {
-        let file = self.transcript.links().read(cx).file_in(folder, path);
-        let entries = link_menu::file_entries(&file, self.link_here(cx).runs, source);
-        link_menu::fill(menu, entries, &Self::link_handler(cx))
     }
 
     /// Does what a link's click, or its menu, picked.
@@ -5353,11 +5280,6 @@ impl SessionView {
     pub(crate) fn composer_cursor(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
         let input = self.composer.read(cx).input().read(cx);
         Some(input.prepaint_caret_geometry()?.cursor_bounds())
-    }
-
-    /// The session state behind this view, for UI tests.
-    pub(crate) fn session(&self) -> &Session {
-        &self.session
     }
 
     /// The kind of session the empty composer is worded for, for UI tests.

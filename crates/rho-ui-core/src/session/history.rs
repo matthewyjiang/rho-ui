@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use rho_protocol::methods::SessionHistoryResponse;
+use rho_protocol::methods::{HistoryEvent, SessionHistoryResponse};
 use rho_protocol::{EntryId, SessionEvent, ToolCallUpdate};
+
+use crate::SessionId;
 
 use super::{
     unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, ToolCall, Wake,
@@ -96,18 +98,7 @@ impl HistoryPage {
         let events = page
             .events
             .into_iter()
-            .map(|sent| SessionUpdate {
-                // Saved entries have no place in a stream.
-                seq: Seq(0),
-                event: sent.event,
-                at: sent.at.and_then(unix_millis),
-                notification: sent.notification,
-                // A page's stamps count the pages before it: no cursor
-                // for what follows the session's newest entries.
-                after_entry: None,
-                about: sent.about,
-                origin: sent.origin.map(Origin::from_wire),
-            })
+            .map(SessionUpdate::of_page)
             .collect();
         Self {
             through,
@@ -116,6 +107,24 @@ impl HistoryPage {
                 through,
                 page_bytes,
             }),
+        }
+    }
+}
+
+impl SessionUpdate {
+    /// One event of a page of history.
+    fn of_page(sent: HistoryEvent) -> Self {
+        Self {
+            // Saved entries have no place in a stream.
+            seq: Seq(0),
+            event: sent.event,
+            at: sent.at.and_then(unix_millis),
+            notification: sent.notification,
+            // A page's stamps count the pages before it: no cursor for
+            // what follows the session's newest entries.
+            after_entry: None,
+            about: sent.about,
+            origin: sent.origin.map(Origin::from_wire),
         }
     }
 }
@@ -144,6 +153,30 @@ impl Session {
     /// from it. `None` once it shows the whole conversation.
     pub fn earlier(&self) -> Option<&Earlier> {
         self.earlier.as_ref()
+    }
+
+    /// How many times the daemon replayed the conversation from a start of
+    /// its own, rather than from where the session left off: what came before
+    /// the entries shown may be another conversation since.
+    pub fn replays(&self) -> u64 {
+        self.replays
+    }
+
+    /// Whether the attachment is still catching up: its response or part of
+    /// its replay has yet to arrive. State changes until then are history,
+    /// not something happening now.
+    pub fn is_replaying(&self) -> bool {
+        !matches!(self.sync, Sync::Live)
+    }
+
+    /// The entries of `events`, a page of history reduced on its own.
+    pub(crate) fn of_page(id: SessionId, events: Vec<HistoryEvent>) -> Vec<Entry> {
+        let mut page = Session::new(id);
+        page.sync = Sync::Older;
+        for sent in events {
+            page.apply_event(SessionUpdate::of_page(sent));
+        }
+        page.entries
     }
 
     /// Puts `page` before the entries the session shows, and returns how

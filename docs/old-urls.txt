@@ -61,6 +61,8 @@
 /rho-ui/guide/find.html
 /rho-ui/guide/long-sessions
 /rho-ui/guide/long-sessions.html
+/rho-ui/guide/shared
+/rho-ui/guide/shared.html
 /rho-ui/guide/switching-models
 /rho-ui/guide/switching-models.html
 /rho-ui/guide/mcp-keys

@@ -1619,6 +1619,8 @@ pub struct Session {
     /// The newest saved entry before the ones shown, from a reset that
     /// opened with only the newest: see [`Self::prepend_history`].
     earlier: Option<Earlier>,
+    /// See [`Self::replays`].
+    replays: u64,
     /// The deferred items fetched so far ([`Self::fill_output`]).
     fetched: output::Fetched,
     /// The calls a page of history splits: see [`history::SplitCalls`].
@@ -1755,6 +1757,7 @@ impl Session {
             fetched: output::Fetched::new(),
             split: history::SplitCalls::default(),
             earlier: None,
+            replays: 0,
         }
     }
 
@@ -1782,6 +1785,7 @@ impl Session {
             ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
             ReplayStart::Reset { earlier } => {
                 self.earlier = earlier.cloned().map(Earlier::new);
+                self.replays += 1;
                 self.shown_since_cut = self.earlier.is_some().then(HashSet::new);
                 Some(Mark::start())
             }
@@ -2165,13 +2169,6 @@ impl Session {
     /// Whether the attach that follows the session has yet to answer.
     pub fn is_attaching(&self) -> bool {
         matches!(self.sync, Sync::Attaching(_))
-    }
-
-    /// Whether the attachment is still catching up: its response or part of
-    /// its replay has yet to arrive. State changes until then are history,
-    /// not something happening now.
-    pub fn is_replaying(&self) -> bool {
-        !matches!(self.sync, Sync::Live)
     }
 
     /// Context fill and spend, once reported.
