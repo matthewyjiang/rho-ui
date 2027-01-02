@@ -222,8 +222,8 @@ impl Onboarding {
 
     /// Reads the agents on `machine`, in place of what an earlier read
     /// found, then moves on whatever waited for them, and opens its
-    /// onboarding again for the draft `reopen`. A list that fails, or an
-    /// older rho's, has none.
+    /// onboarding again for the draft `reopen`. A list that fails has
+    /// none.
     fn find_agents(
         &mut self,
         machine: &MachineId,
@@ -235,7 +235,7 @@ impl Onboarding {
         let id = machine.clone();
         let read = cx.spawn_in(window, async move |this, cx| {
             let listed = daemon.list_runtimes().await;
-            let runtimes = listed.ok().flatten().unwrap_or_default();
+            let runtimes = listed.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.runtimes_listed(&id, &runtimes, window, cx);
             });

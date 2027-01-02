@@ -5,8 +5,8 @@
 //! is refused, and one without is incomplete, so the agent asks again. A
 //! turn on an agent signed out fails as rho fails it
 //! ([`AGENT_SIGNED_OUT`]), and works in the same session once it is signed
-//! in. A daemon the test doesn't have sign agents in names no
-//! `runtime_sign_in`, as an older one.
+//! in. A daemon the test doesn't have sign agents in refuses to say or sign
+//! in any.
 
 use std::collections::BTreeMap;
 
@@ -60,11 +60,6 @@ fn unknown_runtime() -> RpcError {
 }
 
 impl FakeAgentLogins {
-    /// Whether the daemon names `runtime_sign_in`.
-    pub(super) fn served(&self) -> bool {
-        !self.agents.is_empty()
-    }
-
     fn agent(&mut self, runtime: AgentRuntime) -> Result<&mut FakeAgent, RpcError> {
         Runtime::from_wire(runtime)
             .and_then(|runtime| self.agents.get_mut(runtime.name()))

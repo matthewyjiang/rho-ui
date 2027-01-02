@@ -39,8 +39,7 @@ pub(crate) enum Model {
 /// own lead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LeadsRunOn {
-    /// The daemon runs agents on Claude Code, and hasn't said whether the
-    /// lead is one.
+    /// The daemon hasn't said.
     Unread,
     /// rho's own loop alone.
     Rho,
@@ -374,11 +373,6 @@ impl RhoSettings {
         cx: &mut Context<'_, Self>,
     ) {
         self.disconnected(machine, cx);
-        let leads = if daemon.info().runs_agents_on_runtimes() {
-            LeadsRunOn::Unread
-        } else {
-            LeadsRunOn::Rho
-        };
         self.machines.push(MachineSettings {
             id: machine.clone(),
             daemon,
@@ -388,7 +382,7 @@ impl RhoSettings {
             stale: false,
             readers: Vec::new(),
             read_task: Task::ready(()),
-            leads,
+            leads: LeadsRunOn::Unread,
             leads_task: Task::ready(()),
             models_task: None,
             write_task: Task::ready(()),

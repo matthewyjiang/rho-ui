@@ -76,7 +76,7 @@ impl Auths {
     /// and signs it in.
     pub(crate) fn signs_in(&self, machine: &MachineId, runtime: Runtime) -> bool {
         self.entry(machine)
-            .is_some_and(|entry| entry.daemon.info().signs_in(runtime))
+            .is_some_and(|_| rho_ui_core::signs_in(runtime))
     }
 
     /// Whether `runtime`'s agent is signed in on `machine`, once known.

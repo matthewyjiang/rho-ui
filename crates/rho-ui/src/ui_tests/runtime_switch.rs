@@ -357,9 +357,9 @@ fn antigravity_models_that_cant_be_listed_say_so() {
     });
 }
 
-/// On a rho that runs leads on its own loop alone, an open lead stays there:
-/// its picker offers no other runtime's models, though its engine could
-/// switch, and their headings say why; it asks for none.
+/// Where leads run on rho's own loop alone, an open lead stays there: its
+/// picker offers rho's models alone, though its engine could switch, and it
+/// asks for no others.
 #[test]
 fn an_open_lead_switches_to_no_other_runtime() {
     let script = Script {
@@ -379,34 +379,28 @@ fn an_open_lead_switches_to_no_other_runtime() {
         is_usable(window, "config-panel")
     });
     ui.click("config-panel");
-    ui.wait_until("Claude Code's heading", |window, _, _| {
-        is_visible(window, "model-runtime-claude-code") && is_visible(window, "model-fake/small")
+    ui.wait_until("rho's models alone", |window, _, _| {
+        is_visible(window, "model-fake/small")
+            && !is_visible(window, "model-runtime-claude-code")
+            && !is_visible(window, "model-runtime-antigravity")
     });
-    ui.act(|window, _| assert!(!is_visible(window, "model-claude-code/sonnet")));
-    assert_eq!(
-        ui.label("model-runtime-claude-code").as_deref(),
-        Some("Claude Code (Leads run on Rho)")
-    );
-    assert_eq!(
-        ui.label("model-runtime-antigravity").as_deref(),
-        Some("Antigravity (Leads run on Rho)")
-    );
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "picker");
 
     ui.act(|window, cx| window.press("escape", cx));
-    open_on_a_new_list(&mut ui);
+    let lists = ui.fake().runtime_lists();
+    ui.click("config-panel");
+    ui.wait_for_daemon("the next open's list", |fake| fake.runtime_lists() > lists);
     assert_eq!(ui.fake().model_refreshes(), 0, "a lead asks for no models");
 }
 
-/// On a rho whose switched leads stay leads, an open lead switches to
-/// Claude Code and back from its picker, which lists the runtimes a lead
+/// An open lead switches to Claude Code and back from its picker, which lists the runtimes a lead
 /// runs on and no other. Each way asks first, leaves its seam, and the
 /// session is the same lead after it, the sessions it started under it.
 #[test]
 fn an_open_lead_switches_to_claude_code_and_back() {
     let script = Script {
-        runtimes: RuntimeMethods::SwitchesLeads,
+        runtimes: RuntimeMethods::ClaudeDelegates,
         ..Script::default()
     };
     let mut ui = Harness::start("runtime-switch-lead-both-ways", script);
@@ -471,25 +465,4 @@ fn an_open_lead_switches_to_claude_code_and_back() {
     shown(&mut ui, "on-claude-code", "model-fake/small");
     runs_on(&mut ui, None, 2);
     shots(&mut ui, "back");
-}
-
-/// A daemon before rho 3.17 can't switch an open session's runtime: its
-/// picker offers no other runtime's models, for new sessions only.
-#[test]
-fn a_daemon_before_switches_offers_no_other_runtime() {
-    let script = Script {
-        runtimes: RuntimeMethods::BeforeSwitch,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("runtime-switch-before", script);
-    replied_session(&mut ui);
-    ui.click("config-panel");
-    ui.wait_until("Claude Code's heading", |window, _, _| {
-        is_visible(window, "model-runtime-claude-code") && is_visible(window, "model-fake/small")
-    });
-    ui.act(|window, _| assert!(!is_visible(window, "model-claude-code/sonnet")));
-    assert_eq!(
-        ui.label("model-runtime-claude-code").as_deref(),
-        Some("Claude Code (New sessions only)")
-    );
 }

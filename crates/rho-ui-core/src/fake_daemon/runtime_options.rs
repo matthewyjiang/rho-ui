@@ -3,12 +3,9 @@
 //!
 //! - `rho/runtime/list` lists Devin's options a person chooses once a run
 //!   on it showed them: Platform alone ([`DEVIN_PLATFORM`]), as Devin
-//!   offered it. It names `person_runtime_options` and
-//!   `new_session_permission_mode` in its hello, and marks Devin a preview.
+//!   offered it. It marks Devin a preview.
 //!   With [`super::Script::devin`] [`DevinOptions::Unseen`] no Devin session
-//!   ran on the machine yet, so it lists none; with [`DevinOptions::Rho318`]
-//!   it is rho 3.18's daemon: it lists every option Devin offered
-//!   ([`DEVIN_RHO_OPTIONS`] too), and names neither feature nor a preview.
+//!   ran on the machine yet, so it lists none.
 //! - A session on an agent's runtime opens with the options its
 //!   `rho/session/new` named, and takes the `runtime_options` change, which
 //!   replaces them all, until a turn's prompt first reaches its agent; then
@@ -16,16 +13,15 @@
 //!   ([`started_reason`]). Every reset replay sends its options right after
 //!   its `engine`, as each change does. A session on rho's own loop takes
 //!   none.
-//! - A new session opens in the mode its `rho/session/new` asks for, where
-//!   the daemon names `new_session_permission_mode`: on Devin, a mode but
+//! - A new session opens in the mode its `rho/session/new` asks for: on Devin, a mode but
 //!   Bypass is refused.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use rho_protocol::{
-    methods::PermissionMode, AgentRuntime, DaemonFeature, EngineUnsupported, ErrorCode, RpcError,
-    RuntimeOption, RuntimeOptionValue, SeenRuntimeOptions, SessionCapability,
-    SessionCapabilityStatus, SessionConfigureResponse, SessionEvent,
+    methods::PermissionMode, AgentRuntime, EngineUnsupported, ErrorCode, RpcError, RuntimeOption,
+    RuntimeOptionValue, SeenRuntimeOptions, SessionCapability, SessionCapabilityStatus,
+    SessionConfigureResponse, SessionEvent,
 };
 
 use super::{FakeDaemon, FakeSession, RuntimeMethods};
@@ -34,14 +30,12 @@ use crate::Runtime;
 /// What the fake daemon knows of Devin's options ([`super::Script::devin`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DevinOptions {
-    /// As rho 3.19 once a Devin run showed them: Platform alone.
+    /// Once a Devin run showed them: Platform alone.
     #[default]
     Seen,
-    /// As rho 3.19 before any Devin run on the machine: none.
+    /// Before any Devin run on the machine: none.
     Unseen,
-    /// As rho 3.18: every option Devin offered, and no 3.19 feature.
-    Rho318,
-    /// As rho 3.19 on a machine without Devin: none, and Devin unavailable.
+    /// On a machine without Devin: none, and Devin unavailable.
     Missing,
 }
 
@@ -52,14 +46,6 @@ pub const DEVIN_PLATFORM: (&str, &str, [&str; 3], &str) = (
     ["linux", "macos", "windows"],
     "linux",
 );
-
-/// The options Devin offers that rho 3.19 sets or leaves, `(id, name)`,
-/// which rho 3.18 lists for people too.
-pub const DEVIN_RHO_OPTIONS: [(&str, &str); 3] = [
-    ("org_id", "Organization"),
-    ("repos", "Repositories"),
-    ("persona_slug", "Persona"),
-];
 
 /// Why a session `engine` runs takes no change of its options once a turn
 /// started, in rho's words.
@@ -83,42 +69,8 @@ impl DevinOptions {
                 .collect(),
             default,
         );
-        let options = match self {
-            Self::Seen => vec![platform],
-            Self::Unseen | Self::Missing => return None,
-            Self::Rho318 => DEVIN_RHO_OPTIONS
-                .iter()
-                .map(|(id, name)| RuntimeOption::new(*id, *name, Vec::new(), ""))
-                .chain([platform])
-                .collect(),
-        };
         // 2026-01-01, as the fake's saved sessions; rho-ui reads none.
-        Some(SeenRuntimeOptions::new(options, 1_767_225_600))
-    }
-
-    /// Whether `rho/runtime/list` marks Devin a preview.
-    pub(super) fn preview(self) -> bool {
-        self != Self::Rho318
-    }
-
-    /// Adds the features of rho 3.19 the daemon names.
-    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
-        features.insert(DaemonFeature::RuntimeOptions);
-        if self != Self::Rho318 {
-            features.insert(DaemonFeature::RuntimeDefaults);
-            features.insert(DaemonFeature::PersonRuntimeOptions);
-            features.insert(DaemonFeature::NewSessionPermissionMode);
-        }
-    }
-
-    /// The mode a new session opens in: the one `asked`, from a daemon
-    /// that takes one, else the config's.
-    pub(super) fn opening_mode(
-        self,
-        asked: Option<PermissionMode>,
-        config: Option<PermissionMode>,
-    ) -> Option<PermissionMode> {
-        asked.filter(|_| self != Self::Rho318).or(config)
+        (self == Self::Seen).then(|| SeenRuntimeOptions::new(vec![platform], 1_767_225_600))
     }
 }
 
@@ -198,8 +150,8 @@ impl FakeSession {
     /// The `engine` event a replay or a turn sends, from a daemon that
     /// serves `runtimes`: once a turn's prompt reached its agent, it can't
     /// change its options.
-    fn engine_event(&self, runtimes: RuntimeMethods) -> Option<SessionEvent> {
-        let mut event = super::runtimes::engine_event(self.engine(), runtimes)?;
+    fn engine_event(&self, runtimes: RuntimeMethods) -> SessionEvent {
+        let mut event = super::runtimes::engine_event(self.engine(), runtimes);
         if let SessionEvent::Engine {
             engine,
             capabilities,
@@ -214,17 +166,13 @@ impl FakeSession {
                 ));
             }
         }
-        Some(event)
+        event
     }
 
     /// The `engine` event a reset replay sends from a daemon that serves
-    /// `runtimes`, then its `runtime_options`; none from a daemon before
-    /// runtimes.
+    /// `runtimes`, then its `runtime_options`.
     pub(super) fn runtime_events(&self, runtimes: RuntimeMethods) -> Vec<SessionEvent> {
-        let Some(engine) = self.engine_event(runtimes) else {
-            return Vec::new();
-        };
-        std::iter::once(engine)
+        std::iter::once(self.engine_event(runtimes))
             .chain(self.runtime_options_event())
             .collect()
     }
@@ -245,9 +193,7 @@ impl FakeSession {
             return;
         }
         self.settings.agent_started = true;
-        if let Some(event) = self.engine_event(runtimes) {
-            self.publish(event);
-        }
+        self.publish(self.engine_event(runtimes));
     }
 
     /// Takes the `runtime_options` change: `options` replace the session's

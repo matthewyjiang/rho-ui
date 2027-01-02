@@ -177,6 +177,7 @@ pub use pull_requests::PullRequestError;
 pub use push::PushError;
 pub use queue::{During, Prompted, Unqueued};
 pub use reports::{Report, ReportError};
+pub use runtime_sign_in::signs_in;
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use shared_setup::{Refusal, Stopped};
 pub use tool_output::OutputError;
@@ -643,45 +644,6 @@ impl DaemonInfo {
     pub fn updates_rho(&self) -> bool {
         self.features.contains(&DaemonFeature::DaemonUpdate)
     }
-
-    /// Whether the sessions a session starts can run on another runtime
-    /// than rho's own loop (`started_session_runtimes`): it takes
-    /// [`StartedSessionChange::Model`] on another runtime. An earlier daemon
-    /// refuses that, and
-    /// starts them on rho's loop.
-    pub fn chooses_started_runtimes(&self) -> bool {
-        self.features
-            .contains(&DaemonFeature::StartedSessionRuntimes)
-    }
-
-    /// Whether it runs an agent written for rho's own loop, such as
-    /// [`LEAD_AGENT`], on another runtime too (`agent_runtimes`, rho 3.30
-    /// on). Whether it runs a given one there is that agent's to say
-    /// ([`Daemon::leads_run_on_claude_code`]).
-    pub fn runs_agents_on_runtimes(&self) -> bool {
-        self.features.contains(&DaemonFeature::AgentRuntimes)
-    }
-
-    /// Whether a session that switches runtime keeps its agent, and may
-    /// switch while the sessions it started work (`switch_keeps_agent`): an
-    /// earlier daemon would make a lead on Claude Code a plain session.
-    pub fn switch_keeps_agent(&self) -> bool {
-        self.features.contains(&DaemonFeature::SwitchKeepsAgent)
-    }
-
-    /// Whether child sessions inherit the choice live and changes apply
-    /// even during a turn (`started_sessions_inherit`).
-    pub fn inherits_started_sessions(&self) -> bool {
-        self.features
-            .contains(&DaemonFeature::StartedSessionsInherit)
-    }
-
-    /// Whether it takes [`StartedSessionChange::Reasoning`]
-    /// (`started_session_reasoning`): an earlier daemon refuses it.
-    pub fn chooses_started_reasoning(&self) -> bool {
-        self.features
-            .contains(&DaemonFeature::StartedSessionReasoning)
-    }
 }
 
 /// What [`Daemon::new_session`] opens a session with besides its folder.
@@ -692,15 +654,14 @@ pub struct OpenWith {
     /// The permission mode it opens in; `None`, the one rho's config or
     /// its starter's choice gives it. rho saves one asked for as the
     /// session's own, which no later change to the config moves, so ask
-    /// only for one that differs. A daemon before rho 3.19 ignores it.
+    /// only for one that differs.
     pub mode: Option<PermissionMode>,
     /// The options of the runtime's agent, by id, such as Devin's
     /// `platform`; one left out keeps the agent's default.
     pub runtime_options: BTreeMap<String, String>,
     /// The model a session on rho's own loop opens on in place of rho's
     /// conversation model, without which rho refuses to open one that
-    /// names none. A daemon that doesn't name `setup_models` ignores it:
-    /// switch the session once it opened.
+    /// names none.
     pub model: Option<ModelRef>,
 }
 
@@ -1970,13 +1931,12 @@ impl Daemon {
 
     /// The runtimes a new session may run on, rho's own first, each with
     /// the models it offers and why this machine can't run it, if it
-    /// can't; one a newer daemon added is left out. `None` from a daemon
-    /// before rho 3.10, which runs sessions on rho's own loop alone.
+    /// can't; one a newer daemon added is left out.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses the request or the connection is gone.
-    pub async fn list_runtimes(&self) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
+    pub async fn list_runtimes(&self) -> Result<Vec<RuntimeInfo>, DaemonError> {
         self.request_runtimes(self.runtime_list_params()).await
     }
 
@@ -1986,7 +1946,7 @@ impl Daemon {
     /// # Errors
     ///
     /// As [`Self::list_runtimes`].
-    pub async fn discover_runtimes(&self) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
+    pub async fn discover_runtimes(&self) -> Result<Vec<RuntimeInfo>, DaemonError> {
         self.request_runtimes(self.runtime_list_params().with_path_refresh())
             .await
     }
@@ -1998,12 +1958,9 @@ impl Daemon {
     async fn request_runtimes(
         &self,
         params: rho_protocol::RuntimeListParams,
-    ) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
-        match self.client.request::<methods::RuntimeList>(&params).await {
-            Ok(list) => Ok(Some(RuntimeInfo::from_list(&list, &self.info().features))),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+    ) -> Result<Vec<RuntimeInfo>, DaemonError> {
+        let list = self.client.request::<methods::RuntimeList>(&params).await?;
+        Ok(RuntimeInfo::from_list(&list))
     }
 
     /// Installs the program `runtime`'s sessions run on the daemon's
@@ -2039,39 +1996,25 @@ impl Daemon {
     /// Fails if `cwd` or one of `added_dirs` is not an absolute path to an
     /// existing directory, the daemon's rho has no lead agent (an older rho
     /// refuses it as an unknown agent) or can't run it on `with`'s runtime,
-    /// or the connection is gone. A daemon that runs agents on rho's own
-    /// loop alone ([`DaemonInfo::runs_agents_on_runtimes`]) isn't asked for
-    /// another.
+    /// or the connection is gone.
     pub async fn new_lead(
         &self,
         cwd: &Path,
         added_dirs: &[PathBuf],
         with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
-        // One before rho 3.10 would open it on rho's loop without a word.
-        if let Some(runtime) = with.runtime.external() {
-            if !self.info().runs_agents_on_runtimes() {
-                return Err(DaemonError::Refused(format!(
-                    "Rho there is too old to run a lead on {}.",
-                    runtime.name()
-                )));
-            }
-        }
         self.open_session(cwd, Some(LEAD_AGENT), Checkout::Local, added_dirs, with)
             .await
     }
 
-    /// Whether a new lead can run on Claude Code: the daemon runs agents on
-    /// other runtimes, and lists it for the [`LEAD_AGENT`] a lead's folder
+    /// Whether a new lead can run on Claude Code: the daemon lists it for
+    /// the [`LEAD_AGENT`] a lead's folder
     /// loads, which may be the user's own.
     ///
     /// # Errors
     ///
     /// Fails if the daemon can't list its agents or the connection is gone.
     pub async fn leads_run_on_claude_code(&self) -> Result<bool, DaemonError> {
-        if !self.info().runs_agents_on_runtimes() {
-            return Ok(false);
-        }
         let listed = self.agents(None).await?;
         Ok((listed.iter().flat_map(|listed| &listed.agents))
             .find(|agent| agent.id == LEAD_AGENT)
@@ -2080,10 +2023,8 @@ impl Daemon {
 
     /// Sends `rho/session/new` as `agent`, or the default agent with `None`,
     /// for a session whose tools reach `added_dirs` besides `cwd`, opened
-    /// `with` what it names. The mode goes only to a daemon that opens a
-    /// session in the one asked for, and the runtime's options only to one
-    /// that takes them, for another runtime than rho's, and the model only
-    /// to one that opens a session on it: an earlier one ignores them.
+    /// `with` what it names: the runtime's options only for another runtime
+    /// than rho's, and the model only for rho's.
     async fn open_session(
         &self,
         cwd: &Path,
@@ -2092,13 +2033,11 @@ impl Daemon {
         added_dirs: &[PathBuf],
         with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
-        let features = &self.info().features;
         let mut setup = session_setup();
         setup.additional_directories = added_dirs.to_vec();
         setup.model = with
             .model
             .filter(|_| with.runtime == Runtime::Rho)
-            .filter(|_| features.contains(&DaemonFeature::SetupModels))
             .map(|model| SetupModel::new(model.into_wire()));
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
@@ -2109,28 +2048,17 @@ impl Daemon {
             grant: None,
             worktree: checkout == Checkout::NewWorktree,
         };
-        let mode = with
-            .mode
-            .filter(|_| features.contains(&DaemonFeature::NewSessionPermissionMode));
-        let runtime_options = match with.runtime.external() {
-            Some(_) if features.contains(&DaemonFeature::RuntimeOptions) => with.runtime_options,
-            _ => BTreeMap::new(),
-        };
-        // The plain request, unless there is another runtime or a mode to
-        // send: a daemon before rho 3.10 reads no query.
-        let response = if with.runtime.external().is_some() || mode.is_some() {
-            let mut query = SessionNewQuery::new(
-                params.clone(),
-                with.runtime.external().map(Runtime::to_wire),
-            );
-            query.permission_mode = mode.map(PermissionMode::to_wire);
-            query.runtime_options = runtime_options;
-            self.client
-                .request::<methods::SessionNewQueried>(&query)
-                .await?
-        } else {
-            self.client.request::<methods::SessionNew>(&params).await?
-        };
+        let agent = params.agent.clone();
+        let runtime = with.runtime.external();
+        let mut query = SessionNewQuery::new(params, runtime.map(Runtime::to_wire));
+        query.permission_mode = with.mode.map(PermissionMode::to_wire);
+        if runtime.is_some() {
+            query.runtime_options = with.runtime_options;
+        }
+        let response = self
+            .client
+            .request::<methods::SessionNewQueried>(&query)
+            .await?;
         Ok(SessionSetup {
             id: response.session.into(),
             options: response.options,
@@ -2138,7 +2066,7 @@ impl Daemon {
                 branch: worktree.branch,
                 path: worktree.path,
             }),
-            agent: params.agent,
+            agent,
         })
     }
 
@@ -2677,8 +2605,6 @@ impl Daemon {
     /// session control open with, returning the session's own settings,
     /// which stay as they are. The session hears of the new choice as an
     /// event, which [`crate::Session::started_session_defaults`] follows.
-    /// A daemon without [`DaemonInfo::inherits_started_sessions`] waits
-    /// until a running turn ends to apply the change and answer.
     ///
     /// # Errors
     ///
@@ -2733,8 +2659,7 @@ impl Daemon {
     /// Gives session `id`, whose choice for the sessions it starts is
     /// `current`, the parts of `wanted` that differ, such as another
     /// session's, a part not chosen included: the mode, then the runtime
-    /// and model, then the reasoning level, from a daemon that
-    /// [takes one](DaemonInfo::chooses_started_reasoning). An unknown mode,
+    /// and model, then the reasoning level. An unknown mode,
     /// runtime or level is not copied.
     ///
     /// # Errors
@@ -2767,7 +2692,6 @@ impl Daemon {
             StartedReasoning::Unknown => None,
         }
         .filter(|_| wanted.reasoning() != current.reasoning())
-        .filter(|_| self.info().chooses_started_reasoning())
         .map(StartedSessionChange::Reasoning);
         for change in [mode, model, reasoning].into_iter().flatten() {
             self.set_started_session_default(id, change).await?;

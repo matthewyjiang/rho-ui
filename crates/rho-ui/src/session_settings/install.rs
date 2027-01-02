@@ -171,7 +171,7 @@ impl RuntimeInstalls {
                 Ok(()) => match Fetched::read(&daemon, ListFor::Background).await {
                     // Trying again lists them again: the install is there.
                     Fetched::Failed(error) => Err(error),
-                    listed => Ok(listed),
+                    listed @ Fetched::Listed(..) => Ok(listed),
                 },
                 Err(error) => Err(error),
             };

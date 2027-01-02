@@ -32,17 +32,8 @@ use crate::design::{space, CHROME, TOOL};
 /// chosen: the sessions take the config's.
 const DEFAULT: &str = "Default";
 
-/// When a change to the choice applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Applies {
-    /// A daemon with live inheritance, including while a turn runs.
-    NewChildren,
-    /// No change is on its way or the turn has ended.
-    Now,
-    /// When the session's turn under way ends: the sessions the turn starts
-    /// until then open with the choice as it was.
-    WhenTurnEnds,
-}
+/// What a change to the choice applies to, also while a turn runs.
+const APPLIES: &str = "Applies to new child sessions";
 
 /// What the sessions a session starts open with, as the panel names it.
 pub(super) struct Shown {
@@ -98,9 +89,6 @@ impl SessionSettings {
     }
 
     pub(super) fn shown_source(&self) -> Option<Source> {
-        if !self.daemon.info().inherits_started_sessions() {
-            return None;
-        }
         let source = self.started_source.as_ref()?;
         Some(if self.changes.overriding() {
             Source::Overridden
@@ -179,9 +167,8 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 
 /// The band under the list: the reasoning level and the mode the sessions
 /// open in, with a warning for a mode the daemon reports as unknown, for
-/// Auto without a classifier model, or for a runtime that can't run here,
-/// and a note while a change waits for the turn to end. The levels sit as
-/// the session's own do, in `width`.
+/// Auto without a classifier model, or for a runtime that can't run here.
+/// The levels sit as the session's own do, in `width`.
 pub(super) fn render_band(
     shown: &Shown,
     panel: &Panel,
@@ -190,11 +177,7 @@ pub(super) fn render_band(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let Panel {
-        applies,
-        availability,
-        ..
-    } = *panel;
+    let availability = panel.availability;
     let started = &shown.defaults;
     let levels = shown.levels.as_ref().map(|levels| {
         let row = level_row(started.reasoning(), levels, availability);
@@ -244,19 +227,9 @@ pub(super) fn render_band(
                 .pb(space::SIBLING)
                 .child(row.render(install, cx))
         }))
-        .when(applies == Applies::NewChildren, |this| {
-            let text = "Applies to new child sessions";
-            this.child(h_flex().px(ROW_INSET).pb(space::SIBLING)
-                .id("config-started-applies").test_support().aria_label(text)
-                .child(lane(None, Label::new(text).text_xs().text_color(theme.muted_foreground))))
-        })
-        .when(applies == Applies::WhenTurnEnds, |this| {
-            this.child(note(
-                "config-started-waiting",
-                "Applies when the current turn ends.",
-                theme.muted_foreground,
-            ))
-        })
+        .child(h_flex().px(ROW_INSET).pb(space::SIBLING)
+            .id("config-started-applies").test_support().aria_label(APPLIES)
+            .child(lane(None, Label::new(APPLIES).text_xs().text_color(theme.muted_foreground))))
 }
 
 /// A band of controls under the list: `label` on the rows' text lane, and

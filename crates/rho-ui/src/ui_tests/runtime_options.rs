@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use rho_ui_core::agent_settings::SettingValue;
-use rho_ui_core::fake_daemon::{started_reason, DevinOptions};
+use rho_ui_core::fake_daemon::started_reason;
 use rho_ui_core::{AgentRuntime, PermissionMode, Runtime};
 
 use super::experimental::offer;
@@ -184,36 +184,4 @@ fn the_platform_is_fixed_once_a_turn_started() {
     ui.act(|window, _| assert_eq!(checked(window, "runtime-option-platform-linux"), Some(true)));
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "fixed");
-}
-
-/// Rho 3.18 lists every option Devin offered, those rho sets among them,
-/// and says nothing of a preview: Devin gets no rows, and its name no mark.
-#[test]
-fn rho_3_18_shows_no_options() {
-    let script = Script {
-        devin: DevinOptions::Rho318,
-        ..Script::default()
-    };
-    let mut ui = Harness::start("runtime-options-3-18", script);
-    ui.fake().edit_agent_setting(
-        "behavior.permission_mode",
-        SettingValue::Text("bypass".to_owned()),
-    );
-    ui.open_draft();
-    draft_on(&mut ui, Runtime::Rho);
-    pick_devin(&mut ui);
-    draft_on(&mut ui, Runtime::Devin);
-    ui.click("config-panel");
-    ui.wait_until("the panel", |window, _, _| {
-        is_visible(window, "config-panel-content")
-    });
-    ui.act(|window, cx| window.input("devin", cx));
-    ui.wait_until("Devin's section", |window, _, _| {
-        is_visible(window, "model-runtime-devin")
-    });
-    assert_eq!(ui.label("model-runtime-devin").as_deref(), Some("Devin"));
-    ui.wait_until("no Platform row", |window, _, _| {
-        !is_visible(window, "runtime-option-platform")
-            && !is_visible(window, "runtime-option-platform-linux")
-    });
 }

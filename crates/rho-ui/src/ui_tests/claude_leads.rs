@@ -76,7 +76,7 @@ fn pick_opus(ui: &mut Harness, machine: &MachineId) {
 /// runtime's. The lead that the message starts, not only its draft's
 /// session, runs there as Rho's lead agent, on the model picked, in a
 /// folder of its own, reaching the projects picked, and starts its workers
-/// there. It stays there: its own list picks no model of Rho's.
+/// there.
 #[test]
 fn a_lead_starts_on_the_claude_code_model_picked() {
     let rho_home = tempfile::tempdir().expect("a rho home");
@@ -153,12 +153,6 @@ fn a_lead_starts_on_the_claude_code_model_picked() {
     ui.wait_for_panel();
     next_list_shows(&mut ui, "agents-item-local-orch");
     shots(&mut ui, "tree");
-
-    ui.click("config-panel");
-    ui.wait_until("its runtimes", |window, _, _| {
-        is_visible(window, "model-runtime-claude-code") && is_visible(window, "model-runtime-rho")
-    });
-    ui.act(|window, _| assert!(!is_visible(window, "model-fake/small")));
 }
 
 /// On a machine set up with Claude Code alone, whose Rho has no model, a new

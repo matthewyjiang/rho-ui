@@ -9,12 +9,11 @@
 //! [`Runtime::name`] is rho-ui's own. Whether a runtime ships as a preview
 //! is the daemon's to say ([`RuntimeInfo::preview`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use rho_protocol::{
-    AgentRuntime, DaemonFeature, RpcError, RuntimeListResponse, SessionCapability,
-    SessionCapabilityStatus,
+    AgentRuntime, RpcError, RuntimeListResponse, SessionCapability, SessionCapabilityStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -192,7 +191,7 @@ impl RuntimeInfo {
     }
 
     /// The permission modes a new session on it takes, strictest first;
-    /// `None` from a daemon that can't tell or an earlier one. rho refuses
+    /// `None` from a daemon that can't tell. rho refuses
     /// to open one in any other.
     pub fn permission_modes(&self) -> Option<&[PermissionMode]> {
         self.permission_modes.as_deref()
@@ -200,38 +199,19 @@ impl RuntimeInfo {
 
     /// The options of its agent a person chooses for a session on it, such
     /// as Devin's platform, as its agent offered them to the last session
-    /// rho opened on it: none until a session showed them, and none from a
-    /// daemon before rho 3.19, which lists every option, rho's to set
-    /// included.
+    /// rho opened on it: none until a session showed them.
     pub fn options(&self) -> &[RuntimeOption] {
         &self.options
     }
 
-    pub(crate) fn from_list(
-        list: &RuntimeListResponse,
-        features: &BTreeSet<DaemonFeature>,
-    ) -> Vec<Self> {
-        let defaults = features.contains(&DaemonFeature::RuntimeDefaults);
-        let listed = if features.contains(&DaemonFeature::PersonRuntimeOptions) {
-            OptionsListed::ForPeople
-        } else {
-            OptionsListed::Every
-        };
-        list.runtimes
-            .iter()
-            .filter_map(|info| {
-                let mut runtime = Self::from_wire(info, listed)?;
-                runtime.defaults &= defaults;
-                Some(runtime)
-            })
-            .collect()
+    pub(crate) fn from_list(list: &RuntimeListResponse) -> Vec<Self> {
+        list.runtimes.iter().filter_map(Self::from_wire).collect()
     }
 
     /// `None` for a runtime a newer daemon added. Models a newer daemon
     /// lists in a way this build can't read are read as unlisted, as rho's
-    /// protocol says, so the runtime still offers its default. Its options
-    /// are read only where `listed` says the daemon lists a person's alone.
-    fn from_wire(info: &rho_protocol::RuntimeInfo, listed: OptionsListed) -> Option<Self> {
+    /// protocol says, so the runtime still offers its default.
+    fn from_wire(info: &rho_protocol::RuntimeInfo) -> Option<Self> {
         let runtime = Runtime::from_wire(info.runtime)?;
         let models = match &info.models {
             rho_protocol::RuntimeModels::ModelList => RuntimeModels::Session,
@@ -245,12 +225,10 @@ impl RuntimeInfo {
                 RuntimeModels::Unlisted
             }
         };
-        let options = match (listed, &info.options) {
-            (OptionsListed::ForPeople, Some(seen)) => {
-                seen.options.iter().map(RuntimeOption::from_wire).collect()
-            }
-            (OptionsListed::Every, _) | (_, None) => Vec::new(),
-        };
+        let options = (info.options.iter())
+            .flat_map(|seen| &seen.options)
+            .map(RuntimeOption::from_wire)
+            .collect();
         Some(Self {
             runtime,
             name: info.name.clone(),
@@ -270,15 +248,6 @@ impl RuntimeInfo {
             options,
         })
     }
-}
-
-/// Which options a daemon's `rho/runtime/list` lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OptionsListed {
-    /// Only those a person chooses (`person_runtime_options`, rho 3.19).
-    ForPeople,
-    /// Every option the agent offered, rho's to set among them.
-    Every,
 }
 
 /// One option of a runtime's agent a person chooses for a session, such as
@@ -546,8 +515,7 @@ mod tests {
             ),
         ] {
             let info = rho_protocol::RuntimeInfo::new(AgentRuntime::Antigravity, None, models);
-            let read = RuntimeInfo::from_wire(&info, OptionsListed::ForPeople)
-                .expect("Antigravity is a known runtime");
+            let read = RuntimeInfo::from_wire(&info).expect("Antigravity is a known runtime");
             assert_eq!(read.runtime(), Runtime::Antigravity);
             assert_eq!(read.models(), &expected);
         }

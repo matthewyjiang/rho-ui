@@ -13,7 +13,7 @@ use rho_protocol::{
     SessionEvent, SessionSearchHit, SessionSearchParams, SessionSearchResponse,
 };
 
-use super::{runtimes::RuntimeMethods, service::detailed, FakeSession, State};
+use super::{service::detailed, FakeSession, State};
 
 /// Sessions on a page, as rho's when the request doesn't say: rho-ui
 /// doesn't.
@@ -57,7 +57,7 @@ impl State {
             .into_iter()
             // What people write to a bot stays out of search, as in rho.
             .filter(|(_, session)| session.bot_channel.is_none())
-            .filter_map(|(id, session)| hit(id, session, &words, self.runtimes))
+            .filter_map(|(id, session)| hit(id, session, &words))
             .collect();
         let total = u64::try_from(hits.len()).expect("a fake's sessions fit in u64");
         let page = hits.into_iter().take(PAGE).collect();
@@ -67,12 +67,7 @@ impl State {
 
 /// Session `id` as a hit for `words`, if a message of it holds them all,
 /// listed as `rho/session/list_detailed` lists it.
-fn hit(
-    id: &str,
-    session: &FakeSession,
-    words: &[Regex],
-    runtimes: RuntimeMethods,
-) -> Option<SessionSearchHit> {
+fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearchHit> {
     let matching: Vec<Message> = messages(session)
         .into_iter()
         .filter(|message| words.iter().all(|word| word.is_match(&message.text)))
@@ -87,7 +82,7 @@ fn hit(
         .map(|message| excerpt(message, words))
         .collect();
     Some(SessionSearchHit::new(
-        detailed(id, session, runtimes),
+        detailed(id, session),
         count,
         excerpts,
     ))

@@ -29,7 +29,7 @@ use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
 use super::runtime_options::{self, OptionsView};
-use super::started::{self, Applies, Shown};
+use super::started::{self, Shown};
 use super::{
     choice_menu, Availability, Change, MenuChoice, Picking, Place, Reach, SessionSettings,
     SettingsEvent,
@@ -74,13 +74,12 @@ const FIELD_LEAST: Rems = Rems(SEARCH_HEIGHT.0 + 6. * LIST_ROW.0);
 /// button rather than hide a bar.
 const LIST_LEAST: Rems = Rems(8.);
 
-/// The least it takes over the choice of a daemon with live inheritance,
-/// whose source and note take two rows more, over the foot, and on a phone's
+/// The least it takes over the choice for child sessions, whose source and note take two rows more, over the foot, and on a phone's
 /// page: its search field and one row.
-const LIVE_LIST_LEAST: Rems = Rems(4.);
+const SHORT_LIST_LEAST: Rems = Rems(4.);
 
 /// The least the panel takes with a source: the switch and the source
-/// (4½), [`LIVE_LIST_LEAST`], both controls and the note (6½), and room for
+/// (4½), [`SHORT_LIST_LEAST`], both controls and the note (6½), and room for
 /// rounding. At 175% in 720×480 it covers the panel's button.
 const SOURCE_PANEL_LEAST: Rems = Rems(16.);
 
@@ -275,7 +274,6 @@ pub(super) struct Panel {
     /// A lead or another session, which names the switch's tab for its
     /// own model.
     pub(super) kind: Kind,
-    pub(super) applies: Applies,
     pub(super) availability: Availability,
     pub(super) band: Band,
     /// The session's runtime sets its model's reasoning and fast mode
@@ -318,8 +316,7 @@ pub(super) fn render_panel(
         }
         _ => None,
     };
-    let live = matches!(panel.started, Some((_, Picking::Started)))
-        && panel.applies == Applies::NewChildren;
+    let for_started = matches!(panel.started, Some((_, Picking::Started)));
     let mut height = panel.room.most_height(panel.place, window);
     if source.is_some() {
         let clear = kept_clear(window);
@@ -355,8 +352,8 @@ pub(super) fn render_panel(
         on_page && height.is_some_and(|height| height < BARS_LEAST.to_pixels(window.rem_size()));
     let least = if list_alone {
         Rems::default()
-    } else if live || on_page || foot.is_some() {
-        LIVE_LIST_LEAST
+    } else if for_started || on_page || foot.is_some() {
+        SHORT_LIST_LEAST
     } else {
         LIST_LEAST
     };

@@ -1,5 +1,5 @@
-//! What sessions on Claude Code start, on a daemon that lets them, as rho
-//! 3.30 does (`RuntimeMethods::ClaudeDelegates`): an orchestrator among a
+//! What sessions on Claude Code start, on a daemon that lets them
+//! (`RuntimeMethods::ClaudeDelegates`): an orchestrator among a
 //! lead's agents, and what Child sessions offers and keeps.
 
 use rho_ui_core::{

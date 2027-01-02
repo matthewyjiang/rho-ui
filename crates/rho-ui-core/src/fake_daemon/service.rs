@@ -91,10 +91,10 @@ use super::{
     host::{failed, HostMethods},
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
-    runtimes::{self, Antigravity, RuntimeMethods},
+    runtimes::{self, Antigravity},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
-    started::{StartedChange, StartedInheritance, StartedRuntimes},
+    started::StartedChange,
     steers, surface,
     worktrees::WorktreeMethods,
     Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Stamp,
@@ -103,10 +103,8 @@ use super::{
 
 /// The features every fake daemon names, whatever its script. rho-protocol
 /// asks for those of uploads before it sends one.
-const ALWAYS_NAMED: [DaemonFeature; 9] = [
+const ALWAYS_NAMED: [DaemonFeature; 7] = [
     DaemonFeature::EntryCursors,
-    DaemonFeature::SetupModels,
-    DaemonFeature::StartedSessionReasoning,
     DaemonFeature::ReplayWindows,
     DaemonFeature::DeferredToolOutput,
     DaemonFeature::ToldStarter,
@@ -370,14 +368,9 @@ fn refuse(left: &mut usize, message: &str) -> Result<(), RpcError> {
     Err(RpcError::new(ErrorCode::InternalError, message))
 }
 
-/// Session `id` as a row of `rho/session/list_detailed`, with its engine
-/// unless the daemon is from before `runtimes`.
-pub(super) fn detailed(
-    id: &str,
-    session: &FakeSession,
-    runtimes: RuntimeMethods,
-) -> DetailedSessionSummary {
-    let row = DetailedSessionSummary::new(
+/// Session `id` as a row of `rho/session/list_detailed`.
+pub(super) fn detailed(id: &str, session: &FakeSession) -> DetailedSessionSummary {
+    DetailedSessionSummary::new(
         summary(id, session),
         Some(session.agent.clone()),
         session.parent.as_deref().map(SessionId::new),
@@ -388,14 +381,8 @@ pub(super) fn detailed(
     .with_place(session.place.clone())
     .with_created_at(session.created_at)
     .with_bot_channel(session.bot_channel.clone())
-    .with_seen(session.seen);
-    match runtimes {
-        RuntimeMethods::Absent => row,
-        RuntimeMethods::Listed
-        | RuntimeMethods::ClaudeDelegates
-        | RuntimeMethods::SwitchesLeads
-        | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
-    }
+    .with_seen(session.seen)
+    .on_engine(session.engine())
 }
 
 /// Session `id` as a row of `rho/session/list`.
@@ -1384,9 +1371,7 @@ fn open_session(
         _ => None,
     };
     state.asked_mode = asked.mode;
-    let mode = (state.devin)
-        .opening_mode(asked.mode, config)
-        .unwrap_or(PermissionMode::Auto);
+    let mode = asked.mode.or(config).unwrap_or(PermissionMode::Auto);
     if let Some(refusal) = super::runtime_options::refuses_mode(engine, mode) {
         return Err(refusal);
     }
@@ -1633,13 +1618,6 @@ impl Service for Fake {
         if state.keeps_order() {
             features.extend([DaemonFeature::CustomOrder, DaemonFeature::SessionPlace]);
         }
-        if state.started_runtimes == StartedRuntimes::Any {
-            features.insert(DaemonFeature::StartedSessionRuntimes);
-        }
-        if state.started_inheritance == StartedInheritance::Live {
-            features.insert(DaemonFeature::StartedSessionsInherit);
-        }
-        state.runtimes.add_features(&mut features);
         if state.worktree_dir.methods == WorktreeMethods::Served {
             features.insert(DaemonFeature::WorktreeDelete);
         }
@@ -1695,12 +1673,6 @@ impl Service for Fake {
         if state.mcp_serve.is_some() {
             features.insert(DaemonFeature::McpStatus);
         }
-        if state.agent_logins.served() {
-            features.insert(DaemonFeature::RuntimeSignIn);
-        }
-        if state.runtimes != RuntimeMethods::Absent {
-            state.devin.add_features(&mut features);
-        }
         features
     }
 
@@ -1731,9 +1703,7 @@ impl Service for Fake {
         )
     }
 
-    /// Opens the session on the runtime the query names, as rho #2158
-    /// does; a daemon from before runtimes ignores it, as an older rho
-    /// reads no `runtime` field, and runs rho's own loop.
+    /// Opens the session on the runtime the query names.
     async fn new_session_query(
         &self,
         query: SessionNewQuery,
@@ -1746,20 +1716,13 @@ impl Service for Fake {
             mode: query.permission_mode,
             runtime_options: query.runtime_options,
         };
-        let engine = match state.runtimes {
-            RuntimeMethods::Listed
-            | RuntimeMethods::ClaudeDelegates
-            | RuntimeMethods::SwitchesLeads
-            | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
-                query.runtime,
-                query.params.agent.as_deref(),
-                &state.agents.runtimes_of(crate::LEAD_AGENT),
-                state.antigravity,
-                state.claude_missing(&query.params.environment),
-            )?,
-            // It reads no runtime, and runs rho's own loop.
-            RuntimeMethods::Absent => AgentRuntime::Rho,
-        };
+        let engine = runtimes::opened_on(
+            query.runtime,
+            query.params.agent.as_deref(),
+            &state.agents.runtimes_of(crate::LEAD_AGENT),
+            state.antigravity,
+            state.claude_missing(&query.params.environment),
+        )?;
         open_session(&mut state, query.params, engine, asked)
     }
 
@@ -2007,7 +1970,7 @@ impl Service for Fake {
     ) -> Result<SessionConfigureResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
         hold::released(wait).await?;
-        // Some changes wait for turn end. Release the lock so it can end.
+        // A handoff can wait for turn end. Release the lock so it can end.
         let answered = 'configure: {
             let mut state = self.lock();
             state.allow_change(&params.session, &params.change)?;
@@ -2032,7 +1995,6 @@ impl Service for Fake {
             if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
                 state.check_started_runtime(*runtime, model.as_ref())?;
             }
-            let inheritance = state.started_inheritance;
             let session = state.session(&params.session)?;
             let change = match params.change {
                 SessionChange::StartedSessionPermissionMode { mode } => StartedChange::Mode(mode),
@@ -2054,9 +2016,9 @@ impl Service for Fake {
                 }
                 change => return session.configure(change),
             };
-            let answer = session.change_started(change, inheritance);
+            let answer = session.apply_started(change)?;
             state.update_followers(params.session.as_str());
-            answer
+            return Ok(answer);
         };
         answered.await.unwrap_or_else(|_| {
             Err(RpcError::new(
@@ -2383,7 +2345,6 @@ impl Service for Fake {
                 ));
             }
             refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
-            let runtimes = state.runtimes;
             // The sessions started on linked machines come on the first
             // page alone.
             let before = state.mesh.before_machine_starters;
@@ -2395,7 +2356,7 @@ impl Service for Fake {
             let is_first = params.cursor.is_none();
             let keeps_order = state.keeps_order();
             let detailed = |id: &str, session: &FakeSession| {
-                let mut row = detailed(id, session, runtimes);
+                let mut row = detailed(id, session);
                 row.created_at = row.created_at.filter(|_| keeps_order);
                 row
             };
@@ -2957,7 +2918,7 @@ impl Service for Fake {
             (listed, wait)
         };
         hold::released(wait).await?;
-        listed
+        Ok(listed)
     }
 
     async fn list_jobs(&self) -> JobListResponse {
@@ -3000,14 +2961,10 @@ fn created_at(place: usize) -> u64 {
 
 /// The job list `state` makes: a job for each session, then the runs no
 /// session writes. A child's job says what it is to its parent, with the
-/// agent it runs as, and a session's its agent, unless the daemon is from
-/// before 3.10.
+/// agent it runs as, and a session's its agent.
 pub(super) fn job_list(state: &State) -> JobListResponse {
     let child = |session: &FakeSession| {
         session.parent.as_ref()?;
-        if state.runtimes == RuntimeMethods::Absent {
-            return None;
-        }
         let role = if session.subagent {
             ChildRole::Delegated
         } else {
@@ -3025,10 +2982,8 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
     let is_followed = |session: &FakeSession| {
         !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
     };
-    let agent = |session: &FakeSession, kind| {
-        let names = kind == JobKind::Session && state.runtimes != RuntimeMethods::Absent;
-        names.then(|| session.agent.clone())
-    };
+    let agent =
+        |session: &FakeSession, kind| (kind == JobKind::Session).then(|| session.agent.clone());
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
         kind: session.jobs.kind(),
@@ -3196,12 +3151,6 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::SessionStartedInheritParams,
     ) -> Result<rho_protocol::SessionStartedInheritResponse, RpcError> {
-        if self.lock().started_inheritance == StartedInheritance::Before {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                rho_protocol::methods::SESSION_STARTED_INHERIT,
-            ));
-        }
         let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
         hold::released(wait).await?;
         self.lock().inherit_started(&params.session)?;

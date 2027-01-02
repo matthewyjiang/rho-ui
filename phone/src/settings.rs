@@ -453,7 +453,8 @@ mod tests {
     use rho_mobile_core::FakeMachine;
     use std::time::Duration;
 
-    /// A handoff inside Rho summarizes too, but only leaving Rho is irreversible.
+    /// A model switch inside Rho hands off a summary too, and Claude Code can
+    /// switch back to Rho, so neither warns that it can't.
     #[test]
     fn the_picker_confirms_the_destination_and_cancels_from_the_title() -> Result<(), String> {
         let desk = FakeMachine::start();
@@ -479,7 +480,9 @@ mod tests {
         app.scroll("id:settings-list", px(400.))?;
         app.press("label:Sonnet")?;
         app.wait_for("text:Switch to Claude Code?")?;
-        app.wait_for("text:After this turn, Sonnet will get a summary, not the full conversation. You can’t switch back to Rho.")?;
+        app.wait_for(
+            "text:After this turn, Sonnet will get a summary, not the full conversation.",
+        )?;
         app.press("label:Switch after turn")?;
         app.wait_for_gone("label:Switch after turn", Duration::from_secs(5))?;
         app.wait_for("text:Small → Sonnet after turn")?;

@@ -1,6 +1,6 @@
 # Rho on Native Shell
 
-`src/lib.rs` mounts the Rust app on NSH 0.12.0. On iPhone the app reads SwiftUI's saved machines and Keychain tokens. Tap a session to follow it. The arrow sends or steers; clear the draft to stop a running turn. The shield beside the arrow opens the session’s mode, reasoning and model. Focus the editor to see all three. A crossed-out shield means Bypass. During a turn, you can cancel a waiting model switch from the same sheet. While a switch writes its summary, the arrow becomes Stop, which cancels it. With Rho 3.43 or later, an open lead can move to Claude Code from there, and a session on Claude Code back to Rho.
+`src/lib.rs` mounts the Rust app on NSH 0.12.0. On iPhone the app reads SwiftUI's saved machines and Keychain tokens. Tap a session to follow it. The arrow sends or steers; clear the draft to stop a running turn. The shield beside the arrow opens the session’s mode, reasoning and model. Focus the editor to see all three. A crossed-out shield means Bypass. During a turn, you can cancel a waiting model switch from the same sheet. While a switch writes its summary, the arrow becomes Stop, which cancels it. An open lead can move to Claude Code from there, and a session on Claude Code back to Rho.
 
 With Rho 3.39 or later, a message sent during a turn stays with the session until the agent reads it. It appears in a faint outline on every phone. Stop puts unread text above your draft. A message sent while a model switch waits for the turn to end still goes to the current turn, as on earlier versions.
 

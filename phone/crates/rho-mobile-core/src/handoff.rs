@@ -113,15 +113,13 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
-    /// Reads them from `daemon`, whole or not at all but for the providers,
-    /// which one before rho 3.10 doesn't list.
+    /// Reads them from `daemon`, whole or not at all but for the providers.
     pub(crate) async fn read(daemon: &Daemon) -> Result<Self, ClientError> {
         let models = daemon.list_models().await?;
         Ok(Self {
             runtimes: start::runtimes(daemon, &models).await?,
             providers: daemon.providers().await.unwrap_or_default(),
-            leads_on_claude: daemon.info().switch_keeps_agent()
-                && daemon.leads_run_on_claude_code().await.unwrap_or(false),
+            leads_on_claude: daemon.leads_run_on_claude_code().await.unwrap_or(false),
         })
     }
 }

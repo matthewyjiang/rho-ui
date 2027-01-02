@@ -118,13 +118,12 @@ pub(crate) use model_field::{model_field, PickModel, Setting};
 use model_list::selection::{select_checked, set_catalog};
 pub(crate) use model_list::setting::{SettingModels, Takes};
 use model_list::{
-    awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
-    SearchRefresh, StartedRuntimes, Target,
+    awaits_models, set_refresh, Catalog, Listing, ModelList, Others, Pick, Probe, Runtimes,
+    SearchRefresh, Target,
 };
 pub(crate) use model_list::{runtime_id, Scope};
 use panel::{render_panel, Band, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
-use started::Applies;
 
 /// Whether the user can change settings right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,8 +251,6 @@ enum Picking {
 enum RuntimeList {
     /// It hasn't answered yet.
     Listing,
-    /// A daemon before rho 3.10: lists no runtimes.
-    Unsupported,
     /// No list yet, after a failed read or a reconnect; retry when the
     /// panel opens.
     Unasked,
@@ -378,8 +375,6 @@ enum ModelAsk {
 pub(crate) enum Fetched {
     /// The runtimes, and rho's own models unless their read failed.
     Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
-    /// A daemon before rho 3.10.
-    Unsupported,
     Failed(DaemonError),
 }
 
@@ -404,8 +399,7 @@ impl Fetched {
             ListFor::PickerOpen => daemon.discover_runtimes().await,
         };
         match listed {
-            Ok(Some(runtimes)) => Self::Listed(runtimes, daemon.list_models().await.ok()),
-            Ok(None) => Self::Unsupported,
+            Ok(runtimes) => Self::Listed(runtimes, daemon.list_models().await.ok()),
             Err(error) => Self::Failed(error),
         }
     }
@@ -489,10 +483,9 @@ impl SessionSettings {
     }
 
     /// Asks the daemon for its runtimes and rho's own models, for a picker
-    /// grouped by runtime. A daemon before rho 3.10 lists none, and the
-    /// picker keeps the session's own models alone; a first list that
-    /// fails does too until the panel opens again, and a later one keeps
-    /// the runtimes listed before.
+    /// grouped by runtime. After a first list that fails, the picker keeps
+    /// the session's own models alone until the panel opens again; a later
+    /// one keeps the runtimes listed before.
     fn list_runtimes(&mut self, reason: ListFor, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(read) = &mut self.runtime_read {
             if !matches!(read.next, Some(ListFor::PickerOpen)) {
@@ -630,7 +623,6 @@ impl SessionSettings {
                     rho_models,
                 }))
             }
-            Fetched::Unsupported => Some(RuntimeList::Unsupported),
             Fetched::Failed(_) if self.runtimes == RuntimeList::Listing => {
                 Some(RuntimeList::Unasked)
             }
@@ -649,7 +641,7 @@ impl SessionSettings {
     /// switch the session to it but rho hasn't listed them yet
     /// ([`awaits_models`]), then lists the runtimes again; if they are
     /// still unlisted, they couldn't be. It asks after an open's own runtime
-    /// list, once per connection of this session's picker: rho 3.17 asks
+    /// list, once per connection of this session's picker: rho asks
     /// agy only in a full `rho/model/refresh`, which fetches every
     /// provider's lists again too, and only logs a probe that fails. Once
     /// agy has listed them, rho keeps them.
@@ -659,15 +651,17 @@ impl SessionSettings {
             RuntimeList::Listed(listed) => {
                 (listed.runtimes.iter()).any(|info| info.runtime() != own && awaits_models(info))
             }
-            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => false,
+            RuntimeList::Listing | RuntimeList::Unasked => false,
         };
         let wanted = self.open.is_some()
             && self.reach != Reach::Channel
             && own == Runtime::Rho
+            // Antigravity runs no lead.
+            && self.kind != Kind::Lead
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
             && self.runtime_read.is_none()
-            && matches!(self.others(cx), Others::Switch(_));
+            && matches!(self.others(), Others::Switch(_));
         if !wanted {
             return;
         }
@@ -894,7 +888,7 @@ impl SessionSettings {
     fn listed_choices(&self) -> impl Iterator<Item = (Runtime, &ModelChoice)> {
         let listed = match &self.runtimes {
             RuntimeList::Listed(listed) => Some(listed),
-            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => None,
+            RuntimeList::Listing | RuntimeList::Unasked => None,
         };
         let rho = listed
             .into_iter()
@@ -946,7 +940,7 @@ impl SessionSettings {
                 .runtimes
                 .iter()
                 .find(|info| info.runtime() == runtime),
-            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => None,
+            RuntimeList::Listing | RuntimeList::Unasked => None,
         }
     }
 
@@ -1031,8 +1025,8 @@ impl SessionSettings {
         let mut modes = self.started_modes(started);
         if on_rho {
             // The settings say when Auto can run, as that changes: rho's
-            // list was read as the panel opened, and before rho 3.32 has
-            // Auto either way. A chosen Auto stays, to show as the choice.
+            // list was read as the panel opened. A chosen Auto stays, to show
+            // as the choice.
             let offers_auto = auto_chosen
                 || match classifier {
                     Model::Chosen => true,
@@ -1099,19 +1093,16 @@ impl SessionSettings {
     }
 
     /// The levels the sessions it starts can be chosen to reason at: those
-    /// their model takes, on rho's loop, from a daemon that takes the
-    /// choice. Every level where the daemon doesn't say which their model
-    /// takes, as for a model it doesn't list: it runs them at the nearest
-    /// one. None where their model's reasoning can't be set, or another
+    /// their model takes, on rho's loop. Every level where the daemon
+    /// doesn't say which their model takes, as for a model it doesn't list:
+    /// it runs them at the nearest one. None where their model's reasoning can't be set, or another
     /// runtime runs them, whose agent sets its own.
     fn started_levels(
         &self,
         started: &StartedSessionDefaults,
         cx: &App,
     ) -> Option<Vec<ReasoningLevel>> {
-        if !self.daemon.info().chooses_started_reasoning()
-            || started.runtime() != Some(Runtime::Rho)
-        {
+        if started.runtime() != Some(Runtime::Rho) {
             return None;
         }
         let model = match started.model() {
@@ -1137,29 +1128,21 @@ impl SessionSettings {
 
     /// What the picker does with a runtime other than the session's: a
     /// draft's opens again on it; an open session switches to it where its
-    /// engine can, but a lead only where it stays one.
-    fn others(&self, cx: &App) -> Others {
-        let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
+    /// engine can.
+    fn others(&self) -> Others {
         match self.scope {
             Scope::Draft | Scope::Lead => Others::Reopen,
-            Scope::Session if self.kind == Kind::Lead && !self.switches_as_lead() => {
-                Others::Fixed(match (self.runtime(), self.leads_run_on(cx)) {
-                    (Runtime::Rho, LeadsRunOn::Rho) => Fixed::Lead,
-                    _ => Fixed::NewSessionsOnly,
-                })
-            }
-            Scope::Session if switches => Others::Switch(match self.asked_models {
+            Scope::Session if self.switches() => Others::Switch(match self.asked_models {
                 ModelAsk::Unasked | ModelAsk::Asking { .. } => Probe::Asking,
                 ModelAsk::Asked => Probe::Failed,
             }),
-            Scope::Session => Others::Fixed(Fixed::NewSessionsOnly),
+            Scope::Session => Others::Fixed,
         }
     }
 
-    /// Whether an open lead can switch runtime, and is a lead still.
-    fn switches_as_lead(&self) -> bool {
-        self.daemon.info().switch_keeps_agent()
-            && self.engine.unavailable(Capability::SwitchRuntime).is_none()
+    /// Whether an open session can switch runtime.
+    fn switches(&self) -> bool {
+        self.engine.unavailable(Capability::SwitchRuntime).is_none()
     }
 
     /// What the picker lists, from the options shown; `None` before they
@@ -1171,25 +1154,20 @@ impl SessionSettings {
         }
         let runtimes = match &self.runtimes {
             RuntimeList::Listing => Listing::Loading,
-            RuntimeList::Unsupported | RuntimeList::Unasked => Listing::None,
+            RuntimeList::Unasked => Listing::None,
             RuntimeList::Listed(listed) => Listing::Listed(Runtimes {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
                 attempts: self.installs.read(cx).attempts(&self.daemon),
                 signed_out: self.signed_out(&listed.runtimes, cx),
                 engine: self.engine.clone(),
-                others: self.others(cx),
+                others: self.others(),
             }),
         };
         let target = match self.picking_started() {
             Some(started) => Target::Started {
                 runtime: started.runtime(),
                 model: self.started_model(started),
-                runtimes: if self.daemon.info().chooses_started_runtimes() {
-                    StartedRuntimes::Any
-                } else {
-                    StartedRuntimes::RhoOnly
-                },
                 default: self
                     .config
                     .as_ref()
@@ -1201,9 +1179,7 @@ impl SessionSettings {
         };
         let runtimes = match (self.scope, &target) {
             (Scope::Lead, Target::Session) => self.for_a_lead(runtimes, cx),
-            (Scope::Session, Target::Session)
-                if self.kind == Kind::Lead && self.switches_as_lead() =>
-            {
+            (Scope::Session, Target::Session) if self.kind == Kind::Lead && self.switches() => {
                 self.for_a_lead(runtimes, cx)
             }
             _ => runtimes,
@@ -1232,9 +1208,6 @@ impl SessionSettings {
 
     /// Where a new lead can run on the session's machine, as far as is known.
     fn leads_run_on(&self, cx: &App) -> LeadsRunOn {
-        if !self.daemon.info().runs_agents_on_runtimes() {
-            return LeadsRunOn::Rho;
-        }
         (self.config.as_ref()).map_or(LeadsRunOn::Unread, |config| {
             config.settings.read(cx).leads_run_on(&config.machine)
         })
@@ -1393,9 +1366,6 @@ impl SessionSettings {
         self.runtime_read = None;
         // Antigravity's models are asked for once per connection.
         self.asked_models = ModelAsk::Unasked;
-        if self.runtimes == RuntimeList::Unsupported {
-            self.runtimes = RuntimeList::Unasked;
-        }
         // An install on the old connection is no longer known here.
         self.show_catalog(window, cx);
         // An open panel hears what is so now; a closed one asks as it opens.
@@ -1507,7 +1477,7 @@ impl SessionSettings {
     /// lists them, with the one it will run at: the one picked for it,
     /// else the session's, at the nearest of them, as rho keeps it across
     /// the switch. `None` while no switch waits, or the daemon doesn't
-    /// list them, as one before rho 3.18.
+    /// list them.
     fn switch_levels(&self) -> Option<(&[ReasoningLevel], Option<ReasoningLevel>)> {
         let to = self.changes.switch_target()?;
         let levels = self
@@ -1532,17 +1502,6 @@ impl SessionSettings {
             Availability::Disabled
         } else {
             self.allowed
-        }
-    }
-
-    /// Only older daemons wait for the turn to end.
-    fn started_applies(&self) -> Applies {
-        if self.daemon.info().inherits_started_sessions() {
-            return Applies::NewChildren;
-        }
-        match (self.changes.changing_started(), self.turn) {
-            (true, Turn::UnderWay) => Applies::WhenTurnEnds,
-            _ => Applies::Now,
         }
     }
 
@@ -1769,9 +1728,7 @@ impl SessionSettings {
             return;
         }
         self.open = Some(place);
-        if self.runtimes != RuntimeList::Unsupported {
-            self.list_runtimes(ListFor::PickerOpen, window, cx);
-        }
+        self.list_runtimes(ListFor::PickerOpen, window, cx);
         if let (Scope::Lead, Some(config)) = (self.scope, &self.config) {
             (config.settings).update(cx, |settings, cx| settings.read_leads(&config.machine, cx));
         }
@@ -1988,7 +1945,6 @@ impl SessionSettings {
             },
             place,
             kind: self.kind,
-            applies: self.started_applies(),
             availability: self.panel_availability(),
             band: self.band(),
             sets_own_reasoning: self.engine.unavailable(Capability::ModelSettings).is_some(),

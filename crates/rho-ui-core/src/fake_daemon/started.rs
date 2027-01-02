@@ -1,38 +1,14 @@
 //! What a fake session keeps for the sessions it starts: the mode,
 //! runtime, model and reasoning level a client chose, or a saved choice
-//! the daemon can't read. Only older daemons hold changes until turn end.
+//! the daemon can't read.
 
 use rho_protocol::{
     methods::{ModelRef, StartedSessionDefaults},
     AgentRuntime, ErrorCode, PermissionMode, ReasoningLevel, RpcError, SessionConfigureResponse,
     SessionEvent, SessionId, StartedSessionsSource,
 };
-use tokio::sync::oneshot;
 
 use super::{FakeSession, State};
-
-/// How a session gets the choice for its own children.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartedInheritance {
-    /// Follow the starter until a person makes a choice here.
-    #[default]
-    Live,
-    /// Copy once, and hold changes until the turn ends.
-    Before,
-}
-
-/// Whether the fake daemon lets a client choose the runtime of the sessions
-/// a session starts ([`super::Script::started_runtimes`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartedRuntimes {
-    /// It names `started_session_runtimes`, and takes the
-    /// `started_session_runtime` change.
-    #[default]
-    Any,
-    /// As a daemon from before that: it starts them on rho's own loop, and
-    /// refuses the change.
-    RhoOnly,
-}
 
 /// What a client chose for the sessions a session starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,13 +50,6 @@ pub(super) enum StartedChange {
 /// The daemon's answer to a [`StartedChange`].
 pub(super) type StartedAnswer = Result<SessionConfigureResponse, RpcError>;
 
-/// A [`StartedChange`] sent while a turn ran, waiting for its end.
-#[derive(Debug)]
-pub(super) struct HeldChange {
-    change: StartedChange,
-    answer: oneshot::Sender<StartedAnswer>,
-}
-
 impl FakeSession {
     /// Has the sessions it starts open on `runtime`, on its default model.
     pub(super) fn start_on(&mut self, runtime: AgentRuntime) {
@@ -92,32 +61,9 @@ impl FakeSession {
         }));
     }
 
-    /// Older daemons answer after the running turn ends.
-    pub(super) fn change_started(
-        &mut self,
-        change: StartedChange,
-        inheritance: StartedInheritance,
-    ) -> oneshot::Receiver<StartedAnswer> {
-        let (answer, answered) = oneshot::channel();
-        if inheritance == StartedInheritance::Before && self.turn.is_some() {
-            self.held_started.push(HeldChange { change, answer });
-        } else {
-            // The client may have gone.
-            let _ = answer.send(self.apply_started(change));
-        }
-        answered
-    }
-
-    /// Applies, and answers, the changes held for the turn that ended.
-    pub(super) fn apply_held_started(&mut self) {
-        for held in std::mem::take(&mut self.held_started) {
-            let _ = held.answer.send(self.apply_started(held.change));
-        }
-    }
-
     /// Applies `change`, answering with the session's own options, which
     /// stay as they were.
-    fn apply_started(&mut self, change: StartedChange) -> StartedAnswer {
+    pub(super) fn apply_started(&mut self, change: StartedChange) -> StartedAnswer {
         match change {
             StartedChange::Mode(mode) => self.choose_started_mode(mode)?,
             StartedChange::Model { runtime, model } => {
@@ -259,9 +205,6 @@ impl State {
     /// Refresh direct children first. An override still names the new
     /// source, but shields its own children from the change.
     pub(super) fn update_followers(&mut self, id: &str) {
-        if self.started_inheritance == StartedInheritance::Before {
-            return;
-        }
         let mut pending = vec![id.to_owned()];
         while let Some(parent) = pending.pop() {
             let starter = self.sessions.get(&parent);
