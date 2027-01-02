@@ -595,7 +595,7 @@ struct Line {
     /// The machine it is on, where that tells something.
     machine: Option<MachineTag>,
     /// Why it can't be used now.
-    unusable: Option<&'static str>,
+    unusable: Option<SharedString>,
 }
 
 impl Line {
@@ -613,11 +613,12 @@ impl Line {
         });
         let tag = self.tag.map(|tag| Tag::secondary().small().child(tag));
         let muted = cx.theme().muted_foreground;
+        let is_unusable = self.unusable.is_some();
         let unusable = self.unusable.map(|why| {
             div()
                 .id(SharedString::from(format!("{}-unusable", self.id)))
                 .test_support()
-                .aria_label(why)
+                .aria_label(why.clone())
                 .flex_shrink_0()
                 .child(why)
         });
@@ -628,7 +629,8 @@ impl Line {
         let (under, beside) = if narrow {
             (unusable, None)
         } else {
-            (None, unusable)
+            // It may name a machine, whose name may be long.
+            (None, unusable.map(|why| why.max_w_1_2().truncate()))
         };
         let name = h_flex()
             .w_full()
@@ -643,7 +645,7 @@ impl Line {
             .min_h(LIST_ROW)
             .when(under.is_some(), |row| row.py(space::PART))
             .gap(space::SIBLING)
-            .when(self.unusable.is_some(), |row| row.text_color(muted))
+            .when(is_unusable, |row| row.text_color(muted))
             .child(Icon::new(self.icon).small().flex_shrink_0())
             .child(v_flex().flex_1().min_w_0().child(name).children(under))
             .children(beside)

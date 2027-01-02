@@ -20,9 +20,9 @@ use rho_ui_core::{
     McpServeToken, McpServeTransport, McpServeWebhook, PermissionMode,
 };
 
-use super::super::graph::{chip_words, clock, item_label, Item};
+use super::super::graph::{clock, item_label, Item};
 use super::super::link_inspector::element_key;
-use super::super::links::{machine_ids, Mesh};
+use super::super::links::{chip_words, machine_ids, Mesh};
 use super::super::rows::{section, Row};
 use super::super::{list, Inspected, SettingsView, HIDE_ROOM};
 use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};

@@ -492,6 +492,7 @@ mod tests {
             machine: id(n),
             name: format!("m{n}"),
             state,
+            update_here: false,
             path: None,
             may_here: Grant::default(),
             may_there: None,

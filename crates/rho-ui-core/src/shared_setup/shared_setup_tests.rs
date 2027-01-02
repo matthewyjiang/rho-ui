@@ -532,6 +532,7 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
         machine: daemon(3),
         name: "lab\u{202e}\ngpu".to_owned(),
         state: LinkState::Connecting,
+        update_here: false,
         path: None,
         may_here: Grant::default(),
         may_there: None,

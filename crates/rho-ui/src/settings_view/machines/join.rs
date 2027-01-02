@@ -301,7 +301,11 @@ fn said(
         JoinStep::NotAdded(NotAdded::NeedsUpdate) => (
             status(
                 Lucide::TriangleAlert,
-                "Rho update required".to_owned(),
+                if link.is_some_and(|link| link.update_here) {
+                    format!("Update Rho on {label}")
+                } else {
+                    "Rho update required".to_owned()
+                },
                 theme.warning,
             ),
             None,
@@ -378,7 +382,13 @@ fn join_row(
                 .gap_1()
                 .text_xs()
                 .text_color(status.color)
-                .child(Icon::new(status.icon).xsmall().text_color(status.color))
+                .child(
+                    Icon::new(status.icon)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .mt_0p5()
+                        .text_color(status.color),
+                )
                 .child(div().flex_1().min_w_0().child(status.text)),
         )
         .children(action.map(|action| h_flex().child(action)))
