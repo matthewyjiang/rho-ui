@@ -28,7 +28,7 @@ pub(crate) struct InView<K> {
     drawn: Rc<RefCell<HashMap<K, Bounds<Pixels>>>>,
     /// The width and rem size they were drawn for, for [`Self::fit`].
     fits: Cell<(Pixels, Pixels)>,
-    /// Whether heights are from before that changed.
+    /// Whether that just changed: what shows still has its old height.
     stale: Cell<bool>,
 }
 
@@ -92,6 +92,10 @@ impl<K: Eq + Hash + 'static> InView<K> {
     pub(crate) fn fit(&self, width: Pixels, rem: Pixels) -> bool {
         let changed = self.fits.replace((width, rem)) != (width, rem);
         self.stale.set(changed);
+        if changed {
+            // Also what is folded away now, which that won't draw.
+            self.drawn.borrow_mut().clear();
+        }
         changed
     }
 
