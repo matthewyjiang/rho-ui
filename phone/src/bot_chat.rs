@@ -189,34 +189,34 @@ pub(crate) fn activity(open: Open) -> impl IntoElement {
             Some(what)
         })
     });
+    dynamic(move || Some(indicator_of(open, state.get()?)))
+}
+
+/// What shows that the bot of `open` does `what`.
+pub(crate) fn indicator_of(open: Open, what: Activity) -> impl IntoElement {
     let portrait = computed(move || {
         header(open)
             .map(|h| crate::portrait::Portrait::from_bot(h.face, h.look.as_ref()))
             .unwrap_or_default()
     });
-    dynamic(move || {
-        let what = state.get()?;
-        let shell = use_context::<crate::TerminalPage>();
-        let active = use_context::<crate::ActiveConversation>();
-        let gallery = crate::images::showing();
-        let shown = move || {
-            lifecycle() == Lifecycle::Active
-                && active.is_none_or(|a| a.0.get() == Some(open))
-                && !gallery()
-                && !open.details.get()
-                && open.surfaces.page.get().is_none()
-                && !shell.is_some_and(|s| s.0.get())
-        };
-        Some(
-            view()
-                .pb(px(6.))
-                .pt(px(8.))
-                // The mascot's picture has room around it to move in.
-                .when(what == Activity::Working, |v| v.ml(px(-4. - 32. / 6.)))
-                .justify_center()
-                .child(indicator(what, move || portrait.get(), shown)),
-        )
-    })
+    let shell = use_context::<crate::TerminalPage>();
+    let active = use_context::<crate::ActiveConversation>();
+    let gallery = crate::images::showing();
+    let shown = move || {
+        lifecycle() == Lifecycle::Active
+            && active.is_none_or(|a| a.0.get() == Some(open))
+            && !gallery()
+            && !open.details.get()
+            && open.surfaces.page.get().is_none()
+            && !shell.is_some_and(|s| s.0.get())
+    };
+    view()
+        .pb(px(6.))
+        .pt(px(8.))
+        // The mascot's picture has room around it to move in.
+        .when(what == Activity::Working, |v| v.ml(px(-4. - 32. / 6.)))
+        .justify_center()
+        .child(indicator(what, move || portrait.get(), shown))
 }
 
 fn indicator(
@@ -400,7 +400,7 @@ pub(crate) fn draw(
             bubble(
                 hold,
                 false,
-                chat_frame(false).child(content),
+                transcript::sending::grown(open, chat_frame(false), content),
                 Some(mark),
                 picture,
                 false,
@@ -536,7 +536,7 @@ pub(crate) fn waiting(open: Open, text: String, content: impl IntoElement) -> An
     bubble(
         hold,
         true,
-        chat_frame(true).child(content),
+        crate::transcript::sending::aimed(chat_frame(true)).child(content),
         None,
         false,
         false,

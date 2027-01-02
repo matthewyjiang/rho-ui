@@ -135,6 +135,7 @@ pub struct Open {
     pub(crate) following: Signal<Following>,
     pub(crate) history: Signal<History>,
     pub arrivals: Signal<crate::transcript::Arrivals>,
+    pub(crate) leaving: crate::transcript::sending::Sending,
     pub first: Signal<i64>,
     pub chat_first: Signal<i64>,
     pub details: Signal<bool>,
@@ -191,6 +192,7 @@ impl Open {
             following: signal(Following::Yes),
             history: signal(History::Ready),
             arrivals: signal_with(Default::default(), SignalEquals::Never),
+            leaving: crate::transcript::sending::Sending::new(),
             first: signal(0),
             chat_first: signal(0),
             details: signal(false),
@@ -347,7 +349,8 @@ impl Open {
         self.timeline
             .with(|t| t.as_ref().is_some_and(|t| t.composing.handing_off))
     }
-    fn failed(self, error: ClientError) {
+    pub(crate) fn failed(self, error: ClientError) {
+        self.leaving.land();
         self.error.set(match error {
             ClientError::NotConnected { .. } | ClientError::Closed => "Disconnected".into(),
             ClientError::NotAttached { .. } => "Session unavailable".into(),
@@ -381,6 +384,7 @@ impl Open {
 
     pub(crate) fn edit(self, text: &str) {
         self.attachments.missing.set(false);
+        self.leaving.write(text);
         self.save_edit(text);
         self.draft.set(text.to_owned());
     }
@@ -468,6 +472,7 @@ impl Open {
     }
 
     fn give_back(self, text: String, reply: Option<Reply>) {
+        self.leaving.land();
         if reply.is_some() {
             self.reply.set(reply);
         }
@@ -511,9 +516,11 @@ impl Open {
 
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
+            self.leaving.land();
             return;
         }
         if self.sending.with(Option::is_some) {
+            self.leaving.land();
             self.check_delivery();
             return;
         }
@@ -522,6 +529,7 @@ impl Open {
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
         if !stop && self.delivery_unconfirmed() {
+            self.leaving.land();
             self.error
                 .set("Delivery unconfirmed. Edit the draft to send again.".into());
             return;
@@ -674,6 +682,7 @@ impl Open {
 
     fn finished(self, send: &Submission, kept: bool, result: Result<(), ClientError>) {
         self.busy.set(false);
+        self.leaving.answered();
         if self.retry.with(Option::is_none) {
             if let Err(error) = result {
                 self.failed(error);

@@ -130,6 +130,9 @@ pub(crate) fn compose(
     });
     let short = move || open.is_some_and(compact);
     let editor_height = computed(move || {
+        if let Some(height) = open.and_then(|open| open.leaving.box_height()) {
+            return height;
+        }
         let mut limit = px(144.);
         if let Some(open) = open.filter(|_| short()) {
             limit = limit.min(
@@ -207,6 +210,28 @@ pub(crate) fn compose(
                 });
                 return;
             }
+            // Words scrolled inside the box have no one place to leave from.
+            let whole = height.get() + px(24.) <= editor_height.get() + px(0.5);
+            if let Some(open) = open
+                && whole
+                && attachments.is_empty()
+                && open.reply.with(Option::is_none)
+                && open.arrivals.with(crate::transcript::Arrivals::following)
+            {
+                let line = metrics.get().height;
+                let bottom = (editor_height.get() - height.get()).max(px(0.)) * 0.5;
+                open.leaving.leave(
+                    draft.get(),
+                    editor,
+                    crate::transcript::sending::Boxed {
+                        inset: point(px(12.), bottom + (line - px(22.) * font_scale()) * 0.5),
+                        line,
+                        single: height.get() < line * 1.5,
+                        height: editor_height.get(),
+                        empty: (line + px(24.)).max(editor_min()),
+                    },
+                );
+            }
             send();
             sent.set(Some(time::now()));
             editor.commit_composition();
@@ -245,7 +270,13 @@ pub(crate) fn compose(
                     draft.set(text.to_owned());
                 })
                 .placeholder(HINT)
-                .placeholder_color(|| color(quiet()))
+                .placeholder_color(move || {
+                    if open.is_some_and(|open| open.leaving.away()) {
+                        transparent_black()
+                    } else {
+                        color(quiet())
+                    }
+                })
                 .caret_color(|| color(ink()))
                 .test_id("composer")
                 .style_when(move || !expanded(), |s| s.flex_1().ml(|| grown(44.)))
@@ -265,7 +296,13 @@ pub(crate) fn compose(
                     |s| s.pt(px(0.)),
                 )
                 .text_size(BODY)
-                .text_color(ink),
+                .text_color(move || {
+                    if open.is_some_and(|open| draft.with(|text| open.leaving.covers(text))) {
+                        transparent_black().into()
+                    } else {
+                        ink()
+                    }
+                }),
         )
         .child(
             view()

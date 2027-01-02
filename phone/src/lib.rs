@@ -629,6 +629,7 @@ fn conversation(
             // The home indicator's room, for everything that ends the page.
             .otherwise(|| view().h(|| (safe_area().bottom - keyboard_height()).max(px(0.)))),
         )
+        .child(transcript::sending::layer(open))
 }
 
 fn page_notices(open: session::Open) -> View {
