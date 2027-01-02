@@ -23,7 +23,7 @@ use super::{
     shared::SharedSurface,
     tab_mark::TabSpots,
     terminal::TerminalTab,
-    Family, Home, Owner, RightPanel, Surface,
+    Family, Group, Owner, RightPanel, Surface,
 };
 use rho_ui_core::Kind;
 
@@ -329,23 +329,35 @@ impl TabSet {
             .map_or(Owner::Session(kind), |view| view.read(cx).owner(kind, cx))
     }
 
-    /// The surfaces an empty panel lists, in [`Surface::ALL`]'s order: the
-    /// owner's defaults, then the work surfaces ([`Surface::home`]);
-    /// Side chat while the session can start one
-    /// ([`SessionView::side_chat_refusal`]); none whose capability the
-    /// session's runtime lacks ([`SessionView::lacks`]). The session
-    /// header's ⋯ menu opens the rest ([`Surface::in_menu`]).
-    fn offered<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = Surface> + 'a {
-        let side_chats = self
-            .view
-            .upgrade()
-            .is_some_and(|view| view.read(cx).side_chat_refusal().is_none());
+    /// The surfaces an empty panel lists ([`Surface::group`]), in their
+    /// groups' order: those the session has something of ([`Self::has`]),
+    /// none whose capability its runtime lacks ([`SessionView::lacks`]).
+    fn offered(&self, cx: &App) -> Vec<Surface> {
         let owner = self.owner(cx);
-        Surface::ALL
+        let mut grouped: Vec<_> = Surface::ALL
             .into_iter()
-            .filter(move |surface| matches!(surface.home(owner), Some(Home::Own | Home::Work)))
-            .filter(|surface| self.lacks(*surface, cx).is_none())
-            .filter(move |surface| *surface != Surface::SideChat || side_chats)
+            .filter_map(|surface| Some((surface.group(owner)?, surface)))
+            .filter(|&(group, surface)| group == Group::Own || self.has(surface, cx))
+            .filter(|&(_, surface)| self.lacks(surface, cx).is_none())
+            .collect();
+        grouped.sort_by_key(|&(group, _)| group);
+        grouped.into_iter().map(|(_, surface)| surface).collect()
+    }
+
+    /// Whether the session has something for `surface` to show: agents,
+    /// background work, or a side chat it can start
+    /// ([`SessionView::side_chat_refusal`]). The others always do.
+    fn has(&self, surface: Surface, cx: &App) -> bool {
+        let Some(view) = self.view.upgrade() else {
+            return false;
+        };
+        let view = view.read(cx);
+        match surface {
+            Surface::SideChat => view.side_chat_refusal().is_none(),
+            Surface::Agents => view.has_agents(),
+            Surface::Background => view.has_background_work(),
+            _ => true,
+        }
     }
 
     /// Whether it is a session of the machine's bot.
@@ -353,12 +365,17 @@ impl TabSet {
         matches!(self.owner(cx), Owner::Bot { .. })
     }
 
-    /// The surfaces an empty panel lists that the session can show right
-    /// now, with a tab or without: what the command palette offers.
+    /// What the command palette offers: the surfaces an empty panel lists
+    /// that the session can show right now, with a tab or without, and its
+    /// background work while it has some, as once that ended only its
+    /// message in the chat leads there.
     pub(super) fn tools(&self, workspaces: &Workspaces, cx: &App) -> Vec<Surface> {
-        self.offered(cx)
-            .filter(|surface| self.unavailable_now(*surface, workspaces, cx).is_none())
-            .collect()
+        let mut tools = self.offered(cx);
+        if !tools.contains(&Surface::Background) && self.has(Surface::Background, cx) {
+            tools.push(Surface::Background);
+        }
+        tools.retain(|&surface| self.unavailable_now(surface, workspaces, cx).is_none());
+        tools
     }
 
     /// The surfaces + and the list offer, each with why the session can't
@@ -370,6 +387,7 @@ impl TabSet {
         cx: &App,
     ) -> Vec<(Surface, Option<SharedString>)> {
         self.offered(cx)
+            .into_iter()
             .filter(|&surface| {
                 // Each side chat is a new one, as each terminal is.
                 surface == Surface::SideChat

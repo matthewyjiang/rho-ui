@@ -7,7 +7,7 @@ use rho_ui_core::{
     platform, Entry, RunState,
 };
 
-use super::{click_label, is_visible, keep, open_from_menu, shots, Harness, LaunchDir, Machines};
+use super::{click_label, is_visible, keep, open_surface, shots, Harness, LaunchDir, Machines};
 use crate::right_panel::PanelLayout;
 
 /// Whether the tab `id` shows whole, between the panel's edge and +.
@@ -59,7 +59,7 @@ fn the_selected_tab_stays_in_view() {
     ui.click("open-surface-files");
     ui.click("panel-surfaces");
     click_label(&mut ui, "Changes");
-    open_from_menu(&mut ui, "History");
+    open_surface(&mut ui, "History");
     ui.click("panel-surfaces");
     click_label(&mut ui, "Shared");
     ui.click("composer-usage");

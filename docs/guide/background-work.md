@@ -4,7 +4,7 @@ title: Background work
 
 Processes, workflow runs and subagents that a turn starts can outlive the turn. When one finishes, Rho starts a turn of its own to give the model the result. The session reads **Waiting** instead of Done until the work ends and that turn is over (see [Done, Waiting and Watching](./session-status)).
 
-Running work appears above the composer except in bot sessions, where it stays in **Background work**.
+Running work appears above the composer. **Background work** isn't in the right panel's list: running work opens it, and so does the command palette once the work has ended. A bot's chat doesn't show running work, so a bot's panel lists **Background work** while there is some.
 
 - **A service doesn't count.** A process the agent started as a service, such as a dev server, never holds the session in Waiting.
 - **Ended work is kept.** Rho keeps each session's newest 1,000 ended jobs, so the list includes work that ended while Rho UI was closed. **Ended** means Rho lost track of the job and doesn’t know its outcome.

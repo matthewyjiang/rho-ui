@@ -22,8 +22,8 @@
 //! session's browser as its agent drives it, and opens by itself the first
 //! time the browser runs ([`RightPanel::offer_browser`]). History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
-//! work surfaces under the owner's defaults. The + menu offers closed tabs;
-//! the title bar's ⋯ menu opens the rest but Context ([`Surface::in_menu`]).
+//! session's surfaces in groups ([`Surface::group`]), and the + menu those
+//! without a tab.
 //! Each session has its own tabs ([`TabSet`]). A lead starts with Agents
 //! and Brief, a bot with Memory and Agents. Other sessions get Agents with
 //! their first child ([`TabSet::agents_offered`]). The
@@ -72,7 +72,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::PopupMenu,
     resizable::{resize_handle, HandleEdge},
-    separator::Separator,
+    scroll::ScrollableElement as _,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName,
     InteractiveElementExt as _, Placement, Selectable as _, Sizable as _, Size,
@@ -196,58 +196,49 @@ pub(crate) enum Surface {
 }
 
 impl Surface {
-    /// Every surface of Rho UI's, in the order the panel and the ⋯ menu list
-    /// them: the owner's defaults, then the work surfaces, then the rest.
+    /// Every surface of Rho UI's, in the order each [`Group`] lists them.
     const ALL: [Surface; 13] = [
         Surface::Memory,
         Surface::Agents,
-        Surface::Shared,
         Surface::Brief,
         Surface::Files,
-        Surface::Browser,
         Surface::Diff,
         Surface::PullRequest,
         Surface::Terminal,
+        Surface::Browser,
         Surface::SideChat,
+        Surface::Shared,
+        Surface::History,
         Surface::Background,
         Surface::Context,
-        Surface::History,
     ];
 
-    /// Where a session of `owner`'s offers the surface: `None` where
-    /// neither the panel nor the ⋯ menu does, as Brief for any session but
-    /// a lead, and Context, which the composer's context ring opens. A bot's
-    /// session has few surfaces, and lists that one too.
-    fn home(self, owner: Owner) -> Option<Home> {
+    /// The group a session of `owner`'s lists the surface in: `None` where
+    /// the panel doesn't list it, as Brief for any session but a lead,
+    /// Context, which the composer's context ring opens, and Background
+    /// work, which the running work above the composer does. A bot's
+    /// session shows no running work there, so it lists that.
+    fn group(self, owner: Owner) -> Option<Group> {
         match (self, owner) {
             (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead))
-            | (Surface::Memory | Surface::Agents | Surface::Shared, Owner::Bot { .. }) => {
-                Some(Home::Own)
-            }
-            (Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
+            | (Surface::Memory | Surface::Agents, Owner::Bot { .. }) => Some(Group::Own),
+            (Surface::Background, Owner::Bot { .. }) => Some(Group::Session),
             (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
             | (Surface::SideChat | Surface::History, Owner::Bot { .. })
-            | (Surface::Brief | Surface::Memory | Surface::Context | Surface::Custom, _) => None,
-            (
-                Surface::Files
-                | Surface::Browser
-                | Surface::Diff
-                | Surface::PullRequest
-                | Surface::Terminal
-                | Surface::SideChat
-                | Surface::Shared,
+            | (
+                Surface::Brief
+                | Surface::Memory
+                | Surface::Background
+                | Surface::Context
+                | Surface::Custom,
                 _,
-            ) => Some(Home::Work),
-            (Surface::Agents | Surface::Background | Surface::History, _) => Some(Home::Menu),
+            ) => None,
+            (Surface::Files | Surface::Diff | Surface::PullRequest, _) => Some(Group::Code),
+            (Surface::Terminal | Surface::Browser, _) => Some(Group::Live),
+            (Surface::Agents | Surface::SideChat | Surface::Shared | Surface::History, _) => {
+                Some(Group::Session)
+            }
         }
-    }
-
-    /// The surfaces the title bar's ⋯ menu may open for a session of
-    /// `owner`'s ([`Home::Menu`]), as far as the session has them.
-    pub(crate) fn in_menu(owner: Owner) -> impl Iterator<Item = Surface> {
-        Self::ALL
-            .into_iter()
-            .filter(move |surface| surface.home(owner) == Some(Home::Menu))
     }
 
     /// The surface's part of its elements' IDs.
@@ -339,7 +330,7 @@ impl Surface {
     }
 }
 
-/// Whose session it is, for what it offers ([`Surface::home`]).
+/// Whose session it is, for what it offers ([`Surface::group`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     /// The person's own, of this kind.
@@ -363,15 +354,18 @@ impl Family {
     }
 }
 
-/// Where a session offers a surface ([`Surface::home`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Home {
-    /// The owner's defaults, listed above the work surfaces.
+/// A group of the surfaces a session lists ([`Surface::group`]), in the
+/// order listed. The user's own panels follow as the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    /// The owner's own: a lead's Brief, a bot's Memory, and their Agents.
     Own,
-    /// Listed in the panel, and offered by + while it has no tab.
-    Work,
-    /// Opened from the title bar's ⋯ menu.
-    Menu,
+    /// What the session works on.
+    Code,
+    /// What runs on the session's machine.
+    Live,
+    /// The session itself.
+    Session,
 }
 
 /// A shortcut for terminal tabs and splits, after Ghostty's, and the action
@@ -413,9 +407,9 @@ pub(crate) enum PanelRequest {
     Page(String),
     /// A file of the session's folder or added directories, from a link.
     File(Located),
-    /// A surface: from the title bar's ⋯ menu; Background for the
-    /// output of the process a row opened; Context from the context ring
-    /// in the composer, which reads it again if it was open.
+    /// A surface: Background for the output of the process a row opened;
+    /// Context from the context ring in the composer, which reads it again
+    /// if it was open.
     Surface(Surface),
 }
 
@@ -1952,7 +1946,7 @@ impl RightPanel {
         cx: &App,
     ) -> PopupMenu {
         for (ix, (surface, refused)) in openable.iter().enumerate() {
-            if starts_work(openable, ix, owner) {
+            if starts_group(openable, ix, owner) {
                 menu = menu.separator();
             }
             let (surface, view) = (*surface, view.clone());
@@ -1963,6 +1957,9 @@ impl RightPanel {
                         let _ = view.update(cx, |this, cx| this.pick(surface, window, cx));
                     }),
             );
+        }
+        if !openable.is_empty() && !panels.is_empty() {
+            menu = menu.separator();
         }
         for panel in panels {
             let (panel, view) = (panel.read(cx), view.clone());
@@ -2169,8 +2166,8 @@ impl RightPanel {
             })
     }
 
-    /// The surfaces `set` can open, centered: a lead's own over the work
-    /// surfaces, and the user's panels under them.
+    /// The surfaces `set` can open, centered, and the user's panels under
+    /// them. Space parts the groups.
     fn render_list(&self, set: &TabSet, cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let openable = set.openable(self.workspaces.read(cx), cx);
@@ -2188,10 +2185,12 @@ impl RightPanel {
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 )
         };
+        let owner = set.owner(cx);
+        let mut groups = Vec::new();
         let mut rows = Vec::new();
         for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
-            if starts_work(&openable, ix, set.owner(cx)) {
-                rows.push(Separator::horizontal().my_1().into_any_element());
+            if starts_group(&openable, ix, owner) {
+                groups.push(std::mem::take(&mut rows));
             }
             let id = format!("open-surface-{}", surface.id());
             let row = row(id, surface.label().into(), Icon::new(surface.icon()));
@@ -2222,6 +2221,7 @@ impl RightPanel {
                     .into_any_element(),
             });
         }
+        groups.push(std::mem::take(&mut rows));
         for panel in Self::unopened(set, cx) {
             let panel = panel.read(cx);
             let name = panel.name().to_owned();
@@ -2237,14 +2237,29 @@ impl RightPanel {
                 .into_any_element(),
             );
         }
-        v_flex()
+        groups.push(rows);
+        let list = v_flex()
             .id("panel-surface-list")
             .test_support()
-            .size_full()
+            .min_h_full()
             .items_center()
             .justify_center()
             .px_4()
-            .child(v_flex().w_full().max_w(rems(18.)).gap_0p5().children(rows))
+            .py(space::GROUP)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(rems(18.))
+                    .gap(space::GROUP)
+                    .children(
+                        groups
+                            .into_iter()
+                            .filter(|rows| !rows.is_empty())
+                            .map(|rows| v_flex().gap_0p5().children(rows)),
+                    ),
+            );
+        // A phone on its side is lower than the list.
+        div().size_full().overflow_y_scrollbar().child(list)
     }
 
     /// What `tab`'s surface shows of `set`'s session.
@@ -2273,11 +2288,11 @@ impl RightPanel {
     }
 }
 
-/// Whether the work surfaces start at `ix` of `openable`, a session of
-/// `owner`'s, after the owner's defaults, where a line parts the two.
-fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, owner: Owner) -> bool {
-    let own = |ix: usize| openable[ix].0.home(owner) == Some(Home::Own);
-    ix > 0 && own(ix - 1) && !own(ix)
+/// Whether another [`Group`] starts at `ix` of `openable`, a session of
+/// `owner`'s.
+fn starts_group(openable: &[(Surface, Option<SharedString>)], ix: usize, owner: Owner) -> bool {
+    let group = |ix: usize| openable[ix].0.group(owner);
+    ix > 0 && group(ix - 1) != group(ix)
 }
 
 /// The daemon `view` follows its session on now, and the session: one view

@@ -3804,6 +3804,70 @@ fn open_from_menu(ui: &mut Harness, label: &str) {
     click_menu_item(ui, label);
 }
 
+/// Opens the surface labelled `label` from the right panel, which it shows
+/// first if hidden: from its list, or its + menu once it has a tab.
+fn open_surface(ui: &mut Harness, label: &str) {
+    let shows = |ui: &mut Harness, id: &'static str| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| is_visible(window, id))
+            .expect("window is open")
+    };
+    if !shows(ui, "right-panel") {
+        ui.toggle_panel_key();
+    }
+    if shows(ui, "panel-surface-list") {
+        click_label(ui, label);
+    } else {
+        ui.click("panel-surfaces");
+        click_menu_item(ui, label);
+    }
+}
+
+/// Whether the open command palette lists `label`.
+fn palette_lists(window: &Window, label: &str) -> bool {
+    let list = ElementId::from("command-list");
+    let found = window.find_all_by_label(label);
+    found.iter().any(|item| item.path().contains(&list))
+}
+
+/// Opens the command palette with `label` typed in it, by its button: a
+/// terminal with the keyboard has its key.
+fn search_commands(ui: &mut Harness, label: &str) {
+    ui.click("show-commands");
+    ui.wait_until("the palette", |window, _, _| {
+        palette_lists(window, "New session")
+    });
+    // It takes the keyboard as it is first drawn.
+    ui.settle();
+    ui.act(|window, cx| window.input(label, cx));
+    ui.settle();
+}
+
+/// Runs the command palette's `label`.
+fn run_command(ui: &mut Harness, label: &str) {
+    search_commands(ui, label);
+    ui.wait_until(&format!("{label} in the palette"), |window, _, _| {
+        palette_lists(window, label)
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+}
+
+/// Whether the command palette offers `label` now.
+fn has_command(ui: &mut Harness, label: &str) -> bool {
+    search_commands(ui, label);
+    let listed = ui
+        .cx
+        .update_window(ui.window, |_, window, _| palette_lists(window, label))
+        .expect("window is open");
+    // The first clears what was typed.
+    for _ in 0..2 {
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.settle();
+    }
+    listed
+}
+
 /// Clicks the open menu's item labelled `label`, as [`click_label`] does,
 /// not something else that shares the label, such as a sidebar row's
 /// machine or a row of the model list.
@@ -7260,7 +7324,7 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
             && session.background()[0].status() == BackgroundStatus::Completed
     });
     ui.act(|window, _| assert!(!is_visible(window, "background"), "it left the list"));
-    open_from_menu(&mut ui, "Background work");
+    run_command(&mut ui, "Background work");
     ui.wait_for_panel();
     ui.click("panel-finished");
     ui.wait_until("both processes in the ended work", |window, _, _| {
@@ -7467,7 +7531,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     assert_eq!(ui.state.get(Key::RightPanel).as_deref(), Some("shown"));
     ui.shot("list");
 
-    open_from_menu(&mut ui, "Background work · 1 running");
+    run_command(&mut ui, "Background work");
     ui.act(|window, _| {
         assert!(
             is_visible(window, "panel-tab-background"),
@@ -7712,7 +7776,7 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
         session.title() == Some("first")
     });
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "History");
+    open_surface(&mut ui, "History");
 
     // + opens a menu over the open surface, not the list in its place.
     ui.click("panel-surfaces");
@@ -9891,7 +9955,7 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     // The next listing of the jobs, on the app's clock.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work · 1 running");
+    run_command(&mut ui, "Background work");
     ui.wait_until("the workflow's agent runs", |window, _, _| {
         is_visible(window, "panel-background-0-run-0")
             && is_visible(window, "panel-background-0-run-1")
@@ -9921,7 +9985,7 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     ui.wait_until("the workflow again", |window, _, _| {
         is_visible(window, "background-0")
     });
-    open_from_menu(&mut ui, "Background work · 1 running");
+    run_command(&mut ui, "Background work");
     ui.wait_until("its agent runs again", |window, _, _| {
         is_visible(window, "panel-background-0-run-1-error")
     });
@@ -9936,12 +10000,10 @@ fn subagent_saved(session: &Session) -> bool {
 }
 
 fn open_finished_agent(ui: &mut Harness) {
-    advance_until(ui, Duration::from_secs(1), "Agents in the menu", |ui| {
-        agents_tab::header_menu(ui)
-            .iter()
-            .any(|label| label == "Agents")
+    advance_until(ui, Duration::from_secs(1), "Agents in the palette", |ui| {
+        has_command(ui, "Agents")
     });
-    open_from_menu(ui, "Agents");
+    run_command(ui, "Agents");
     ui.wait_for_panel();
     ui.click("agents-finished");
     ui.settle();

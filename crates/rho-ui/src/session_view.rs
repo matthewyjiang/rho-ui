@@ -47,6 +47,7 @@
 //! keeps each session's ended work ([`Session::ended_background`]).
 
 mod back;
+mod background_work;
 mod command_refresh;
 mod escape;
 mod find_bar;
@@ -119,12 +120,12 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
-    text_links, Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus,
-    BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, DaemonId, Delay, During, Entry, HandoffId, HandoffState, InputId, Kind, Location,
-    ModelOptions, ModelRef, PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime,
-    Session, SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch,
-    TurnChange, TurnId, TurnInstant, TurnState, Unsteered, UploadAction,
+    text_links, Answer, Answered, Attached, BackgroundId, BackgroundWork, BrowserDriver,
+    BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId, Delay, During,
+    Entry, HandoffId, HandoffState, InputId, Kind, Location, ModelOptions, ModelRef,
+    PermissionMode, Prompt, PromptKey, Prompted, Run, RunState, Runtime, Session, SessionId,
+    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
+    TurnInstant, TurnState, Unsteered, UploadAction,
 };
 
 use self::back::Back;
@@ -139,8 +140,7 @@ use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
     background::{
-        processes::Processes, BackgroundList, BackgroundSurface, OpenHandler, Opens, OpensOutput,
-        Sources, StopHandler,
+        processes::Processes, BackgroundList, OpenHandler, Opens, OpensOutput, Sources, StopHandler,
     },
     bot::{BotKey, BotSession, Bots, Seat},
     bot_face::face,
@@ -435,8 +435,8 @@ struct PendingFind {
 /// [`SessionView::sync_listed`].
 #[derive(Default, PartialEq)]
 struct Listed {
-    /// The session's children it lists, which Agents shows: the ⋯ menu
-    /// offers it while there are any.
+    /// The session's children it lists, which Agents shows: the panel
+    /// lists it while there are any.
     children: HashSet<SessionKey>,
     /// The linked machine that started the session for an outside agent
     /// there, with the MCP server token it called with, as the sidebar's
@@ -1737,8 +1737,7 @@ impl SessionView {
         self.session.agent().map(Kind::of)
     }
 
-    /// What the session itself runs as, for what its panel and ⋯ menu
-    /// offer: a lead's subagent or side chat is no lead itself, unlike
+    /// What the session itself runs as, for what its panel offers: a lead's subagent or side chat is no lead itself, unlike
     /// [`Self::kind`]. `None` while its agent isn't known.
     pub(crate) fn own_kind(&self) -> Option<Kind> {
         if self.parent().is_some() {
@@ -4721,50 +4720,6 @@ impl SessionView {
                 OpensOutput::Yes
             },
         }
-    }
-
-    /// Only copy the ended rows that will show, not every command in a
-    /// busy session on every tick. A subagent can't stop its own work.
-    pub(crate) fn background_surface(view: &Entity<Self>, cx: &App) -> BackgroundSurface {
-        let this = view.read(cx);
-        let work: Vec<_> = this
-            .listed_background(this.session.background())
-            .cloned()
-            .collect();
-        let surface = BackgroundSurface::new(
-            &work,
-            this.listed_background(this.session.ended_background()),
-            this.session.ended_background_dropped(),
-            &this.sources(cx),
-            Self::open_handler(view.downgrade()),
-        );
-        if !this.holds() {
-            return surface;
-        }
-        surface.stoppable(&this.stopping, Self::stop_handler(view.downgrade()))
-    }
-
-    /// The work of `work` that Background work lists, in the ⋯ menu and the
-    /// panel: processes, workflows, and the ended subagents Agents doesn't
-    /// show, as rho stops listing a run some time after it ended. One that
-    /// runs shows above the composer, or here in a bot's session.
-    fn listed_background<'a>(
-        &'a self,
-        work: &'a [BackgroundWork],
-    ) -> impl DoubleEndedIterator<Item = &'a BackgroundWork> {
-        let machine = self.key().machine;
-        work.iter().filter(move |work| {
-            let in_agents = || {
-                let id = work.session()?;
-                let key = SessionKey::new(machine.clone(), id);
-                self.listed.children.get(&key)
-            };
-            work.kind() != BackgroundKind::Subagent
-                || match work.status() {
-                    BackgroundStatus::Running => self.bot_session().is_some(),
-                    _ => in_agents().is_none(),
-                }
-        })
     }
 
     /// Stops a piece of the background work, from its row.

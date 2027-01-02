@@ -1,29 +1,26 @@
-//! The title bar's ⋯ menu opens the surfaces the right panel doesn't
-//! list, and the session's projects or added directories; the panel lists
-//! the work surfaces, under a lead's own.
+//! The right panel lists the session's surfaces in groups, a lead's own
+//! first, and the title bar's ⋯ menu opens none of them: it has what to do
+//! with the session.
 
 use gpui_kit::Focusable as _;
 
 use super::*;
 use crate::right_panel::Surface;
 
-/// The surfaces the panel lists for a plain session, top to bottom.
-const WORK: [&str; 6] = [
-    "open-surface-files",
-    "open-surface-browser",
-    "open-surface-diff",
-    "open-surface-pull-request",
-    "open-surface-terminal",
-    "open-surface-side-chat",
-];
-
-/// Those the ⋯ menu or the composer's context ring opens instead, as the
-/// panel never lists them.
-const UNLISTED: [&str; 4] = [
-    "open-surface-agents",
-    "open-surface-background",
-    "open-surface-context",
-    "open-surface-history",
+/// The surfaces the panel lists for a plain session, a line for each group,
+/// top to bottom.
+const GROUPS: [&[&str]; 3] = [
+    &[
+        "open-surface-files",
+        "open-surface-diff",
+        "open-surface-pull-request",
+    ],
+    &["open-surface-terminal", "open-surface-browser"],
+    &[
+        "open-surface-side-chat",
+        "open-surface-shared",
+        "open-surface-history",
+    ],
 ];
 
 /// Opens the app on a plain session and a lead.
@@ -51,44 +48,53 @@ fn show(ui: &mut Harness, id: &str) {
     ui.wait_for_panel();
 }
 
-/// The tops of the panel's rows `ids`, which must all show.
-fn row_tops(window: &Window, ids: &[&'static str]) -> Vec<Pixels> {
-    ids.iter()
-        .map(|&id| {
+/// Checks that the panel lists `groups`, top to bottom.
+fn assert_listed(window: &Window, groups: &[&[&'static str]]) {
+    let tops: Vec<_> = groups
+        .concat()
+        .into_iter()
+        .map(|id| {
             assert!(is_visible(window, id), "{id} is listed");
             window.find(id).bounds().top()
         })
-        .collect()
+        .collect();
+    assert!(tops.is_sorted(), "{tops:?}");
 }
 
-/// A plain session's panel lists the work surfaces alone. Idle and without
-/// agents, its ⋯ menu lists History, which opens in
-/// the panel, and its directories, which open
-/// under the button.
+/// A plain session's panel lists its surfaces in groups, Agents and
+/// Background work not while it has none, and + those without a tab. Its ⋯
+/// menu opens its directories under the button, by click or by keyboard.
 #[test]
-fn the_header_menu_opens_what_the_panel_does_not_list() {
+fn a_plain_sessions_panel_lists_its_surfaces_in_groups() {
     let mut ui = open_both("header-menu");
     show(&mut ui, "plain");
     ui.act(|window, _| {
-        let tops = row_tops(window, &WORK);
-        assert!(
-            tops.is_sorted(),
-            "Files, Browser, Changes, Pull requests, Terminal, Side chat"
-        );
-        for moved in UNLISTED.into_iter().chain(["open-surface-brief"]) {
-            assert!(!is_visible(window, moved), "{moved} isn't listed");
+        assert_listed(window, &GROUPS);
+        for id in ["agents", "background", "context", "brief"] {
+            let id = SharedString::from(format!("open-surface-{id}"));
+            assert!(!is_visible(window, id.clone()), "{id} isn't listed");
         }
     });
     assert_eq!(ui.label("open-surface-diff").as_deref(), Some("Changes"));
-    ui.shot("rest");
+    shots(&mut ui, "rest");
+    // A phone shows the panel over the chat.
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.cx.update(PanelLayout::show);
+    ui.settle();
+    ui.act(|window, _| assert_listed(window, &GROUPS));
+    ui.shot("phone");
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.cx.update(PanelLayout::show);
+    ui.settle();
+    ui.shot("phone-side");
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.cx.update(PanelLayout::show);
+    ui.settle();
 
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            ["History", "Add directories", "Share session…"]
-        );
+        assert_eq!(menu_labels(window), ["Add directories", "Share session…"]);
     });
     ui.shot("menu");
     ui.act(|window, cx| window.press("escape", cx));
@@ -96,18 +102,34 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
         menu_labels(window).is_empty()
     });
 
-    // Down to the first item, History, and Enter opens it.
+    open_surface(&mut ui, "History");
+    ui.click("panel-surfaces");
+    ui.wait_until("the + menu", |window, _, _| !menu_labels(window).is_empty());
+    ui.act(|window, _| {
+        let without_a_tab = [
+            "Files",
+            "Changes",
+            "Pull requests",
+            "Terminal",
+            "Browser",
+            "Side chat",
+            "Shared",
+        ];
+        assert_eq!(menu_labels(window), without_a_tab);
+    });
+    shots(&mut ui, "plus");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("the + menu to close", |window, _, _| {
+        menu_labels(window).is_empty()
+    });
+
+    // Down to the first item, and Enter opens it.
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, cx| {
         window.press("down", cx);
         window.press("enter", cx);
     });
-    ui.wait_until("History's tab", |window, cx, app| {
-        is_visible(window, "panel-tab-history") && app.panel_tabs(cx) == [Surface::History]
-    });
-
-    open_from_menu(&mut ui, "Add directories");
     ui.wait_until("the directories' list", |window, _, _| {
         is_visible(window, "added-dirs-input")
     });
@@ -134,8 +156,8 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.act(|window, _| assert!(!is_visible(window, "added-dirs-input")));
 }
 
-/// A lead's panel lists its own Agents and Brief above the work surfaces,
-/// and its ⋯ menu leaves Agents out and names its projects.
+/// A lead's panel lists its own Agents and Brief first, and its ⋯ menu
+/// names its projects.
 #[test]
 fn a_leads_panel_lists_its_own_surfaces_first() {
     let mut ui = open_both("header-menu-lead");
@@ -154,45 +176,17 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
         ui.settle();
     }
     ui.act(|window, _| {
-        let ids = [&["open-surface-agents", "open-surface-brief"][..], &WORK].concat();
-        assert!(row_tops(window, &ids).is_sorted(), "the lead's own first");
+        let own: &[&str] = &["open-surface-agents", "open-surface-brief"];
+        assert_listed(window, &[&[own], &GROUPS[..]].concat());
     });
     ui.shot("list");
 
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            ["History", "2 projects", "Share session…"]
-        );
+        assert_eq!(menu_labels(window), ["2 projects", "Share session…"]);
     });
     ui.shot("menu");
-}
-
-/// While a session's process runs, its ⋯ menu offers Background work and
-/// says how many run.
-#[test]
-fn the_header_menu_offers_background_work_while_it_runs() {
-    let mut ui = Harness::start("header-menu-work", Script::default());
-    new_session_with(&mut ui, "background");
-    ui.wait_for_session("the turn to end with its process running", |session| {
-        session.state() == &RunState::Idle && !session.background().is_empty()
-    });
-    ui.click("session-menu");
-    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
-    ui.shot("menu");
-    ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            [
-                "Background work · 1 running",
-                "History",
-                "Add directories",
-                "Share session…"
-            ]
-        );
-    });
 }
 
 /// Every tool an empty panel lists opens from the command palette, with
@@ -208,40 +202,26 @@ fn the_command_palette_opens_the_panels_tools() {
     let target = daemon.target();
     let mut ui = Harness::open("palette-tools", target, Some(daemon), Projects::default());
     show(&mut ui, "plain");
-    let listed: Vec<String> = WORK
-        .iter()
-        .map(|&id| ui.label(id).expect("the tool is listed"))
+    let listed: Vec<String> = GROUPS
+        .concat()
+        .into_iter()
+        .map(|id| ui.label(id).expect("the tool is listed"))
         .collect();
     ui.toggle_panel_key();
-    let pick = |ui: &mut Harness, label: &str| {
-        // Not by its key, which a terminal with the keyboard has.
-        ui.click("show-commands");
-        ui.act(|window, cx| window.input(label, cx));
-        ui.wait_until(&format!("{label} in the palette"), |window, _, _| {
-            let found = window.find_all_by_label(label);
-            let in_palette = ElementId::from("command-list");
-            found.iter().any(|it| it.path().contains(&in_palette))
-        });
-        if label == "Changes" {
-            ui.settle();
-            ui.shot("changes");
-        }
-        ui.act(|window, cx| window.press("enter", cx));
-    };
     for label in &listed {
-        pick(&mut ui, label);
+        run_command(&mut ui, label);
         ui.wait_for_panel();
     }
     ui.wait_until("each tool's tab", |_, cx, app| {
-        app.panel_tabs(cx).len() == WORK.len()
+        app.panel_tabs(cx).len() == listed.len()
     });
-    pick(&mut ui, "Files");
+    run_command(&mut ui, "Files");
     ui.settle();
     let app = ui.app.clone();
     let tabs = ui.cx.update(|cx| app.read(cx).panel_tabs(cx).len());
-    assert_eq!(tabs, WORK.len(), "Files shows the tab it has");
+    assert_eq!(tabs, listed.len(), "Files shows the tab it has");
 
-    pick(&mut ui, "Terminal");
+    run_command(&mut ui, "Terminal");
     ui.wait_for_shell();
     ui.wait_until("the terminal's keyboard", |window, cx, app| {
         app.terminal(cx)

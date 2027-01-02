@@ -73,14 +73,7 @@ pub(super) fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
 
 pub(super) fn open_panel(ui: &mut Harness, session: &'static str) {
     ui.click(session);
-    ui.click("show-commands");
-    ui.act(|window, cx| window.input("Pull requests", cx));
-    ui.wait_until("the panel in the palette", |window, _, _| {
-        let found = window.find_all_by_label("Pull requests");
-        let palette = ElementId::from("command-list");
-        found.iter().any(|item| item.path().contains(&palette))
-    });
-    ui.act(|window, cx| window.press("enter", cx));
+    run_command(ui, "Pull requests");
     ui.wait_for_panel();
 }
 

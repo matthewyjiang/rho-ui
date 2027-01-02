@@ -5,7 +5,6 @@ use gpui_kit::{point, InputEvent as _, MouseMoveEvent, ScrollDelta};
 use rho_ui_core::fake_daemon::{export::Exports, Pose};
 
 use super::*;
-use crate::right_panel::Surface;
 
 /// As high as a phone held on its side, and as narrow as a phone's layout
 /// needs it.
@@ -90,9 +89,9 @@ fn an_open_menu_fits_a_page_that_gets_shorter() {
     ui.click("session-menu");
     ui.settle();
     scale_window(&mut ui, 100, STRIP);
-    click_label(&mut ui, "History");
-    ui.wait_until("History's tab", |_, cx, app| {
-        app.panel_tabs(cx) == [Surface::History]
+    click_label(&mut ui, "Add directories");
+    ui.wait_until("the directories' list", |window, _, _| {
+        is_visible(window, "added-dirs-input")
     });
 }
 
