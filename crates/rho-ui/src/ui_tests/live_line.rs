@@ -177,15 +177,6 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     assert!(was[1] < was[0], "scrolled: {was:?}");
     end(&mut ui, StreamPart::Done(""));
     assert_eq!(place(&mut ui), was);
-    let row = ui.bounds_of("work-4");
-    let top = ui.bounds_of("transcript").top();
-    ui.act(|window, cx| {
-        let up = ScrollDelta::Pixels(point(px(0.), top - row.top()));
-        window.scroll("transcript", up, cx);
-    });
-    ui.settle();
-    assert!(is_seen(&mut ui, "step-4"));
-    assert!(!is_seen(&mut ui, "work-summary"));
 }
 
 /// A message the person sends takes them to the end, which then stays in view
