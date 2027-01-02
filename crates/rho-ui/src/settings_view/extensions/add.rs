@@ -43,7 +43,7 @@ enum Step {
 
 pub(super) fn open(target: Target, window: &mut Window, cx: &mut App) {
     let source = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("rtk, owner/repo, Git URL, or ./file.star")
+        InputState::new(window, cx).placeholder("rtk, owner/repo, Git URL, or /path/to/file.star")
     });
     let path = cx.new(|cx| InputState::new(window, cx));
     let git_ref = cx.new(|cx| InputState::new(window, cx));
@@ -115,7 +115,9 @@ impl Add {
             text(&self.git_ref)
         };
         Some(Request::new(
-            self.target.spot.workspace.clone(),
+            // This page has no project for a relative path to start from.
+            /*workspace*/
+            None,
             Action::Add {
                 source,
                 path,

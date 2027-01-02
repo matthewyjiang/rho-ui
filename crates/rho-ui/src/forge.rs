@@ -27,14 +27,16 @@ use std::{
     path::PathBuf,
 };
 
-use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task};
+use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, Window};
 use rho_ui_core::{
-    forge_host, Daemon, ForgeDraft, ForgeEditError, ForgeKind, ForgeSource, ForgeState, GhAccount,
-    GhAuth, ListedForge, TableEntry,
+    forge_host, Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus,
+    ExtensionsSetEnabledParams, ForgeDraft, ForgeEditError, ForgeKind, ForgeSource, ForgeState,
+    GhAccount, GhAuth, ListedForge, TableEntry,
 };
 
 use crate::{
     configured::Unsaved,
+    failure,
     machines::MachineId,
     pictures::Signing,
     pull_requests,
@@ -70,6 +72,9 @@ struct Entry {
     /// The entries of its `config.toml`, as last read, or why they can't
     /// be; `None` until the first read.
     entries: Option<Entries>,
+    /// The extensions that connect Git hosts, on or off, as read with
+    /// [`Self::listing`].
+    extensions: Vec<ExtensionEntry>,
     /// The hosts whose entries were saved here, or changed by hand, since
     /// [`Self::listing`] was asked for.
     edited: HashSet<String>,
@@ -192,6 +197,71 @@ impl Forges {
         };
         let forge = forges.iter().find(|forge| forge.host == host);
         forge.is_some_and(|forge| forge.source == ForgeSource::Config)
+    }
+
+    /// The extension `forge` of `machine` comes from, if one connects it.
+    pub(crate) fn extension(
+        &self,
+        machine: &MachineId,
+        forge: &ListedForge,
+    ) -> Option<&ExtensionEntry> {
+        let origin = match forge.source {
+            ForgeSource::BuiltIn => ExtensionOrigin::BuiltIn,
+            ForgeSource::Extension => ExtensionOrigin::User,
+            _ => return None,
+        };
+        let mut all = self.machines.get(machine)?.extensions.iter();
+        all.find(|it| {
+            it.origin == origin
+                && it.status == ExtensionStatus::Enabled
+                && git_hosts(it).contains(&forge.host)
+        })
+    }
+
+    /// The built-in extensions for Git hosts that are off on `machine`.
+    pub(crate) fn turned_off(&self, machine: &MachineId) -> impl Iterator<Item = &ExtensionEntry> {
+        let known = self.machines.get(machine);
+        let all = known.into_iter().flat_map(|entry| &entry.extensions);
+        all.filter(|it| {
+            it.origin == ExtensionOrigin::BuiltIn && it.status == ExtensionStatus::Disabled
+        })
+    }
+
+    /// The built-in extension that would serve `host` on `machine`, if it is
+    /// off.
+    pub(crate) fn turned_off_for(
+        &self,
+        machine: &MachineId,
+        host: &str,
+    ) -> Option<&ExtensionEntry> {
+        let mut off = self.turned_off(machine);
+        off.find(|it| git_hosts(it).iter().any(|its| its == host))
+    }
+
+    /// Turns the built-in `extension` on or off on `machine`, then lists its
+    /// forges again. It is Rho's own code, so there is nothing to review.
+    fn switch(
+        &self,
+        machine: &MachineId,
+        extension: &ExtensionEntry,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let id = extension.id.clone();
+        let params = match &extension.revision {
+            Some(revision) if extension.status == ExtensionStatus::Disabled => {
+                ExtensionsSetEnabledParams::enable(id, revision.clone())
+            }
+            _ => ExtensionsSetEnabledParams::disable(id),
+        };
+        let hosts = git_hosts(extension).to_vec();
+        let switched = self.edit(machine, hosts, cx, async move |daemon: Daemon| {
+            let switched = daemon.set_extension_enabled(params).await;
+            switched.map(drop).map_err(ForgeEditError::Daemon)
+        });
+        let Some(switched) = switched else {
+            return Task::ready(Err(pull_requests::not_connected(machine)));
+        };
+        cx.spawn(async move |_, _| switched.await.map_err(|why| said(&why)))
     }
 
     /// Whether `host`'s entry on `machine` was edited, and the list
@@ -396,7 +466,7 @@ impl Forges {
         };
         let listed = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let entries = read_entries(&daemon).await;
+            let (entries, extensions) = futures::join!(read_entries(&daemon), daemon.extensions());
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.machines.get_mut(&listed) {
                     if let (Some(Ok(old)), Ok(new)) = (&entry.entries, &entries) {
@@ -414,6 +484,11 @@ impl Forges {
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.machines.get_mut(&listed) {
                     entry.listing = Some(listing);
+                    // If they can't be read now, those last read stand.
+                    if let Ok(read) = extensions {
+                        entry.extensions = read.entries;
+                        entry.extensions.retain(|it| !git_hosts(it).is_empty());
+                    }
                     entry.edited.clear();
                     entry.task = None;
                     cx.notify();
@@ -429,6 +504,39 @@ impl Forges {
         entry.loads = loads;
         cx.notify();
     }
+}
+
+/// Turns the built-in `extension` on or off on `machine`, whichever it
+/// isn't, then runs `done`; or says why it couldn't.
+pub(crate) fn switch(
+    forges: &Entity<Forges>,
+    machine: &MachineId,
+    extension: &ExtensionEntry,
+    done: impl FnOnce(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let turning = if extension.status == ExtensionStatus::Disabled {
+        "on"
+    } else {
+        "off"
+    };
+    let title = format!("Couldn't turn {turning} {}", extension.display_name);
+    let task = forges.update(cx, |forges, cx| forges.switch(machine, extension, cx));
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| match task.await {
+        Ok(()) => cx.update(done),
+        Err(why) => {
+            let _ = handle.update(cx, |_, window, cx| failure::tell(title, why, window, cx));
+        }
+    })
+    .detach();
+}
+
+/// The Git hosts `extension` connects.
+pub(crate) fn git_hosts(extension: &ExtensionEntry) -> &[String] {
+    let definition = extension.definition.as_ref();
+    definition.map_or(&[], |definition| &definition.git_hosts)
 }
 
 /// The hosts whose entries differ between `old` and `new`, or are in one

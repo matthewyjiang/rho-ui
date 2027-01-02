@@ -14,7 +14,7 @@ GitLab, GitCafe, Gitea and Forgejo on Codeberg also work without a `[forges]` en
 - **git.cafe:** `cafe auth login`
 - **gitea.com** and **codeberg.org:** `tea login add` with the matching HTTPS URL. Use a version with `tea api`.
 
-An explicit entry overrides the built-in forge.
+Codeberg, Gitea and GitCafe come from extensions included with Rho, which you can turn off or on again under **Settings → Git**. An explicit entry overrides the built-in forge.
 
 ## GitHub Enterprise
 

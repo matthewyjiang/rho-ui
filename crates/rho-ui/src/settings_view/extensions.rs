@@ -1,10 +1,14 @@
-//! Extensions of the machine shown. Only the host reads scripts.
+//! The person's own extensions on the machine shown. Those that ship with Rho
+//! show where they are used: Git hosts under Git.
 mod add;
 mod fields;
 mod manage;
 mod review;
 
-use super::{configured::Spot, nothing, Destination, Section, SettingsView, Tab};
+use super::{
+    configured::{Picks, Spot},
+    nothing, Destination, Section, SettingsView, Tab,
+};
 use crate::{
     configured::{Answer, Configured, ExtensionChange, ExtensionWrite},
     design::{space, FIELD, TOOL},
@@ -15,8 +19,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, App, Context, Div, Entity, InteractiveElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    div, App, Context, Div, Entity, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Daemon, ExtensionEntry, ExtensionOrigin, ExtensionStatus as Status,
@@ -46,17 +50,6 @@ impl Target {
         self.configured.update(cx, |state, cx| {
             state.change_extension(&self.spot.machine, &self.daemon, write, cx);
         });
-    }
-
-    /// Turns a built-in one on. It is Rho's own code, so there is nothing to
-    /// review.
-    fn enable(&self, entry: &ExtensionEntry, cx: &mut App) {
-        if let Some(revision) = entry.revision.clone() {
-            self.send(
-                ExtensionWrite::Approval(Approval::enable(entry.id.clone(), revision)),
-                cx,
-            );
-        }
     }
 
     fn disable(&self, id: String, cx: &mut App) {
@@ -101,7 +94,8 @@ impl SettingsView {
 
     pub(super) fn extensions_page(&mut self, cx: &Context<'_, Self>) -> Destination {
         let view = cx.weak_entity();
-        let head = match self.configured_head(Destination::new(), view.clone(), cx) {
+        let head = match self.configured_head(Destination::new(), Picks::Nothing, view.clone(), cx)
+        {
             Ok(head) => head,
             Err(page) => return *page,
         };
@@ -222,34 +216,18 @@ fn list(
     view: &WeakEntity<SettingsView>,
 ) -> Vec<Section> {
     let mut groups = vec![Section::new().item(message(
-        "Small scripts that add to what Rho does. Extensions you add stay off until you turn them on."
-            .into(),
+        "Small scripts that add to what Rho does. They only run once you turn them on.".into(),
     ))];
-    if entries.is_empty() {
-        groups.push(Section::new().item(nothing("No extensions yet")));
-    }
-    for (origin, title, about) in [
-        (ExtensionOrigin::User, "Yours", None),
-        (ExtensionOrigin::Unknown, "Other", None),
-        (
-            ExtensionOrigin::BuiltIn,
-            "Built in",
-            Some("Included with Rho and on by default."),
-        ),
-    ] {
-        let rows = entries
-            .iter()
-            .filter(|entry| entry.origin == origin)
-            .map(|entry| row(entry, target, view))
-            .collect::<Vec<_>>();
-        if !rows.is_empty() {
-            groups.push(
-                Section::named(title)
-                    .when_some(about, Section::description)
-                    .items(rows),
-            );
-        }
-    }
+    let rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.origin != ExtensionOrigin::BuiltIn)
+        .map(|entry| row(entry, target, view))
+        .collect();
+    groups.push(if rows.is_empty() {
+        Section::new().item(nothing("No extensions yet"))
+    } else {
+        Section::new().items(rows)
+    });
     groups
 }
 
@@ -302,8 +280,7 @@ fn row(entry: &ExtensionEntry, target: &Target, view: &WeakEntity<SettingsView>)
             under = under.child(div().text_color(theme.danger).child(problem));
         }
         if entry.install.is_some()
-            || (entry.origin != ExtensionOrigin::BuiltIn
-                && matches!(entry.status, Status::Disabled | Status::Enabled))
+            || matches!(entry.status, Status::Disabled | Status::Enabled)
             || (entry.settings.is_some() && needs_review(&entry.status))
         {
             let (view, id, name, spot) = (
@@ -369,9 +346,7 @@ fn control(entry: &ExtensionEntry, target: &Target, cx: &App) -> Div {
                     locked
                 })
                 .on_click(move |on, window, cx| {
-                    if *on && entry.origin == ExtensionOrigin::BuiltIn {
-                        target.enable(&entry, cx);
-                    } else if *on {
+                    if *on {
                         review::ask(&entry, &target, window, cx);
                     } else {
                         target.disable(entry.id.clone(), cx);

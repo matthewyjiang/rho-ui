@@ -212,7 +212,7 @@ jobs:
       # features, which built them again for 6 to 12 min (run 51590662014).
       - name: Test Kit's icons
         if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
-        run: cargo nextest run --locked --cargo-profile ci -E 'test(=tests::every_icon_of_kits_bundle_is_bundled)'
+        run: cargo nextest run --locked --cargo-profile ci -E 'test(=icon_tests::every_icon_of_kits_bundle_is_bundled)'
       # The lint job restores this job's cache, so main builds its share too.
       # Whether a lint fails is that job's to say. It runs even after a failed
       # test, as the cache saved then stays until its key changes.
@@ -274,7 +274,7 @@ jobs:
           cargo-nextest nextest run --archive-file tests.tar.zst \
             --workspace-remap . --extract-to . --extract-overwrite \
             --partition "slice:$SLICE" --no-fail-fast \
-            -E 'not test(=tests::every_icon_of_kits_bundle_is_bundled)' # The build job's.
+            -E 'not test(=icon_tests::every_icon_of_kits_bundle_is_bundled)' # The build job's.
       - name: Upload UI screenshots
         if: always()
         uses: actions/upload-artifact@v7

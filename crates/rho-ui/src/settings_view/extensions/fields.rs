@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{
     message, path_row, problem,
-    review::{permissions, CHECKS, CHECKS_VALUE, CONNECTS, FILE},
+    review::{permissions, CHECKS, CHECKS_VALUE, CONNECTS, FILE, PASSES},
     ExtensionEntry, ExtensionWrite, Section, Status, Target,
 };
 use crate::{
@@ -62,10 +62,11 @@ pub(super) fn sections(entry: &ExtensionEntry, target: &Target) -> Vec<Section> 
         if !d.git_hosts.is_empty() {
             facts = facts.item(fact(CONNECTS, permissions(&d.git_hosts)));
         }
-        facts = facts.items([
-            fact("Runs", permissions(&d.runs)),
-            fact("Writes to", permissions(&d.writes)),
-        ]);
+        facts = facts.item(fact("Runs", permissions(&d.runs)));
+        if !d.env.is_empty() {
+            facts = facts.item(fact(PASSES, permissions(&d.env)));
+        }
+        facts = facts.item(fact("Writes to", permissions(&d.writes)));
         if d.guard {
             facts = facts.item(fact(CHECKS, CHECKS_VALUE.into()));
         }

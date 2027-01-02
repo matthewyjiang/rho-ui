@@ -280,7 +280,7 @@ export type Icon =
   | "minus" | "monitor" | "moon" | "mouse-pointer-2" | "music" | "network" | "notebook-text" | "package"
   | "palette" | "panel-bottom" | "panel-bottom-open" | "panel-left" | "panel-left-close" | "panel-left-open"
   | "panel-right" | "panel-right-close" | "panel-right-open" | "panels-top-left" | "paperclip" | "pause"
-  | "pc-case" | "pencil" | "phone" | "pin" | "pin-off" | "pipette" | "play" | "plug" | "plus" | "printer" | "puzzle" | "redo" | "redo-2"
+  | "pc-case" | "pencil" | "phone" | "pin" | "pin-off" | "pipette" | "play" | "plug" | "plus" | "power" | "printer" | "puzzle" | "redo" | "redo-2"
   | "refresh-cw" | "replace" | "reply" | "resize-corner" | "rewind" | "rotate-ccw" | "rotate-cw" | "rows-2" | "scan"
   | "scroll-text" | "search" | "search-x" | "send" | "server" | "settings" | "settings-2" | "share-2" | "shield"
   | "shield-off" | "shopping-cart" | "skip-back" | "skip-forward" | "smartphone" | "sort-ascending"

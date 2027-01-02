@@ -60,6 +60,13 @@ pub(super) struct Spot {
     pub(super) workspace: Option<PathBuf>,
 }
 
+/// Whether a page's content differs by project, so that it picks one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Picks {
+    Project,
+    Nothing,
+}
+
 /// The top of a page of what a machine's rho reads, as Tools,
 /// Plugins and Agents each start: the machine and project pickers and
 /// Refresh, over the read the page shows.
@@ -261,6 +268,7 @@ impl SettingsView {
     pub(super) fn configured_head<'a>(
         &'a self,
         page: Destination,
+        picks: Picks,
         view: WeakEntity<Self>,
         cx: &'a App,
     ) -> Result<Head<'a>, Box<Destination>> {
@@ -272,34 +280,38 @@ impl SettingsView {
         }
         let fields = &self.configured;
         let home = fields.workspaces.read(cx).home(&spot.machine);
-        let project = project_picker(
-            fields.projects.read(cx),
-            &spot.machine,
-            spot.workspace.as_deref(),
-            home.as_deref(),
-            view,
-        );
+        let project = (picks == Picks::Project).then(|| {
+            project_picker(
+                fields.projects.read(cx),
+                &spot.machine,
+                spot.workspace.as_deref(),
+                home.as_deref(),
+                view,
+            )
+        });
         let asking = fields.configured.read(cx).asking(&spot.machine);
         let (configured, target) = (fields.configured.clone(), spot.clone());
-        let page = page
-            .tools(move |window, cx| {
-                let (configured, target) = (configured.clone(), target.clone());
-                let refresh = refresh_button("configured-refresh")
-                    .loading(asking)
-                    .disabled(asking)
-                    .on_click(move |_, _, cx| {
-                        let Spot { machine, workspace } = target.clone();
-                        configured.update(cx, |configured, cx| {
-                            configured.read(&machine, workspace, cx);
-                        });
+        let page = match picks {
+            Picks::Project => page.with_project(),
+            Picks::Nothing => page,
+        };
+        let page = page.tools(move |window, cx| {
+            let (configured, target) = (configured.clone(), target.clone());
+            let refresh = refresh_button("configured-refresh")
+                .loading(asking)
+                .disabled(asking)
+                .on_click(move |_, _, cx| {
+                    let Spot { machine, workspace } = target.clone();
+                    configured.update(cx, |configured, cx| {
+                        configured.read(&machine, workspace, cx);
                     });
-                h_flex()
-                    .min_w_0()
-                    .gap(space::SIBLING)
-                    .child(project(window, cx))
-                    .child(refresh)
-            })
-            .with_project();
+                });
+            h_flex()
+                .min_w_0()
+                .gap(space::SIBLING)
+                .children(project.as_ref().map(|project| project(window, cx)))
+                .child(refresh)
+        });
         let configured = fields.configured.read(cx);
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
@@ -334,7 +346,7 @@ impl SettingsView {
         } else {
             None
         };
-        let head = match self.configured_head(page, view, cx) {
+        let head = match self.configured_head(page, Picks::Project, view, cx) {
             Ok(head) => head,
             Err(page) => {
                 return page.groups(trust.map(|trust| Section::named("Hooks").item(trust)))

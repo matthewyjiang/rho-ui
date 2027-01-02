@@ -1,6 +1,7 @@
 //! What a forge's row lets a person change of it: Edit… and Remove… for
-//! one `config.toml` sets, a `gh` of their own for github.com, and Add… for
-//! a host `gh` is only signed in to.
+//! one `config.toml` sets, a `gh` of their own for github.com, Add… for a
+//! host `gh` is only signed in to, and Turn off for one Rho's own extension
+//! connects.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -11,12 +12,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Anchor, AnyElement, App, IntoElement as _, SharedString, Styled as _, Window};
-use rho_ui_core::{takes_adapter, ForgeDraft, ForgeSource, ListedForge, TableEntry};
+use rho_ui_core::{
+    takes_adapter, ExtensionEntry, ExtensionOrigin, ForgeDraft, ForgeSource, ListedForge,
+    TableEntry,
+};
 
 use super::edit::{self, Where};
-use crate::failure;
 use crate::menus::DropdownMenu as _;
 use crate::settings_view::configured::form::confirm_removal;
+use crate::{failure, forge};
 
 /// What a forge's row offers.
 #[derive(Clone)]
@@ -31,17 +35,26 @@ pub(super) enum Offer {
     OwnGh,
     /// An entry for a host `gh` is only signed in to.
     Add,
+    /// To turn off what connects it, a built-in extension that is on.
+    BuiltIn(Box<ExtensionEntry>),
 }
 
 impl Offer {
     /// What to offer for `host`: `listed` as the machine lists it, `entry`
-    /// as its `config.toml` sets it.
-    pub(super) fn of(listed: Option<&ListedForge>, entry: Option<&TableEntry>) -> Self {
+    /// as its `config.toml` sets it, `extension` as the one that connects it.
+    pub(super) fn of(
+        listed: Option<&ListedForge>,
+        entry: Option<&TableEntry>,
+        extension: Option<&ExtensionEntry>,
+    ) -> Self {
         if let Some(entry) = entry {
             return Self::Change {
                 entry: entry.clone(),
                 draft: ForgeDraft::from_entry(entry).map(Box::new),
             };
+        }
+        if let Some(extension) = extension.filter(|it| it.origin == ExtensionOrigin::BuiltIn) {
+            return Self::BuiltIn(Box::new(extension.clone()));
         }
         match listed
             .filter(|forge| super::is_gh(forge))
@@ -73,7 +86,7 @@ impl Offer {
                     edit::open(target.clone(), ForgeDraft::for_host(&host), window, cx);
                 })
                 .into_any_element(),
-            Self::Change { .. } | Self::OwnGh => Button::new(id("menu"))
+            Self::Change { .. } | Self::OwnGh | Self::BuiltIn(_) => Button::new(id("menu"))
                 .ghost()
                 .with_size(options.size())
                 .icon(Lucide::Ellipsis)
@@ -99,6 +112,14 @@ impl Offer {
             Self::OwnGh => {
                 return menu.item(opens("Use another gh…", ForgeDraft::for_host(host)));
             }
+            Self::BuiltIn(extension) => {
+                let (target, extension) = (target.clone(), extension.clone());
+                let label = format!("Turn off {}", extension.display_name);
+                return menu.item(
+                    crate::menus::action(label, Lucide::Power)
+                        .on_click(move |_, window, cx| target.switch(&extension, window, cx)),
+                );
+            }
             Self::Add | Self::Nothing => return menu,
         };
         let edit = draft
@@ -109,6 +130,13 @@ impl Offer {
             crate::menus::remove()
                 .on_click(move |_, window, cx| ask_to_remove(&target, &entry, window, cx)),
         )
+    }
+}
+
+impl Where {
+    /// Turns the built-in `extension` on or off, whichever it isn't.
+    pub(super) fn switch(&self, extension: &ExtensionEntry, window: &mut Window, cx: &mut App) {
+        forge::switch(&self.forges, &self.machine, extension, |_| (), window, cx);
     }
 }
 
