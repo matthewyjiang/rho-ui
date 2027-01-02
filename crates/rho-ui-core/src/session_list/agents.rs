@@ -206,15 +206,11 @@ impl SessionList {
         let is_bot = session.bot.is_some();
         if tree.is_some() || is_bot {
             for lead in self.leads_started_by(id) {
+                lines.extend(own_asks(lead, stages));
                 let mut under = Vec::new();
                 if is_bot {
                     for row in self.agents_of(&lead.id).filter(|row| row.is_delegated()) {
-                        if stages.of(&row.id) == Stage::NeedsYou {
-                            let asks = 0..row.asks.len();
-                            lines.extend(
-                                asks.map(|ask| (AgentsPart::NeedsYou, AgentsLine::Ask(row, ask))),
-                            );
-                        }
+                        lines.extend(own_asks(row, stages));
                         under.push(AgentsLine::Agent(row));
                     }
                     if let Some(tree) = self.lead_tree(&lead.id) {
@@ -235,6 +231,17 @@ impl SessionList {
         shown.collect()
     }
 
+    /// The rows of the leads session `starter` started, which are main
+    /// sessions and none of its children.
+    pub fn leads_started_by<'a>(
+        &'a self,
+        starter: &'a SessionKey,
+    ) -> impl Iterator<Item = &'a Row> + 'a {
+        self.rows()
+            .filter(move |row| row.parent_id() == Some(starter) && row.folds_under().is_none())
+    }
+
+    /// What the sessions in `tree` wait on the user for.
     fn asks_of<'a>(&'a self, tree: &LeadTree) -> Vec<(AgentsPart, AgentsLine<'a>)> {
         let asks = tree.asks.iter();
         asks.map(|line| {
@@ -243,6 +250,16 @@ impl SessionList {
         })
         .collect()
     }
+}
+
+/// What `row` itself waits on the user for, in no lead's tree.
+fn own_asks<'a>(
+    row: &'a Row,
+    stages: &Stages<'_>,
+) -> impl Iterator<Item = (AgentsPart, AgentsLine<'a>)> {
+    let waits = stages.of(&row.id) == Stage::NeedsYou;
+    let asks = 0..if waits { row.asks.len() } else { 0 };
+    asks.map(move |ask| (AgentsPart::NeedsYou, AgentsLine::Ask(row, ask)))
 }
 
 /// `tree`'s workstreams, those at work first.
@@ -258,8 +275,9 @@ mod tests {
 
     use super::*;
     use crate::session_list::{
+        lead_tree::tests::question,
         tests::{here, id, job, mark, rebuild, saved},
-        SavedSession,
+        JobSession, SavedSession,
     };
 
     /// An agent waiting for the user, or that can't go on without them, needs
@@ -298,7 +316,8 @@ mod tests {
 
     /// A lead over an orchestrator marked Done, whose worker still works, and
     /// over a worker marked Done with its PR open: only the second is
-    /// finished, and the lead it started is apart.
+    /// finished. The lead it started is apart, and what that waits on the
+    /// user for is under Needs you.
     #[test]
     fn nothing_is_finished_over_work_that_is_not() {
         let under = |text: &str, parent: &str, agent: &str| SavedSession {
@@ -325,8 +344,14 @@ mod tests {
         for text in ["orch", "solo"] {
             mark(&mut list, text, SessionMark::Done { at: 9 });
         }
-        let working = vec![job("worker", JobActivity::Working, None)];
-        list.set_jobs(&here(), working, TurnInstant::now(), 10);
+        let jobs = vec![
+            job("worker", JobActivity::Working, None),
+            JobSession {
+                asks: vec![question(0, "Ship it?")],
+                ..job("other", JobActivity::Waiting, None)
+            },
+        ];
+        list.set_jobs(&here(), jobs, TurnInstant::now(), 10);
         rebuild(&mut list, 10);
 
         let prs = HashSet::from([id("solo")]);
@@ -355,8 +380,9 @@ mod tests {
         assert_eq!(
             shown,
             [
+                (AgentsPart::NeedsYou, vec!["job other".to_owned()]),
                 (AgentsPart::Workstreams, vec!["orch".to_owned()]),
-                (AgentsPart::Leads, vec!["other".to_owned()]),
+                (AgentsPart::Leads, vec!["job other".to_owned()]),
                 (AgentsPart::Finished, vec!["solo".to_owned()]),
             ]
         );

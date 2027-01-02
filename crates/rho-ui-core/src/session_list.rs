@@ -2293,16 +2293,6 @@ impl SessionList {
             .filter(move |row| row.folds_under() == Some(parent))
     }
 
-    /// The rows of the leads session `starter` started, which are main
-    /// sessions and none of its children.
-    pub fn leads_started_by<'a>(
-        &'a self,
-        starter: &'a SessionKey,
-    ) -> impl Iterator<Item = &'a Row> + 'a {
-        self.rows()
-            .filter(move |row| row.parent_id() == Some(starter) && row.folds_under().is_none())
-    }
-
     /// Whether `parent` has a child row ([`Self::children_of`]).
     pub fn has_children(&self, parent: &SessionKey) -> bool {
         self.children_of(parent).next().is_some()
