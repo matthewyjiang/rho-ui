@@ -42,20 +42,6 @@ const EVENTS: [&str; 5] = ["play", "pause", "ended", "seeked", "error"];
 /// isn't. It has no `controls`, so Tab passes it by.
 const HIDDEN: &str = "position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none";
 
-thread_local! {
-    /// Whether the page has a [`Video`]: one at a time.
-    static OPEN: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Holds [`OPEN`].
-struct Claim;
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        OPEN.set(false);
-    }
-}
-
 /// The first picture of the MP4 `bytes`, at most `side` pixels either way. It
 /// starts without its sound for that, as an iPhone loads no picture of a video
 /// that stands.
@@ -64,7 +50,7 @@ impl Drop for Claim {
 ///
 /// Says why if the browser can't play it.
 pub(crate) async fn still(bytes: &[u8], side: u16) -> Result<Arc<RenderImage>, Refused> {
-    let (mut video, _) = Video::make(None).map_err(|why| format(&why))?;
+    let (mut video, _) = Video::new()?;
     video.element.set_muted(true);
     let file = Parts::default();
     file.push(bytes)?;
@@ -81,8 +67,6 @@ pub(crate) async fn still(bytes: &[u8], side: u16) -> Result<Arc<RenderImage>, R
 /// Why the browser doesn't play a video.
 #[derive(Clone, Copy)]
 pub(crate) enum Refused {
-    /// The page has another open.
-    Busy,
     /// It has no room for the file.
     NoRoom,
     /// It can't decode it.
@@ -122,8 +106,6 @@ impl Parts {
 }
 
 pub(crate) struct Video {
-    /// `None` for one that only gives a [`still`].
-    _claim: Option<Claim>,
     element: Pictures,
     /// Of the file, once it came.
     address: Option<String>,
@@ -141,15 +123,12 @@ impl Video {
     ///
     /// # Errors
     ///
-    /// [`Refused::Busy`] while there is another.
+    /// Says why if the browser can't play any.
     pub(crate) fn new() -> Result<(Self, mpsc::Receiver<()>), Refused> {
-        if OPEN.replace(true) {
-            return Err(Refused::Busy);
-        }
-        Self::make(Some(Claim)).map_err(|why| format(&why))
+        Self::make().map_err(|why| format(&why))
     }
 
-    fn make(claim: Option<Claim>) -> Result<(Self, mpsc::Receiver<()>), JsValue> {
+    fn make() -> Result<(Self, mpsc::Receiver<()>), JsValue> {
         let document = document().ok_or("no document")?;
         // Without `willReadFrequently`, which Chromium's console asks for: it
         // has the processor scale each picture. On a graphics card a 1080p
@@ -161,7 +140,6 @@ impl Video {
         let (mut tell, heard) = mpsc::channel(0);
         let stale = Rc::<Cell<bool>>::default();
         let video = Self {
-            _claim: claim,
             element: document.create_element("video")?.unchecked_into(),
             address: None,
             canvas: canvas.unchecked_into(),
