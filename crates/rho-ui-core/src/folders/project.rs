@@ -42,9 +42,10 @@ impl FolderProject {
 }
 
 /// `name`, an `owner/name` repository name, without its owner: the name of
-/// the folder a clone of it makes.
+/// the folder a clone of it makes. A root, as `/`, keeps its name.
 pub fn without_owner(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
+    let mut parts = name.rsplit('/');
+    parts.find(|part| !part.is_empty()).unwrap_or(name)
 }
 
 /// The last part of `path`, or all of it when it has none, as `/`. An
@@ -106,6 +107,13 @@ mod tests {
             url_name("/srv/git/project.git").as_deref(),
             Some("git/project")
         );
+    }
+
+    #[test]
+    fn a_name_without_its_owner_is_never_empty() {
+        for (name, short) in [("me/rho", "rho"), ("rho", "rho"), ("/", "/")] {
+            assert_eq!(without_owner(name), short);
+        }
     }
 
     /// A folder of a Windows machine is named by its own rules, also where

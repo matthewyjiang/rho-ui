@@ -228,11 +228,12 @@ pub fn tilde(path: &Path, home: Option<&Path>) -> String {
     }
     // The first separator from home's last character on: the one home
     // ends with, else the one after it.
-    let separator = path
-        .to_string_lossy()
-        .get(home.as_os_str().len().saturating_sub(1)..)
-        .and_then(|after| after.chars().find(|c| matches!(c, '/' | '\\')))
-        .unwrap_or(std::path::MAIN_SEPARATOR);
+    let from = home.as_os_str().len().saturating_sub(1);
+    let bytes = path.as_os_str().as_encoded_bytes().iter().skip(from);
+    let separator = bytes
+        .copied()
+        .find(|byte| matches!(byte, b'/' | b'\\'))
+        .map_or(std::path::MAIN_SEPARATOR, char::from);
     format!("~{separator}{}", rest.display())
 }
 
@@ -286,6 +287,7 @@ mod tests {
                 r"~\.rho\config.toml",
             ),
             (windows, windows, "~"),
+            (r"C:\Users\José\.rho", r"C:\Users\José", r"~\.rho"),
             (r"C:\Users\meg", windows, r"C:\Users\meg"),
         ] {
             assert_eq!(tilde(Path::new(path), Some(Path::new(home))), shown);
