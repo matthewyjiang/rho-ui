@@ -94,6 +94,7 @@ async fn follow_lists(
     let mut rests = Rests::default();
     loop {
         let began = tokio::time::Instant::now();
+        let heard = *relist.changed.borrow();
         let read = read(
             daemon,
             &mut feed,
@@ -103,7 +104,7 @@ async fn follow_lists(
         )
         .await;
         if let Ok((Read { saved: Some(_), .. }, _)) = &read {
-            rests.listed(began.elapsed());
+            rests.listed(heard, began.elapsed());
         }
         let waiting: Result<(), &DaemonError> = match &read {
             Ok((_, None)) => Ok(()),
@@ -138,7 +139,7 @@ async fn follow_lists(
                 feed.elapsed();
             }
             Woke::Rested => {
-                rests.told = false;
+                rests.heard = *relist.changed.borrow();
                 working = None;
             }
             // A relist restarts the wait, so what its timer would have
@@ -156,33 +157,32 @@ async fn follow_lists(
 pub(crate) struct Relist {
     /// At once, as after a change made here.
     pub(crate) now: Notify,
-    /// Once the daemon has rested since the last list, as it says itself
-    /// that they changed, which a busy one may many times a second.
-    pub(crate) changed: Notify,
+    /// How often the daemon said itself that they changed, which a busy one
+    /// may many times a second: once it has rested since the last list.
+    pub(crate) changed: watch::Sender<u64>,
 }
 
 /// The rest between two lists that only the daemon's word asks for.
 #[derive(Debug, Default)]
 struct Rests {
     until: Option<tokio::time::Instant>,
-    /// Whether the daemon said that they changed since the last list.
-    told: bool,
+    /// How often the daemon had said that they changed as the last list
+    /// began, which so has all of those.
+    heard: u64,
 }
 
 impl Rests {
-    /// A list that `took` so long ended, with what was said until it began.
-    fn listed(&mut self, took: Duration) {
+    /// A list ended that `took` so long and had `heard` so much as it began.
+    fn listed(&mut self, heard: u64, took: Duration) {
         self.until = Some(tokio::time::Instant::now() + rest_after(took));
-        self.told = false;
+        self.heard = heard;
     }
 
-    /// Waits until the daemon says they `changed`, and has rested. Dropped
-    /// early, it still knows what was said.
-    async fn over(&mut self, changed: &Notify) {
-        if !self.told {
-            changed.notified().await;
-            self.told = true;
-        }
+    /// Waits until the daemon says they `changed`, and has rested.
+    async fn over(&self, changed: &watch::Sender<u64>) {
+        let mut changed = changed.subscribe();
+        // It fails only once the sender is gone, which is borrowed here.
+        let _ = changed.wait_for(|said| *said != self.heard).await;
         if let Some(until) = self.until {
             tokio::time::sleep_until(until).await;
         }

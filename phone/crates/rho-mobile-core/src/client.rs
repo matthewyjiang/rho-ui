@@ -3730,7 +3730,7 @@ impl MachineLink {
                 }
             }
             // Those of a machine linked with it, which its jobs don't say.
-            DaemonEvent::SessionsChanged => self.relist.changed.notify_one(),
+            DaemonEvent::SessionsChanged => self.relist.changed.send_modify(|said| *said += 1),
             // Not the phone's: settings, logins, and the link's state,
             // which the connection's loop reads itself.
             _ => {}

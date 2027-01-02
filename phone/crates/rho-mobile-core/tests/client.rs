@@ -36,7 +36,7 @@ use rho_ui_core::{
     Attachment, BridgeTarget, Daemon, DaemonEvent, DaemonId, DaemonIdentity, DaemonTarget, Image,
     ImageFormat, LinkedPullRequest, MachineStarter, ModelRef, NewSessionMark, OptionChange,
     PermissionMode, Prompt, PullRequestLinkOrigin, PullRequestRollup, PullRequestState, SessionId,
-    SessionMark, MAX_PROMPT_ATTACHMENT_BYTES,
+    SessionMark, MAX_PROMPT_ATTACHMENT_BYTES, REREAD,
 };
 use smol::block_on;
 
@@ -4575,6 +4575,7 @@ fn sessions_changed_with_no_job_are_listed_again() {
         }
         assert_eq!(machine.fake.detailed_lists(), lists, "it rests first");
         listed(&client, "the other machine's session", has("theirs")).await;
+        std::thread::sleep(REREAD + Duration::from_secs(1));
         assert_eq!(machine.fake.detailed_lists(), lists + 1, "one for all");
     });
 }
