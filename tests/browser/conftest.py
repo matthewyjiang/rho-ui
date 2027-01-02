@@ -15,7 +15,9 @@ LOGS = ROOT / "target/browser-test"
 
 # Mesa's lavapipe, as the headless UI tests, where it is installed. Else
 # Chromium draws with its own SwiftShader, which took 80% of a step's CPU time.
-LAVAPIPE = {"VK_DRIVER_FILES": str(file) for file in Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json")}
+# Of several, one for each architecture, Vulkan takes the one that loads.
+DRIVERS = ":".join(map(str, Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json")))
+LAVAPIPE = {"VK_DRIVER_FILES": DRIVERS} if DRIVERS else {}
 
 
 def pytest_addoption(parser):
