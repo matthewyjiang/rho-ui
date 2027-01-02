@@ -149,6 +149,18 @@ struct Flight {
     lost: bool,
 }
 
+/// What is on its way.
+#[derive(Clone)]
+enum Way {
+    Nothing,
+    /// Words that left the box and have no row yet.
+    Left(Departure),
+    /// A message of the person, to its row.
+    Message(Flight),
+    /// A bot's reply, out of its dots.
+    Reply(Growth, Fades),
+}
+
 /// The heights of a new row and of what is below it.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Room {
@@ -254,9 +266,8 @@ pub(super) fn dots(open: Open, target: Target) -> Option<impl IntoElement> {
 pub(crate) struct Sending {
     /// The conversation: a flight goes on when its row is drawn anew.
     owner: Owner,
-    left: Signal<Option<Departure>>,
+    way: Signal<Way>,
     copy: Signal<Option<Copy>>,
-    flight: Signal<Option<Flight>>,
     layer: ElementRef,
     /// The one on its way. An older one that ends changes nothing.
     trip: Signal<u32>,
@@ -286,10 +297,6 @@ pub(crate) struct Sending {
     /// The words in the lines of the box, and in those of the bubble.
     boxed: AnimatedValue,
     words: AnimatedValue,
-    /// The trip that is a bot's reply, and how far its bubble is.
-    growth: Signal<Option<(u32, Growth)>>,
-    /// Its fades.
-    fades: Signal<Option<Fades>>,
 }
 
 fn to(value: &AnimatedValue, to: f32, ms: f32) -> Animation {
@@ -300,9 +307,8 @@ impl Sending {
     pub(crate) fn new() -> Self {
         Self {
             owner: Owner::current(),
-            left: signal_with(None, SignalEquals::Never),
+            way: signal_with(Way::Nothing, SignalEquals::Never),
             copy: signal(None),
-            flight: signal_with(None, SignalEquals::Never),
             layer: element_ref(),
             trip: signal(0),
             list: signal((px(0.), px(0.))),
@@ -319,8 +325,6 @@ impl Sending {
             fill: animated_value(0.),
             boxed: animated_value(1.),
             words: animated_value(0.),
-            growth: signal(None),
-            fades: signal_with(None, SignalEquals::Never),
         }
     }
 
@@ -368,7 +372,7 @@ impl Sending {
             from,
             at,
         };
-        self.left.set(Some(left.clone()));
+        self.way.set(Way::Left(left.clone()));
         self.spawn(async move { at.set(self.measured(&left).await) });
     }
 
@@ -394,23 +398,18 @@ impl Sending {
         })
     }
 
-    /// Nothing leaves the box, or what did is in its place.
-    pub(crate) fn stay(self) {
-        self.left.set(None);
-        self.land();
-    }
-
     /// The box has `text` now. The one that left may be told once more.
     pub(crate) fn write(self, text: &str) {
         let next = |left: &Departure| left.text != text && !text.is_empty();
-        let waits = self
-            .left
-            .with_untracked(|left| left.as_ref().is_some_and(next));
-        let lost = self.flight.with_untracked(|flight| {
-            (flight.as_ref()).is_some_and(|flight| flight.lost && next(&flight.left))
+        let over = self.way.with_untracked(|way| match way {
+            Way::Left(left)
+            | Way::Message(Flight {
+                left, lost: true, ..
+            }) => next(left),
+            _ => false,
         });
-        if waits || lost {
-            self.stay();
+        if over {
+            self.land();
         }
     }
 
@@ -421,7 +420,9 @@ impl Sending {
             // The list draws the row after this.
             let _ = next_frame().await;
             let _ = next_frame().await;
-            if self.trip.get_untracked() == trip && self.left.with_untracked(Option::is_some) {
+            if self.trip.get_untracked() == trip
+                && self.way.with_untracked(|way| matches!(way, Way::Left(_)))
+            {
                 self.boxed_height.set(None);
                 self.room.set(None);
             }
@@ -439,7 +440,9 @@ impl Sending {
         if let Some(target) = self.follow(text, look) {
             return Some(target);
         }
-        let left = self.left.get_untracked()?;
+        let Way::Left(left) = self.way.get_untracked() else {
+            return None;
+        };
         if left.text.trim() != text.trim() {
             return None;
         }
@@ -447,7 +450,7 @@ impl Sending {
         // Rho may have answered long before.
         let kept = room.map_or_else(|| self.height.get_untracked(), |room| room.below);
         let box_height = box_height.unwrap_or(left.from.empty);
-        self.stay();
+        self.land();
         let trip = self.trip.get_untracked();
         let target = self.target(trip, 0);
         self.keep(kept);
@@ -465,7 +468,7 @@ impl Sending {
             };
             self.copy.set(Some(left.copy(look, start, place)));
         }
-        self.flight.set(Some(Flight {
+        self.way.set(Way::Message(Flight {
             left,
             look,
             target,
@@ -583,8 +586,7 @@ impl Sending {
     /// The reply that the bot was seen typing is being drawn: it comes from the
     /// dots, unless a message of the person is on its way.
     pub(super) fn receive(self) -> Option<Target> {
-        let busy = self.left.with_untracked(Option::is_some)
-            || self.flight.with_untracked(Option::is_some);
+        let busy = (self.way).with_untracked(|way| matches!(way, Way::Left(_) | Way::Message(_)));
         if busy || reduce_motion() {
             return None;
         }
@@ -595,7 +597,7 @@ impl Sending {
             dots: animated_value(1.),
             words: animated_value(0.),
         };
-        self.fades.set(Some(fades));
+        self.way.set(Way::Reply(Growth::Dots, fades));
         cleanup(move || {
             if self.trip.get_untracked() == trip {
                 self.land();
@@ -615,7 +617,6 @@ impl Sending {
             below: px(0.),
         }));
         self.unseen.set(Some(trip));
-        self.growth.set(Some((trip, Growth::Dots)));
         self.rest.set(0.);
         self.spawn(async move {
             let (row, below) = (target.row.measure(), self.below.measure());
@@ -645,7 +646,7 @@ impl Sending {
             if self.trip.get_untracked() != trip {
                 return;
             }
-            self.growth.set(Some((trip, Growth::Open)));
+            self.way.set(Way::Reply(Growth::Open, fades));
             let say = Timing {
                 delay_ms: FADE_MS,
                 ..Timing::new(SAY_MS, Easing::EaseInOut)
@@ -660,8 +661,10 @@ impl Sending {
     }
 
     fn growth(self, target: Target) -> Option<Growth> {
-        let (trip, growth) = self.growth.get()?;
-        (trip == target.trip).then_some(growth)
+        self.way.with(|way| match way {
+            Way::Reply(growth, _) if self.trip.get_untracked() == target.trip => Some(*growth),
+            _ => None,
+        })
     }
 
     /// The corner of the layer in the page, and the bubble's place in it.
@@ -685,7 +688,9 @@ impl Sending {
     /// The list drew the row of the message on its way anew, as when a line came
     /// above it: on to that one.
     fn follow(self, text: &str, look: Look) -> Option<Target> {
-        let flight = self.flight.get_untracked()?;
+        let Way::Message(flight) = self.way.get_untracked() else {
+            return None;
+        };
         if !flight.lost || flight.left.text.trim() != text.trim() {
             return None;
         }
@@ -707,8 +712,8 @@ impl Sending {
     }
 
     fn change(self, change: impl FnOnce(&mut Flight)) {
-        self.flight.update(|flight| {
-            if let Some(flight) = flight {
+        self.way.update(|way| {
+            if let Way::Message(flight) = way {
                 change(flight);
             }
         });
@@ -732,12 +737,18 @@ impl Sending {
 
     /// The message of `trip`, while it is on its way.
     fn flying(self, trip: u32) -> Option<Flight> {
-        (self.flight.get_untracked()).filter(|flight| flight.target.trip == trip)
+        match self.way.get_untracked() {
+            Way::Message(flight) if flight.target.trip == trip => Some(flight),
+            _ => None,
+        }
     }
 
     /// Aims again: the list got another height, or what is below the message.
     fn aim(self, shown: Points, below: Points) {
-        let Some(aim) = self.flight.with_untracked(|flight| flight.as_ref()?.aim) else {
+        let Some(aim) = self
+            .flying(self.trip.get_untracked())
+            .and_then(|flight| flight.aim)
+        else {
             return;
         };
         self.copy.update(|copy| {
@@ -764,21 +775,19 @@ impl Sending {
     }
 
     /// Puts everything in its place at once.
-    fn land(self) {
+    pub(crate) fn land(self) {
         self.trip.update(|trip| *trip = trip.wrapping_add(1));
         self.room.set(None);
         self.boxed_height.set(None);
         self.clear.set(false);
-        self.flight.set(None);
         self.copy.set(None);
         self.start.set(Point::default());
         self.part.set(0.);
         self.unseen.set(None);
-        self.growth.set(None);
-        if let Some(fades) = self.fades.get_untracked() {
+        if let Way::Reply(_, fades) = self.way.get_untracked() {
             fades.words.set(1.);
-            self.fades.set(None);
         }
+        self.way.set(Way::Nothing);
         for value in [self.grown, self.fill, self.words] {
             value.set(0.);
         }
@@ -804,7 +813,7 @@ pub(crate) fn layer(open: Open) -> impl IntoElement {
     });
     effect(move || {
         around.get();
-        untracked(|| sending.stay());
+        untracked(|| sending.land());
     });
     effect(move || {
         let (shown, _) = sending.list.get();
@@ -889,7 +898,7 @@ mod tests {
     };
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{DragOptions, Headless};
-    use rho_mobile_core::{Client, ClientError, FakeMachine};
+    use rho_mobile_core::{Answers, Client, ClientError, FakeMachine};
     use rho_ui_core::{Bot, BotFace, SessionId, ToolStatus, fake_daemon::StreamPart};
     use std::{
         collections::{HashMap, HashSet},
@@ -956,6 +965,35 @@ mod tests {
         send(&mut app, "West")?;
         app.wait_for("text:West")?;
         assert!(!app.screen().matches(COPY)?, "Reduce Motion");
+        Ok(())
+    }
+
+    /// After a restart, Rho may already have the draft: Send then only says so.
+    #[test]
+    fn a_refused_message_leaves_the_box_free() -> Result<(), String> {
+        use crate::saved::{BoxId, tests};
+        let (machine, dir) = (FakeMachine::start(), tempfile::tempdir().unwrap());
+        let drafts = dir.path().join("drafts");
+        tests::open(drafts.clone());
+        let target = BoxId::Session {
+            machine: "Desk".into(),
+            session: "atlas".into(),
+        };
+        let text = "Follow the river north. ".repeat(3);
+        let send = crate::session::Submission::new(text, vec![], None);
+        target.sending(&send, "", false, None).unwrap();
+        tests::open(drafts);
+        machine.hold(Answers::Receipts);
+        let mut app = conversation(&machine)?;
+        app.press("id:send")?;
+        app.wait_for("text:Delivery unconfirmed. Edit the draft to send again.")?;
+        let composer = app.screen().layout("id:composer")?;
+        let tall = composer.ok_or("no message box")?.bounds.size.height;
+        app.type_text("id:composer", "")?;
+        app.wait_until("the box to shrink", Duration::from_secs(5), |screen| {
+            let composer = screen.layout("id:composer");
+            composer.is_ok_and(|it| it.is_some_and(|it| it.bounds.size.height < tall))
+        })?;
         Ok(())
     }
 

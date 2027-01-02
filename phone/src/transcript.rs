@@ -657,7 +657,7 @@ fn messages(
     .element_ref(&handle)
     .on_scroll_drag_start(move |_: &Point<Points>| {
         search.cancel();
-        open.leaving.stay();
+        open.leaving.land();
     })
     .translate_y(move || open.menu.shift())
     .when(!reduce_motion(), |v| {

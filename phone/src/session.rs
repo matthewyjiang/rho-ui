@@ -350,7 +350,7 @@ impl Open {
             .with(|t| t.as_ref().is_some_and(|t| t.composing.handing_off))
     }
     pub(crate) fn failed(self, error: ClientError) {
-        self.leaving.stay();
+        self.leaving.land();
         self.error.set(match error {
             ClientError::NotConnected { .. } | ClientError::Closed => "Disconnected".into(),
             ClientError::NotAttached { .. } => "Session unavailable".into(),
@@ -472,7 +472,7 @@ impl Open {
     }
 
     fn give_back(self, text: String, reply: Option<Reply>) {
-        self.leaving.stay();
+        self.leaving.land();
         if reply.is_some() {
             self.reply.set(reply);
         }
@@ -516,9 +516,11 @@ impl Open {
 
     pub(crate) fn submit(self) {
         if self.busy.get() || self.attachments.loading() || !self.writable() {
+            self.leaving.land();
             return;
         }
         if self.sending.with(Option::is_some) {
+            self.leaving.land();
             self.check_delivery();
             return;
         }
@@ -527,6 +529,7 @@ impl Open {
         let text = self.draft.get();
         let stop = text.trim().is_empty() && self.attachments.is_empty();
         if !stop && self.delivery_unconfirmed() {
+            self.leaving.land();
             self.error
                 .set("Delivery unconfirmed. Edit the draft to send again.".into());
             return;
