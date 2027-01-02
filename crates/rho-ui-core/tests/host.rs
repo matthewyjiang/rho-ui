@@ -593,7 +593,7 @@ fn a_pinned_action_sends_what_the_person_saw() {
         ForgeKind::Adapter {
             program: HostPath::new("/stub/forge"),
         },
-        ForgeSource::Config,
+        ForgeSource::Extension,
         ForgeState::Ready { version: None },
     )]);
     fake.open_pull_request(&"s1".into(), "");

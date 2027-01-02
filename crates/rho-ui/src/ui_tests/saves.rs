@@ -10,7 +10,7 @@ use super::prompts::{editable, instructions, open_file, open_prompts, prompt_fil
 use super::skills::{open_skills, skill_md};
 use super::*;
 use crate::machines::DaemonAction;
-use rho_ui_core::{ConfigTable, SkillFolder};
+use rho_ui_core::SkillFolder;
 
 mod forms;
 
@@ -195,21 +195,6 @@ fn a_form_being_saved_can_be_left() {
     leave(&mut ui, "hooks-form", "hooks-save", "hooks-cancel");
     ui.wait_for_daemon("the hook saved", |fake| {
         fake.hooks_file().is_some_and(|file| file.contains("lint"))
-    });
-
-    open_settings_page(&mut ui, "Git");
-    ui.wait_until("Add forge…", |window, _, _| {
-        is_usable(window, "source-control-add")
-    });
-    ui.click("source-control-add");
-    ui.wait_until("the Add forge dialog", |window, _, _| {
-        is_visible(window, "forge-host")
-    });
-    retype(&mut ui, "forge-host", "git.example.com");
-    leave(&mut ui, "forge-form", "forge-save", "forge-cancel");
-    ui.wait_for_daemon("the forge saved", |fake| {
-        fake.config_table_entry(ConfigTable::Forges, "git.example.com")
-            .is_some()
     });
 }
 

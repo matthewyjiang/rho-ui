@@ -227,11 +227,17 @@ fn source_control_lists_every_forge() {
         github.clone().with_accounts(vec![octocat]),
         gh_forge("a.example.com", ForgeSource::SignedIn)
             .with_accounts(vec![refused("a.example.com")]),
-        gh_forge("b.example.com", ForgeSource::Config).with_accounts(vec![refused(
+        gh_forge("b.example.com", ForgeSource::SignedIn).with_accounts(vec![refused(
             "b.example.com",
         )
         .with_details(None, Some(variable), None)]),
-        ListedForge::new("gitlab.com", "GitLab", adapter, ForgeSource::Config, broken),
+        ListedForge::new(
+            "gitlab.com",
+            "GitLab",
+            adapter,
+            ForgeSource::Extension,
+            broken,
+        ),
     ];
     let daemon = FakeDaemon::start(Script::default());
     daemon.set_forges(forges);

@@ -3074,11 +3074,7 @@ impl SettingsService for Fake {
         &self,
         params: ConfigTableGetParams,
     ) -> Result<ConfigTableGetResponse, RpcError> {
-        let mut state = self.lock();
-        if let Some(why) = &state.config_files.unreadable {
-            return Err(RpcError::new(ErrorCode::InvalidParams, why.clone()));
-        }
-        Ok(state.config_files.get_table(params.table))
+        Ok(self.lock().config_files.get_table(params.table))
     }
 
     async fn set_config_table(

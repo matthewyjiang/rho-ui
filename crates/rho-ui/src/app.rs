@@ -131,7 +131,7 @@ use crate::{
     session_view::{under_live, By, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
-    settings_view::{self, AddForge},
+    settings_view,
     shared_setup::SharedSetup,
     sidebar::{
         Extent, Marking, ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState,
@@ -751,7 +751,7 @@ impl RhoApp {
         let installs = cx.new(|_| Installs::new(machines.clone()));
         let (app_update, updates) = Self::follow_updates(&launch, &installs, &machines, cx);
         let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
-        let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
+        let forges = cx.new(|_| Forges::new(workspaces.clone()));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
         let unsaved_files =
@@ -5066,10 +5066,6 @@ impl RhoApp {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, asked: &AddForge, window, cx| {
-                let start = settings_view::Start::AddForge(asked.clone());
-                this.open_settings_at(start, window, cx);
             }))
             .on_action(cx.listener(|this, asked: &OpenHooksFile, window, cx| {
                 let start = settings_view::Start::HooksFile(asked.clone());
