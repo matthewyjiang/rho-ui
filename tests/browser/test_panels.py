@@ -20,6 +20,9 @@ export default () => (
   <Panel><List items={answer().rows} empty="Nothing here.">{(row) => <Text>{row().title}</Text>}</List></Panel>
 );
 """
+WITH_FIELD = 'import { Field, signal } from "rho-ui"; const typed = signal("");' + VIEW.replace(
+    "<Panel>", '<Panel><Field label="Yours" value={typed()} onChange={typed.set} />'
+)
 # It answers what `rows.json` beside it says.
 PROGRAM = """
 import json, pathlib
@@ -146,15 +149,14 @@ def test_a_menu_and_a_dialog_lie_over_the_panel(page, machine):
 
 
 CHOICES = """
-import { copy, data, openLink, Panel, saved, Text } from "rho-ui";
-import { Button } from "nsh/base";
+import { Button, copy, data, openLink, Panel, saved, Text } from "rho-ui";
 const filter = saved("filter", "all");
 export default () => (
   <Panel>
     <Text>second: {filter()} {data()().rows.length}</Text>
-    <Button onPress={() => filter.set("mine")}><Text>Filter</Text></Button>
-    <Button onPress={() => openLink("https://example.com/")}><Text>Link</Text></Button>
-    <Button onPress={() => copy("T-1").then(() => filter.set("copied"))}><Text>Copy</Text></Button>
+    <Button label="Filter" onPress={() => filter.set("mine")} />
+    <Button label="Link" onPress={() => openLink("https://example.com/")} />
+    <Button label="Copy" onPress={() => copy("T-1").then(() => filter.set("copied"))} />
   </Panel>
 );
 """
@@ -186,6 +188,39 @@ def test_a_panel_keeps_choices_opens_links_and_copies(page, machine):
     page.wait("the server to keep it", lambda: '"mine"' in kept(machine))
     page.reload()
     page.wait("the choice again", lambda: panel.count() and "second: mine" in shown(page))
+
+
+MARKDOWN = """
+import { data, Markdown, Panel } from "rho-ui";
+const answer = data<{ rows: { title: string }[] }>();
+export default () => <Panel><Markdown text={answer().rows.map((row) => row.title).join("\\n\\n")} /></Panel>;
+"""
+
+
+def test_markdown_loads_no_picture_and_colors_code_in_the_theme(page, machine):
+    """A picture's server would learn who looks."""
+    asked = []
+    page.context.on("request", lambda request: asked.append(request.url))
+    picture = '![a chart](https://pictures.invalid/a.png) <img src="https://pictures.invalid/b.png" alt="a plan">'
+    Folder(machine, MARKDOWN).show(picture, "```rust\nlet n = 1; // second\n```")
+    open_session(page)
+    page.click("toggle-right-panel")
+    open_rows(page)
+    assert "a chart" in shown(page) and "a plan" in shown(page)
+
+    def colors():
+        """Of the keyword and the comment, once they have some."""
+        found = page.tab.evaluate("""() => [...document.querySelectorAll('.rho-panel *')]
+            .filter(e => !e.children.length && ['let', '// second'].includes(e.textContent.trim()))
+            .map(e => getComputedStyle(e).color)""")
+        return len(set(found)) == 2 and found
+
+    dark = page.wait("the colors", colors)
+    page.click("open-settings")
+    page.click("Appearance")
+    page.click("appearance-light")
+    page.wait("the light theme's", lambda: (light := colors()) and not set(light) & set(dark))
+    assert not [url for url in asked if "pictures.invalid" in url]
 
 
 def test_a_player_that_did_not_load_is_tried_again(page, machine):
@@ -239,8 +274,7 @@ def test_a_crash_of_the_engine_is_the_panels_alone(page, machine, when):
 
 
 def test_tab_goes_into_the_panel_and_out(page, machine):
-    view = VIEW.replace("<Panel>", "<Panel><Input placeholder='Yours' />")
-    Folder(machine, 'import { Input } from "nsh/base";' + view)
+    Folder(machine, WITH_FIELD)
     open_session(page)
     page.click("toggle-right-panel")
     open_rows(page)
@@ -267,7 +301,7 @@ def test_tab_goes_into_the_panel_and_out(page, machine):
 
 def test_the_apps_shortcuts_go_on_after_a_click_in_the_panel(page, machine):
     """Nothing in the page has the keyboard then, nor once a panel that had it goes."""
-    folder = Folder(machine, 'import { Input } from "nsh/base";' + VIEW.replace("<Panel>", "<Panel><Input />"))
+    folder = Folder(machine, WITH_FIELD)
     open_session(page)
     page.click("toggle-right-panel")
     open_rows(page)

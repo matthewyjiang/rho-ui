@@ -17,11 +17,14 @@ interface Look {
 export const touch = signal(false);
 /** Whether the setting "Send with" is Enter, which is Ctrl+Enter or Cmd+Enter otherwise. */
 export const enterSends = signal(true);
+/** Counts the looks Rho UI had: what reads it is made anew for the next. */
+export const looks = signal(0);
 host.on("theme", (value) => batch(() => {
   const look = value as unknown as Look;
   setTheme(look.tokens);
   touch.set(look.touch);
   enterSends.set(look.enterSends);
+  looks.update((all) => all + 1);
 }));
 
 /** Tells Rho UI of an error nobody caught, which it shows over the panel. */

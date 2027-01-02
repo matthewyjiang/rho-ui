@@ -28,7 +28,7 @@ use gpui_kit::component::{
     input::{HighlightStyleResolver, InputEdit, InputHighlighterFactory, Rope, RopeExt as _},
     ActiveTheme as _, Theme,
 };
-use gpui_kit::{App, Context, HighlightStyle, SharedString, Task, Window};
+use gpui_kit::{App, Context, HighlightStyle, Hsla, SharedString, Task, Window};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use web_time::Instant;
 
@@ -312,6 +312,20 @@ fn color(
         parsed.parse_line(row);
     }
     parsed.styles(&(0..code.len()), resolver)
+}
+
+/// The pieces of `code`, in order, each with its color in the theme showing if
+/// it has one, for a custom panel's text.
+pub(crate) fn pieces(language: &str, code: &str, cx: &App) -> Vec<(String, Option<Hsla>)> {
+    let styles = color(language, code, &*cx.theme().highlight_theme);
+    let mut pieces: Vec<_> = styles
+        .into_iter()
+        .map(|(at, style)| (code[at].to_owned(), style.color))
+        .collect();
+    if pieces.is_empty() {
+        pieces.push((code.to_owned(), None));
+    }
+    pieces
 }
 
 /// Colors files with [`Parsed`], for [`EditorState::set_highlighter_factory`].

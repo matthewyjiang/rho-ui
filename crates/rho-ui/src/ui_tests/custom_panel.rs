@@ -538,9 +538,9 @@ fn a_view_wears_the_theme() {
 /// Tab goes from the message box into the panel and out again, both ways.
 #[test]
 fn tab_goes_into_the_panel_and_out() {
-    let view = "import { act, Panel } from \"rho-ui\"; import { Input } from \"nsh/base\";
+    let view = "import { act, Field, Panel } from \"rho-ui\";
         export default () => <Panel>
-            <Input onFocus={() => act(\"in\")} onBlur={() => act(\"out\")} />
+            <Field label=\"Yours\" value=\"\" onChange={() => act(\"in\")} />
         </Panel>;";
     alone(|| {
         let (mut ui, program) = open("panel-tab", view, Ok(json!(1)));
@@ -553,18 +553,33 @@ fn tab_goes_into_the_panel_and_out() {
                 window.focus(&composer, cx);
             });
             program.asked.borrow_mut().clear();
-            let went = |way: &str| {
-                let asked = program.asked.borrow();
-                asked
-                    .iter()
-                    .any(|call| matches!(call, PanelCall::Act { name, .. } if name == way))
-            };
             ui.poll(
                 WAIT,
-                &format!("{key} to go through the panel"),
+                &format!("{key} to reach the field"),
                 |ui| {
-                    ui.act(|window, cx| window.press(key, cx));
-                    went("in") && went("out")
+                    ui.act(|window, cx| {
+                        window.press(key, cx);
+                        window.input("x", cx);
+                    });
+                    let asked = program.asked.borrow();
+                    let typed =
+                        |call: &PanelCall| matches!(call, PanelCall::Act { name, .. } if name == "in");
+                    asked.iter().any(typed)
+                },
+                Harness::labels_seen,
+            );
+            ui.poll(
+                WAIT,
+                &format!("{key} to go on to the message box"),
+                |ui| {
+                    let app = ui.app.clone();
+                    let mut is_back = false;
+                    ui.act(|window, cx| {
+                        window.press(key, cx);
+                        let view = app.read(cx).active_session().expect("a session is open");
+                        is_back = view.read(cx).composer_focus_handle(cx).is_focused(window);
+                    });
+                    is_back
                 },
                 Harness::labels_seen,
             );
@@ -576,13 +591,13 @@ fn tab_goes_into_the_panel_and_out() {
 /// closes and after Rho UI quits, to the last letter. A plain signal is not.
 #[test]
 fn a_field_the_view_keeps_has_the_last_letter() {
-    let view = "import { act, Panel, saved, signal } from \"rho-ui\"; import { Input } from \"nsh/base\";
+    let view = "import { act, Field, Panel, saved, signal } from \"rho-ui\";
         const kept = saved(\"note\", \"\");
         const plain = signal(\"\");
-        const typed = ({ value }) => { kept.set(value); plain.set(value); act(\"typed\", value); };
+        const typed = (value) => { kept.set(value); plain.set(value); act(\"typed\", value); };
         export default () => {
             act(\"starts\", [kept(), plain()]);
-            return <Panel><Input autoFocus value={kept()} onChange={typed} onFocus={() => act(\"in\")} /></Panel>;
+            return <Panel><Field label=\"Note\" value={kept()} onChange={typed} /></Panel>;
         };";
     alone(|| {
         let (mut ui, mut program) = open("panel-typed", view, Ok(json!(1)));
@@ -596,8 +611,13 @@ fn a_field_the_view_keeps_has_the_last_letter() {
                 asked.borrow().contains(&call)
             });
         };
-        let types = |ui: &mut Harness, program: &Program| {
-            hears(ui, program, "in", Value::Null);
+        let types = |ui: &mut Harness| {
+            drawn(ui);
+            ui.act(|window, cx| {
+                let field = ClickOptions::default().with_offset(gpui_kit::point(px(60.), px(50.)));
+                window.click_with_options("panel-view", field, cx);
+            });
+            drawn(ui);
             ui.act(|window, cx| window.press("end", cx));
         };
         // Types the last letter, and leaves no time for more.
@@ -607,7 +627,7 @@ fn a_field_the_view_keeps_has_the_last_letter() {
                 .expect("window is open");
         };
         hears(&mut ui, &program, "starts", json!(["", ""]));
-        types(&mut ui, &program);
+        types(&mut ui);
         ui.act(|window, cx| window.input("a", cx));
         hears(&mut ui, &program, "typed", json!("a"));
         last(&mut ui, "b");
@@ -619,7 +639,7 @@ fn a_field_the_view_keeps_has_the_last_letter() {
         ui.frame();
         ui.click("open-panel-tickets");
         hears(&mut ui, &program, "starts", json!(["ab", ""]));
-        types(&mut ui, &program);
+        types(&mut ui);
         last(&mut ui, "c");
         ui = ui.reopen("panel-typed-again");
 
@@ -629,12 +649,37 @@ fn a_field_the_view_keeps_has_the_last_letter() {
     });
 }
 
+/// Code in Markdown that nsh's own colors never end at is drawn, and a link
+/// beside it opens as Rho UI's do.
+#[test]
+fn markdown_draws_any_code_and_opens_its_links() {
+    let view = "import { data, Markdown, Panel } from \"rho-ui\";
+        const text = data();
+        export default () => <Panel><Markdown text={text()} /></Panel>;";
+    alone(|| {
+        let text = "[The whole log](https://example.com/log)\n\n```js\ni++ /* next */\n```";
+        let (mut ui, _) = open("panel-markdown", view, Ok(json!(text)));
+        ui.wait_until("the view", |window, _, _| is_visible(window, "panel-view"));
+        drawn(&mut ui);
+        ui.shot("drawn");
+        ui.act(|window, cx| {
+            let link = ClickOptions::default().with_offset(gpui_kit::point(px(40.), px(18.)));
+            window.click_with_options("panel-view", link, cx);
+        });
+        let handed = Rc::clone(&ui.handed);
+        ui.wait_until("the link", move |_, _, _| !handed.borrow().is_empty());
+        let page = Handed::Page("https://example.com/log".to_owned());
+        assert_eq!(*ui.handed.borrow(), [page]);
+        assert_eq!(ui.label("panel-failed"), None);
+    });
+}
+
 /// A name that no icon of Rho UI's has is said, in `panel.json` and in the
 /// view, and the panel goes on.
 #[test]
 fn an_icon_there_is_none_of_is_named() {
-    let view = "import { Panel, Text } from \"rho-ui\"; import { Icon } from \"rho-ui/core\";
-        export default () => <Panel><Icon name=\"gadget\" /><Text>It runs.</Text></Panel>;";
+    let view = "import { Button, Panel, Text } from \"rho-ui\";
+        export default () => <Panel><Button icon=\"gadget\" name=\"Run\" onPress={() => {}} /><Text>It runs.</Text></Panel>;";
     alone(|| {
         let (mut ui, _) = open("panel-icon", view, Ok(json!(1)));
         waits_for_label(&mut ui, "panel-failed", "Rho UI has no icon \"gadget\".");

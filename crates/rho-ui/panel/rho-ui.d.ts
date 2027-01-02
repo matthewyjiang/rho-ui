@@ -113,6 +113,12 @@ export type Tone = "muted" | "info" | "success" | "warning" | "danger";
 export function Text(props: { children?: Children; tone?: Tone; strong?: boolean }): JSX.Element;
 
 /**
+ * Renders GitHub-flavored Markdown: headings, lists, tables, quotes and code. Images aren't loaded
+ * and show their alt text instead. Links open as with `openLink`.
+ */
+export function Markdown(props: { text: string }): JSX.Element;
+
+/**
  * A list of any length, which keeps its place as its items change. An item may move
  * to another list while one of its controls is busy, but not between lists that are
  * themselves in items of a `List`.

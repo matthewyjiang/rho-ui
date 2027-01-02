@@ -320,6 +320,43 @@ fn a_part_with_a_key_says_to_use_each() {
     assert_eq!(each.map(drop), Ok(()));
 }
 
+/// A view's import of anything but `rho-ui`, however it is written, is named
+/// with its line: nsh's own modules hold parts that can freeze the app.
+#[test]
+fn a_view_imports_only_rho_ui() {
+    let compile = |line: &str| {
+        let view =
+            format!("import {{ data }} from \"rho-ui\";\n{line}\nexport default () => null;");
+        compile::compile(&view).map(drop)
+    };
+    for (line, named) in [
+        ("import { TextView } from \"nsh/base\";", "\"nsh/base\""),
+        ("import 'nsh';", "'nsh'"),
+        ("import type { View } from \"nsh\";", "\"nsh\""),
+        ("import { look } from \"rho-ui/core\";", "\"rho-ui/core\""),
+        ("export { a } from \"./parts\";", "\"./parts\""),
+        ("export * from \"nsh/base\";", "\"nsh/base\""),
+        (
+            "const part = () => import(`nsh/${data()}`);",
+            "`nsh/${data()}`",
+        ),
+        ("import N = require(\"nsh/base\");", "\"nsh/base\""),
+    ] {
+        let why = compile(line).expect_err(line);
+        assert!(
+            why.starts_with(&format!("Line 2 of view.tsx imports {named}.")),
+            "{why}"
+        );
+    }
+    for line in [
+        "import { Panel } from 'rho-ui';",
+        "const part = () => import(\"rho-ui\");",
+        "// import \"nsh\";\nconst said = 'import \"nsh\"';",
+    ] {
+        assert_eq!(compile(line), Ok(()), "{line}");
+    }
+}
+
 /// A panel made for newer components says so, not that it has a field nobody
 /// knows.
 #[test]
@@ -331,10 +368,10 @@ fn a_panel_for_newer_components_says_so() {
         std::fs::write(dir.path().join("it/panel.json"), text).unwrap();
         folder::read(dir.path()).unwrap().remove(0).config
     };
-    assert!(config("\"$schema\": \"s\", \"components\": 1").is_ok());
-    let newer = config("\"components\": 2, \"new\": 1").unwrap_err();
+    assert!(config("\"$schema\": \"s\", \"components\": 2").is_ok());
+    let newer = config("\"components\": 3, \"new\": 1").unwrap_err();
     assert!(
-        newer.contains("version 2") && newer.contains("version 1"),
+        newer.contains("version 3") && newer.contains("version 2"),
         "{newer}"
     );
     assert!(config("\"new\": 1").unwrap_err().contains("unknown field"));

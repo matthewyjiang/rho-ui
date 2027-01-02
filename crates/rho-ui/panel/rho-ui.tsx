@@ -7,6 +7,7 @@ export { act, computed, copy, data, now, openLink, read, saved } from "rho-ui/co
 export { Each, If } from "rho-ui/flow";
 export { Dialog } from "rho-ui/dialog";
 export { Checkbox, Field, Search, Switch } from "rho-ui/fields";
+export { Markdown } from "rho-ui/markdown";
 export { Notice } from "rho-ui/notice";
 export { Footer, List, Panel, Text, Toolbar } from "rho-ui/panel";
 export { Row } from "rho-ui/row";

@@ -20,7 +20,8 @@
         "field-top": "1px",
         "field-text": "1px",
         "finger": "1px",
-        "font-sans": "sans-serif"
+        "font-sans": "sans-serif",
+        "font-mono": "monospace"
       },
       "light": {
         "background": "#888888",
@@ -60,6 +61,8 @@
         "warning": "#888888",
         "info": "#888888",
         "border": "#888888",
+        "link": "#888888",
+        "code": "#888888",
         "input": "#888888",
         "ring": "#888888",
         "focus": "#888888",

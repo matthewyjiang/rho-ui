@@ -239,6 +239,8 @@ class Panel {
   wear(look) {
     this.look = look;
     fonts(look.font);
+    // The canvas has it already.
+    fonts(look.mono);
     apart(() => {
       this.running?.setDark(look.dark);
       this.running?.setUiScale(look.scale);

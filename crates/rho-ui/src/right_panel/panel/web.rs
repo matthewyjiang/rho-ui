@@ -232,10 +232,11 @@ fn hold_keyboard() {
 
 fn page_look(look: &Look) -> Object {
     let object = Object::new();
-    let fields: [(&str, JsValue); 3] = [
+    let fields: [(&str, JsValue); 4] = [
         ("dark", look.dark.into()),
         ("scale", look.scale.into()),
         ("font", look.font.as_ref().into()),
+        ("mono", look.mono.as_ref().into()),
     ];
     for (name, value) in fields {
         let _ = Reflect::set(&object, &name.into(), &value);

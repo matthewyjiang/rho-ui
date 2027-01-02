@@ -48,7 +48,7 @@ The folder's name is the panel's. `panel.json` says what to show and what to run
 - **`icon`** is one of [the icons](./panel-components#icons) Rho UI has.
 - **`command`** is the program and its arguments, run in the panel's folder. `./todo` is a program in that folder, and `python3` one on your PATH. No shell reads it, so `~` and `$HOME` mean nothing.
 - **`windows`** is the command on Windows, if it differs.
-- **`components`** is the version of the [components](./panel-components) the panel is made for, now 1. A Rho UI with an older version says which one the panel needs, and to update Rho UI.
+- **`components`** is the [component](./panel-components) version the panel targets: 1, or 2 if it uses [`Markdown`](./panel-components#markdown). An older Rho UI shows which version the panel needs and tells you to update Rho UI.
 
 `view.tsx` draws the data and asks the program to act:
 
