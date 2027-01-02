@@ -35,6 +35,8 @@ use crate::{
     TurnInstant,
 };
 
+mod agents;
+pub use agents::{AgentsLine, AgentsPart, Stage, Stages};
 mod bot;
 pub use bot::{is_in_bot_folder, BotDoes, BotSeat, UNREAD};
 mod family;
@@ -2289,16 +2291,6 @@ impl SessionList {
     pub fn children_of<'a>(&'a self, parent: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
         self.rows()
             .filter(move |row| row.folds_under() == Some(parent))
-    }
-
-    /// The rows of the leads session `starter` started, which are main
-    /// sessions and none of its children.
-    pub fn leads_started_by<'a>(
-        &'a self,
-        starter: &'a SessionKey,
-    ) -> impl Iterator<Item = &'a Row> + 'a {
-        self.rows()
-            .filter(move |row| row.parent_id() == Some(starter) && row.folds_under().is_none())
     }
 
     /// Whether `parent` has a child row ([`Self::children_of`]).

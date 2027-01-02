@@ -612,7 +612,7 @@ impl PrState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
 
     use crate::TurnInstant;
@@ -1433,7 +1433,7 @@ mod tests {
     }
 
     /// A request the person answers, titled `title`.
-    fn question(id: u64, title: &str) -> crate::InputRequest {
+    pub(in crate::session_list) fn question(id: u64, title: &str) -> crate::InputRequest {
         let choice = serde_json::json!({"id": "q", "prompt": title, "selection": "one",
             "allow_other": false, "required": true,
             "choices": [{"value": "y", "label": "Yes"}]});

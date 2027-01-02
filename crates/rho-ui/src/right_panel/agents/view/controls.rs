@@ -42,7 +42,7 @@ impl Filters {
 
     pub(super) fn matches(self, row: &Row, agent: &Agent, prs: &PullRequests) -> bool {
         self.stage.is_none_or(|stage| {
-            stage == agent.stage() && (!row.is_channels() || stage == Stage::NeedsYou)
+            stage == agent.stage && (!row.is_channels() || stage == Stage::NeedsYou)
         }) && match self.pr {
             PrFilter::Any => true,
             PrFilter::Without => {
@@ -68,7 +68,7 @@ impl Filters {
             let next = (Some(stage) != self.stage).then_some(stage);
             menu = menu.item(
                 choice(
-                    Part::from(stage).label(),
+                    AgentsPart::from(stage).label(),
                     Self {
                         stage: next,
                         ..self
@@ -174,7 +174,7 @@ impl AgentsSurface {
         let stage = filters.stage.map(|stage| {
             (
                 "agents-clear-stage",
-                Part::from(stage).label(),
+                AgentsPart::from(stage).label(),
                 Filters {
                     stage: None,
                     ..filters

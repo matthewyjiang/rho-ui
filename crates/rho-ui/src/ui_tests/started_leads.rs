@@ -57,6 +57,15 @@ fn a_lead_another_lead_started_is_a_main_session() {
     );
     shots(&mut ui, "sidebar");
 
+    // What the second lead itself waits for, the first's Agents does say.
+    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents"));
+    ui.fake().pose("second", Pose::Question("Ship both?"));
+    ui.fake().say_sessions_changed();
+    ui.wait_for_label("panel-tab-agents", "Agents, needs you");
+    ui.wait_until("the second lead's question", |window, _, _| {
+        is_visible(window, "agents-ask-local-second-0-question")
+    });
+
     ui.click("agents-item-local-second");
     ui.wait_for_session("the second lead", |session| {
         session.id().as_str() == "second"

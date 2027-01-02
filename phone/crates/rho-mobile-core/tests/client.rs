@@ -324,6 +324,7 @@ fn agent_parts(agents: &AgentsListing) -> Vec<(AgentPart, Vec<(&'static str, &st
             AgentItem::Stream { row, .. } => ("stream", row),
             AgentItem::Worker { row, .. } => ("worker", row),
             AgentItem::Agent { row, .. } => ("agent", row),
+            AgentItem::Lead { row, .. } => ("lead", row),
         };
         let row = &agents.rows[usize::try_from(row).expect("an index")];
         (what, row.id.as_str())
@@ -4545,6 +4546,54 @@ fn agents_list_a_leads_tree_and_an_orchestrators_workers() {
         assert_eq!((lone.count, lone.parts.len()), (0, 0), "{lone:#?}");
         assert_eq!(client.agents("devbox", "mine"), None, "it started nothing");
         assert_eq!(client.agents("devbox", "gone"), None, "not listed");
+    });
+}
+
+/// The daemon says its saved sessions changed in a way no job does, as those
+/// of a machine linked with it do: the phone lists them again.
+#[test]
+fn sessions_changed_with_no_job_are_listed_again() {
+    let machine = Machine1::start(Script::default());
+    machine.fake.save_session("mine", Path::new("/w/a"), "Mine");
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        let has = |id: &'static str| {
+            move |list: &SessionListing| list.rows.iter().any(|row| row.id == id)
+        };
+        listed(&client, "the first list", has("mine")).await;
+        machine
+            .fake
+            .save_session("theirs", Path::new("/w/b"), "Theirs");
+        machine.fake.say_sessions_changed();
+        listed(&client, "the other machine's session", has("theirs")).await;
+    });
+}
+
+/// An idle agent isn't finished while one it started works.
+#[test]
+fn an_agent_over_open_work_is_in_progress() {
+    let machine = Machine1::start(Script::default());
+    let fake = &machine.fake;
+    fake.save_session("mine", Path::new("/w/a"), "My own session");
+    fake.start_session("mine", "over", "Plan the port", Started::Idle);
+    fake.start_session("over", "under", "Port the parser", Started::Working);
+    let client = Client::new();
+    client
+        .connect(&machine.machine(TOKEN))
+        .expect("a valid machine");
+    block_on(async {
+        listed(&client, "the work under it", |list| {
+            status(list, "under") == Some(MarkKind::Working)
+        })
+        .await;
+        let agents = client.agents("devbox", "mine").expect("its agents");
+        let [(AgentPart::InProgress, lines)] = &agent_parts(&agents)[..] else {
+            panic!("all of it in progress: {agents:#?}");
+        };
+        assert!(lines.contains(&("agent", "over")), "{lines:?}");
     });
 }
 

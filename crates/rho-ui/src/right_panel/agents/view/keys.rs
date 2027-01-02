@@ -5,7 +5,7 @@ use gpui_kit::{App, Context, Focusable as _, SharedString, Window};
 
 use rho_ui_core::InputId;
 
-use super::{AgentsSurface, Item, Part};
+use super::{AgentsPart, AgentsSurface, Item};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
 
@@ -57,10 +57,10 @@ impl AgentsSurface {
 
     /// The keyboard walks `parts` now, the finished one under `fold`, its
     /// header, if it folds.
-    pub(super) fn follow_rows(&mut self, parts: &[(Part, Vec<Item>)], fold: Option<&Item>) {
+    pub(super) fn follow_rows(&mut self, parts: &[(AgentsPart, Vec<Item>)], fold: Option<&Item>) {
         self.walked.clear();
         for (part, items) in parts {
-            let header = fold.filter(|_| *part == Part::Finished);
+            let header = fold.filter(|_| *part == AgentsPart::Finished);
             let folded = header.is_some() && !self.finished.is_open();
             let items = items.iter().filter(|_| !folded);
             let rows = header.into_iter().chain(items);

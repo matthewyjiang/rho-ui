@@ -68,6 +68,17 @@ pub fn found_pr(branch: &BranchPullRequest) -> Option<&PullRequestSummary> {
     }
 }
 
+/// The read pull requests of `set` that can mark its session, the one that
+/// does first: its branch's, then those linked, the last linked first.
+pub fn marking_prs(set: &SessionPullRequests) -> impl Iterator<Item = &PullRequestSummary> {
+    let branch = set.branch_pull_request();
+    let links = set.linked.iter().rev();
+    let linked = links
+        .filter_map(|link| link.summary.as_ref())
+        .filter(move |pr| branch.is_none_or(|own| !same_pr(&own.id, &pr.id)));
+    branch.into_iter().chain(linked)
+}
+
 /// Each pull request of `set` once: its branch's, then those linked, in the
 /// order linked, unread ones too. Then each that a repository in its folder
 /// has, which may be one of those before it, or another clone's.
