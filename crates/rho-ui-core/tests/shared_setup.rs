@@ -8,7 +8,7 @@ use std::sync::{
 
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
-    fake_daemon::{Answers, FakeDaemon, FileTrouble, Script, SharedSettings, COMPACT_THRESHOLD},
+    fake_daemon::{Answers, FakeDaemon, FileTrouble, Script, COMPACT_THRESHOLD},
     shared_setup::{
         sync, use_on, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges, Left,
         Machine, Moved, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped, Trouble,
@@ -19,10 +19,7 @@ use rho_ui_core::{
 use smol::block_on;
 
 fn fake() -> FakeDaemon {
-    FakeDaemon::start(Script {
-        shared_settings: SharedSettings::Served,
-        ..Script::default()
-    })
+    FakeDaemon::start(Script::default())
 }
 
 async fn connect(fake: &FakeDaemon) -> Daemon {

@@ -241,17 +241,11 @@ impl SharedSetup {
                 continue;
             }
             moved = true;
-            let shares = daemon.info().shares_settings();
-            let reach = if shares {
-                Reach::Loading
-            } else {
-                Reach::NeedsUpdate
-            };
             self.connected.insert(
                 machine.clone(),
                 Connected {
                     daemon,
-                    reach,
+                    reach: Reach::Loading,
                     stale: false,
                     reading: false,
                     task: Task::ready(()),
@@ -272,9 +266,6 @@ impl SharedSetup {
         let Some(held) = self.connected.get_mut(machine) else {
             return;
         };
-        if held.reach == Reach::NeedsUpdate {
-            return;
-        }
         if held.reading {
             held.stale = true;
             return;
@@ -364,11 +355,10 @@ impl SharedSetup {
         });
     }
 
-    /// The connected machines whose Rho knows shared settings.
+    /// The connected machines.
     fn daemons(&self) -> Daemons {
         self.connected
             .iter()
-            .filter(|(_, held)| held.reach != Reach::NeedsUpdate)
             .map(|(machine, held)| (machine.clone(), held.daemon.clone()))
             .collect()
     }
@@ -713,10 +703,8 @@ impl SharedSetup {
     fn finish(&mut self, cx: &mut Context<'_, Self>) {
         self.run = None;
         for held in self.connected.values_mut() {
-            if held.reach != Reach::NeedsUpdate {
-                held.reach = Reach::Loading;
-                held.reading = false;
-            }
+            held.reach = Reach::Loading;
+            held.reading = false;
         }
         self.refresh(cx);
         cx.notify();

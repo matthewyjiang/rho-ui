@@ -4,12 +4,12 @@
 use rho_ui_core::{
     agent_settings::{no_cap, SettingKey, SettingValue},
     fake_daemon::{
-        AgentCap, Answers, Compaction, FakeDaemon, GlobalFiles, OtherWriter, Script,
-        StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+        AgentCap, Answers, Compaction, FakeDaemon, GlobalFiles, OtherWriter, Script, KEY_AUTH,
+        LOGIN_AUTH, SAVED_KEY,
     },
     sync::{
-        self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
-        RowKey, RowState, Side, Snapshot, Written,
+        self, Action, Diff, GroupKind, Journal, Machines, Offer, Pass, RevertReview, RowKey,
+        RowState, Side, Snapshot, Written,
     },
     ConfigTable, Daemon, DaemonEvents, McpSecretKind, PluginInstallSource, SyncId,
 };
@@ -399,7 +399,7 @@ fn stored_secrets_come_and_go_with_their_server() {
     });
 }
 
-/// A server whose stored secret can't come says whose fault it is, and
+/// A server whose stored secret the source has no value for says so, and
 /// where a value the target has already goes from then on. Syncing it takes
 /// the user's own check when that is somewhere else than before, and leaves
 /// the target's value alone.
@@ -407,73 +407,34 @@ fn stored_secrets_come_and_go_with_their_server() {
 fn a_server_copied_without_its_secret_says_so() {
     struct Case {
         name: &'static str,
-        source: StoredSecretCopies,
-        target: StoredSecretCopies,
-        value: Option<&'static str>,
         /// The command the target's docs runs, if it has one.
         there: Option<&'static str>,
-        because: LeftBecause,
         goes_to: Option<&'static str>,
         state: RowState,
     }
-    use StoredSecretCopies::{Refused, Served};
-    let laptop_old = || LeftBecause::TooOld(vec!["laptop".to_owned()]);
-    let box_old = || LeftBecause::TooOld(vec!["box".to_owned()]);
     let cases = [
         Case {
-            name: "the source is too old",
-            source: Refused,
-            target: Served,
-            value: Some("laptop-token"),
-            there: None,
-            because: laptop_old(),
-            goes_to: Some("docs-mcp"),
-            state: RowState::Checked,
-        },
-        Case {
-            name: "the target is too old, and its docs ran something else",
-            source: Served,
-            target: Refused,
-            value: Some("laptop-token"),
+            name: "docs ran something else",
             there: Some("old-docs"),
-            because: box_old(),
             goes_to: Some("docs-mcp"),
             state: RowState::Unchecked,
         },
         Case {
-            name: "the source has no value, and docs ran something else",
-            source: Served,
-            target: Served,
-            value: None,
-            there: Some("old-docs"),
-            because: LeftBecause::NoValue("laptop".to_owned()),
-            goes_to: Some("docs-mcp"),
-            state: RowState::Unchecked,
-        },
-        Case {
-            name: "the source has no value, and docs runs the same",
-            source: Served,
-            target: Served,
-            value: None,
+            name: "docs runs the same",
             there: Some("docs-mcp"),
-            because: LeftBecause::NoValue("laptop".to_owned()),
             goes_to: None,
             state: RowState::Checked,
         },
     ];
     for case in cases {
         let name = case.name;
-        let start = |copies| {
-            FakeDaemon::start(Script {
-                stored_secret_copies: copies,
-                ..Script::default()
-            })
-        };
-        let (laptop, target) = (start(case.source), start(case.target));
+        let (laptop, target) = (
+            FakeDaemon::start(Script::default()),
+            FakeDaemon::start(Script::default()),
+        );
         let mut ours = docs("docs-mcp", &["TOKEN"]);
         ours["log_level"] = json!("debug");
         laptop.edit_mcp_server("docs", Some((ours.clone(), &[])));
-        laptop.store_secret("docs", "TOKEN", case.value);
         if let Some(command) = case.there {
             target.edit_mcp_server("docs", Some((docs(command, &["TOKEN"]), &[])));
         }
@@ -485,7 +446,7 @@ fn a_server_copied_without_its_secret_says_so() {
             let row = diff.rows().next().expect("docs differs");
             let left = row.left_secrets().expect("TOKEN doesn't come");
             assert_eq!(left.names, ["TOKEN"], "{name}");
-            assert_eq!(left.because, case.because, "{name}");
+            assert_eq!(left.unset_on, "laptop", "{name}");
             assert_eq!(left.goes_to.as_deref(), case.goes_to, "{name}");
             assert_eq!(row.state(), case.state, "{name}");
             let left = left.clone();

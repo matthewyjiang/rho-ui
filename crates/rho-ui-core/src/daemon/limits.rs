@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use rho_protocol::{
-    methods::LimitsRead, ClientError, DaemonFeature, ErrorCode, LimitsFailure, LimitsReadParams,
-    LimitsSample, LimitsScope, LimitsSection, LimitsSectionId,
+    methods::LimitsRead, ClientError, ErrorCode, LimitsFailure, LimitsReadParams, LimitsSample,
+    LimitsScope, LimitsSection, LimitsSectionId,
 };
 
 use super::{Daemon, DaemonError};
@@ -209,8 +209,7 @@ impl ProxyQuota {
 
 impl Daemon {
     /// All visible quota sources for the machine's saved credentials in
-    /// display order. Never probes providers. On a paired bridge, a daemon
-    /// without `device_limits` supplies at most an anonymous proxy monitor.
+    /// display order. Never probes providers.
     ///
     /// # Errors
     /// Fails if the request failed or the response is ambiguous.
@@ -223,12 +222,11 @@ impl Daemon {
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Vec<ProviderLimit>, LimitsError> {
         let params = stored(refresh);
-        let params =
-            if self.wire.is_some() && self.info.features.contains(&DaemonFeature::DeviceLimits) {
-                params.with_direct_providers()
-            } else {
-                params
-            };
+        let params = if self.wire.is_some() {
+            params.with_direct_providers()
+        } else {
+            params
+        };
         let sections = self.read_limits(params).await?.ok_or(LimitsError::Denied)?;
         let mut seen = HashSet::new();
         for section in &sections {

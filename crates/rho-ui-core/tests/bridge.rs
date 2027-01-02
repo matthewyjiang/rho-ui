@@ -29,7 +29,7 @@ const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
 #[cfg(feature = "keychain")]
 const DEVBOX: &str = "devbox";
 
-/// Only a daemon advertising direct limits gets the opt-in, on both reads.
+/// A paired machine asks for direct limits, on both reads.
 /// Its monitor remains anonymous even alongside an authorized direct provider.
 #[test]
 fn a_paired_machine_refreshes_direct_limits_without_exposing_the_local_monitor() {
@@ -87,10 +87,10 @@ fn a_paired_machine_refreshes_direct_limits_without_exposing_the_local_monitor()
     });
 }
 
-/// Without the opt-in even a bridge forwarding a machine socket's full reply
-/// must not expose local sources or account detail to a paired client.
+/// Even a bridge forwarding a machine socket's full reply must not expose
+/// account detail of the proxy's monitor to a paired client.
 #[test]
-fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
+fn a_proxys_monitor_on_a_bridge_stays_anonymous() {
     use rho_ui_core::{
         fake_daemon::{LimitsSection, LimitsSectionId},
         LimitsError, LimitsOrigin, LimitsProxyProvider, LimitsProxyWindow, LimitsSample,
@@ -99,13 +99,6 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
     block_on(async {
-        let (device, _events) = Daemon::connect(target(bridge.address()))
-            .await
-            .expect("device");
-        assert_eq!(
-            device.provider_limits().await.unwrap_err(),
-            LimitsError::Denied
-        );
         // Drop the stamp to simulate a server sending unfiltered answers.
         bridge.as_before_3_12();
         let (relay, _relay_events) = Daemon::connect(target(bridge.address()))
@@ -116,13 +109,6 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
             "CLIProxyAPI (daemon)".into(),
         );
         proxy.refreshable = true;
-        let mut local = proxy.clone();
-        local.id = LimitsSectionId::new("claude-code".into());
-        fake.answer_limits(vec![local, proxy.clone()]);
-        assert_eq!(
-            relay.provider_limits().await.unwrap_err(),
-            LimitsError::Denied
-        );
         fake.answer_limits(vec![proxy.clone()]);
         let row = relay
             .provider_limits()
