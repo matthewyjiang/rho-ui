@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    bubble::{Bubble, BubbleReactionSide, BubbleReactions, BubbleVariant},
+    bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonVariants as _},
     h_flex,
     message::{Message, MessageAlignment, MessageAvatar, MessageContent, MessageHeader},
@@ -23,8 +23,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     Asked, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, SentMessage, ToolCall,
@@ -34,7 +34,9 @@ use rho_ui_core::{
 use super::{
     find::{CardPart, Field},
     finished::Cut,
-    message_style, message_text, more, reach_line, reason,
+    message_style, message_text, more, reach_line,
+    reactions::{badge, Reaction, BESIDE},
+    reason,
     scroll::Rows,
     small_text, Action, CopyText, Handlers, Ix, Place, Transcript, MESSAGE_GROUP,
     REACH_LINE_IN_GAP,
@@ -61,14 +63,6 @@ pub(super) fn work_ended(entry: &Entry) -> Option<&str> {
 
 /// How many of the messages a turn read show before the rest open.
 const SHOWN: usize = 4;
-
-/// The size of an emoji the bot reacted with.
-const REACTION: Rems = Rems(17. / 16.);
-const RADIUS: Rems = Rems(14. / 16.);
-/// Leave the previous row's controls clear of the top of the mark.
-pub(super) const ABOVE: Rems = Rems(11. / 16.);
-/// The mark reaches half its width past the bubble.
-const BESIDE: Rems = Rems(RADIUS.0 + space::PART.0);
 
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,92 +480,6 @@ impl Transcript {
         }
     }
 
-    pub(crate) fn set_reactions(
-        &mut self,
-        entries: &[Entry],
-        marks: rho_ui_core::chat::Marks,
-        cx: &mut App,
-    ) {
-        let previous = std::mem::replace(&mut self.reactions, marks);
-        for ix in 0..entries.len() {
-            if previous.get(ix) != self.reactions.get(ix) {
-                self.reacted(ix, cx);
-            }
-        }
-    }
-
-    fn reacted(&self, ix: usize, cx: &mut App) {
-        let Some(row) = self.timeline.row_of(ix) else {
-            return;
-        };
-        let Some(item) = self.items.borrow().of(row..row + 1).next() else {
-            return;
-        };
-        if self.scroll.on_screen(item) && !self.scroll.follows(cx) {
-            let bottom = self.scroll.down(item + 1, cx);
-            self.scroll.put(item + 1, bottom, cx);
-        }
-        self.scroll.remeasure(item..item + 1, cx);
-    }
-
-    /// That reaction, on the edge of the message's bubble.
-    pub(super) fn render_reaction(
-        &self,
-        ix: usize,
-        window: &Window,
-        edge: MessageAlignment,
-        cx: &App,
-    ) -> Option<BubbleReactions> {
-        let reaction = self.reactions.get(ix)?;
-        let emoji = &reaction.emoji;
-        let side = REACTION.to_pixels(window.rem_size());
-        let bitmap = emojis::get(emoji).and_then(|glyph| {
-            self.reaction_images
-                .image(glyph, side, cx.theme().foreground, window, cx)
-        });
-        let mark = if let Some(image) = bitmap {
-            img(image).size(REACTION).into_any_element()
-        } else {
-            // A reaction can also be arbitrary text.
-            let shown: String = emoji.chars().take(12).collect();
-            div()
-                .text_size(rems(REACTION.0 / 1.25))
-                .line_height(REACTION)
-                .max_w(rems(1.5))
-                .truncate()
-                .child(shown)
-                .into_any_element()
-        };
-        Some(
-            BubbleReactions::new()
-                .side(BubbleReactionSide::Top)
-                .top(-RADIUS + rems(1. / 16.))
-                .map(|mark| {
-                    if matches!(edge, MessageAlignment::Start) {
-                        mark.alignment(MessageAlignment::Start)
-                            .left(-RADIUS)
-                            .bg(cx.theme().background)
-                    } else {
-                        mark.alignment(MessageAlignment::End)
-                            .right(-RADIUS)
-                            .bg(cx.theme().muted)
-                    }
-                })
-                .p_0()
-                .size(RADIUS * 2.)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .id(SharedString::from(format!("reaction-{}", self.ix(ix))))
-                        .test_support()
-                        .when(!reaction.taken, |mark| mark.opacity(0.5))
-                        .aria_label(format!("Reacted with {emoji}"))
-                        .child(mark),
-                ),
-        )
-    }
-
     /// What was said beyond this session at `place`, if it is that: messages
     /// from Discord, what a bot sent or didn't, messages that didn't arrive,
     /// and what the person answered.
@@ -722,7 +630,7 @@ impl Transcript {
                         part(CardPart::Text, &said.text).into_any_element()
                     });
                 // The last is the one that @ed the bot.
-                let reactions = reactions.take_if(|_| n + 1 == messages.len());
+                let (reactions, above) = badge(reactions.take_if(|_| n + 1 == messages.len()));
                 let (message, variant) = if said.owner {
                     // The side and the picture say whose it is.
                     let message = Message::new().alignment(MessageAlignment::End);
@@ -730,13 +638,13 @@ impl Transcript {
                 } else {
                     let name = div().min_w_0().truncate();
                     let header = MessageHeader::new()
-                        .when(reactions.is_some(), |header| header.pb(ABOVE))
+                        .pb(above)
                         .child(name.child(part(CardPart::Chip, &said.name)))
                         // A webhook takes any name, the person's too.
                         .children((said.bot).then(|| Tag::secondary().small().child("Bot")));
                     (Message::new().header(header), BubbleVariant::Outline)
                 };
-                let message = message.when(said.owner && reactions.is_some(), |row| row.mt(ABOVE));
+                let message = message.when(said.owner, |row| row.mt(above));
                 let bubble = Bubble::new()
                     .with_variant(variant)
                     .child(text)
@@ -926,10 +834,7 @@ impl Transcript {
         (body, dots): (impl IntoElement, Option<Dots>),
         (arrived, delivery): (Option<DateTime<Utc>>, Option<Delivery>),
         copy_text: &CopyText,
-        (controls, mark): (
-            Option<super::message_actions::Controls>,
-            Option<BubbleReactions>,
-        ),
+        (controls, mark): (Option<super::message_actions::Controls>, Option<Reaction>),
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -941,8 +846,9 @@ impl Transcript {
             .child(body);
         let more = more(("post", controls), ix, &reach, copy_text, None, arrived, cx)
             .when_some(delivery, |more, post| more.after(post.at));
+        let (mark, above) = badge(mark);
         let row = v_flex()
-            .when(mark.is_some(), |row| row.mt(ABOVE))
+            .mt(above)
             .id(id.clone())
             .test_support()
             .w_full()

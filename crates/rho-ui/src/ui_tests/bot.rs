@@ -882,6 +882,32 @@ fn a_reaction_leaves_the_reader_in_place() {
         let before = ui.bounds_of(read.clone());
         ui.fake().stream(&id, StreamPart::React("👍"));
         ui.wait_for_session("reaction", |s| s.entries().len() > ix + messages.len());
+        if place != "short" {
+            assert_eq!(ui.bounds_of(read.clone()), before, "{place}");
+        }
+        ui.cx.advance_clock(Duration::from_millis(80));
+        ui.frame();
+        if place == "short" {
+            let moved = ui.bounds_of(read.clone()).top() - before.top();
+            assert!(moved > px(0.) && moved < px(11.), "{moved:?}");
+        } else {
+            assert_eq!(ui.bounds_of(read.clone()), before, "{place}");
+        }
+        if place == "middle" {
+            let mark = SharedString::from(format!("reaction-{ix}"));
+            let away = f32::from(view.size.height);
+            wheel(&mut ui, -away);
+            ui.act(|w, _| assert!(!is_visible(w, mark.clone())));
+            wheel(&mut ui, away);
+            let back = ui.bounds_of(mark.clone());
+            ui.settle();
+            assert_eq!(
+                ui.bounds_of(mark),
+                back,
+                "returning must not replay the pop"
+            );
+        }
+        ui.settle();
         let after = ui.bounds_of(read);
         if place == "short" {
             assert_eq!(after.top() - before.top(), px(11.));
@@ -889,6 +915,68 @@ fn a_reaction_leaves_the_reader_in_place() {
             assert_eq!(after, before, "{place}");
         }
     }
+}
+
+/// A second click reverses the badge and its space from what was on screen,
+/// even if Rho has already confirmed the click or the window changes width.
+#[test]
+fn a_reaction_reverses_in_place() {
+    let (mut ui, id) = open_chat("reaction-motion");
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("Ready?"),
+            Delivered::Post("", "Yes.", Ok(())),
+        ],
+        "",
+    );
+    ui.wait_for_session("the post", |s| {
+        s.entries().len() >= 2 && !s.state().is_busy()
+    });
+    ui.settle();
+    let toggle = |ui: &mut Harness, expected: Option<&str>| {
+        hover(ui, "post-1".into());
+        ui.click("React-1");
+        ui.click("🎉");
+        ui.wait_for_session("the confirmed reaction", |s| {
+            let marks = rho_ui_core::chat::Marks::new(s.entries(), s.queue(), []);
+            marks.get(1).map(|m| m.emoji.as_str()) == expected
+        });
+    };
+    let sample = |ui: &mut Harness, ms| {
+        ui.cx.advance_clock(Duration::from_millis(ms));
+        ui.frame();
+        (
+            ui.bounds_of("reaction-1").size.width,
+            ui.bounds_of("post-1-text").top(),
+        )
+    };
+    let before = ui.bounds_of("post-1-text").top();
+    toggle(&mut ui, Some("🎉"));
+    let growing = sample(&mut ui, 80);
+    assert!(
+        growing.1 > before && growing.1 < before + px(11.),
+        "{growing:?}"
+    );
+    toggle(&mut ui, None);
+    assert_eq!(sample(&mut ui, 0), growing);
+    let shrinking = sample(&mut ui, 80);
+    assert!(shrinking.0 < growing.0 && shrinking.1 < growing.1);
+    toggle(&mut ui, Some("🎉"));
+    assert_eq!(sample(&mut ui, 0), shrinking);
+    ui.act(|w, cx| {
+        w.resize(size(px(920.), px(740.)));
+        w.bounds_changed(cx);
+    });
+    assert_eq!(sample(&mut ui, 0).0, shrinking.0);
+    ui.settle();
+    let full = sample(&mut ui, 0);
+    assert!(full.0 > growing.0);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    toggle(&mut ui, None);
+    ui.act(|w, _| assert!(w.try_find("reaction-1").is_none()));
+    toggle(&mut ui, Some("🎉"));
+    assert_eq!(sample(&mut ui, 0), full);
 }
 
 /// The owner's own messages are on the other side from everyone else's, also
@@ -1281,7 +1369,7 @@ fn bot_actions_follow_the_chosen_post() {
             matches!(entry, Entry::User(user) if rho_ui_core::chat::is_reaction(user.about()))
         })
     });
-    ui.wait_until("the mark", |w, _, _| is_visible(w, "reaction-1"));
+    assert!(shows(&mut ui, "reaction-1"));
     assert!(!shows(&mut ui, "reaction-2"));
 }
 

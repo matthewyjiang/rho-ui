@@ -25,7 +25,7 @@ impl Transcript {
         room: Room,
     ) -> Option<Controls> {
         let actions = Actions::new(&entries[ix.now], handlers.chat)?;
-        let current = self.reactions.get(ix.now);
+        let current = self.reaction(ix.now);
         let react = match &entries[ix.now] {
             Entry::Tool(tool) if actions.react => Some(tool.id().to_owned()),
             _ => None,

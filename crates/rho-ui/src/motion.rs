@@ -422,12 +422,16 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    pub(crate) fn blend(self, from: f32, to: f32) -> f32 {
+        to + (from - to) * self.remaining
+    }
+
     pub(crate) fn plain<E: Styled>(self, element: E, cx: &App) -> E {
         let rise = cx.theme().motion_tokens().distance_short;
         element
             .relative()
             .top(rise * self.remaining)
-            .opacity(1. - self.remaining)
+            .opacity(self.blend(0., 1.))
     }
 
     pub(crate) fn position(self, from: Pixels, to: Pixels) -> Pixels {
