@@ -5996,6 +5996,9 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
 
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
+    let release = crate::app_update::FakeRelease::new(futures::channel::mpsc::unbounded().1);
+    let checked = std::rc::Rc::clone(&release.checked);
+    switch_releases::app_update(&mut ui, |update, cx| update.pretend_release(release, cx));
     ui.fake().speak_newer_protocol();
     ui.fake().restart();
     let newer = local.clone();
@@ -6003,6 +6006,7 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
         app.machine_status(&newer, cx) == Some(MachineStatus::NewerDaemon)
             && is_visible(window, "updates-entry")
     });
+    assert_eq!(checked.get(), 1, "looks for a newer rho-ui at once");
     open_updates(&mut ui);
     let row = UpdateItem::Rho(local.clone());
     ui.wait_until("its row says rho-ui is older", move |_, cx, app| {

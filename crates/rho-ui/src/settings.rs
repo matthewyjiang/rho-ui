@@ -477,7 +477,7 @@ impl Settings {
     /// Writes what changed to the settings file. A write that fails leaves
     /// why in [`Self::unsaved`], until one lands, which brings its changes
     /// along.
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         let text = self.to_text();
         match &self.saved {
             Saved::Nowhere => {}

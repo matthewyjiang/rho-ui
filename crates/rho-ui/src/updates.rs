@@ -369,7 +369,7 @@ impl Updates {
         let subscriptions = [
             cx.observe(&app_update, |this, _, cx| this.advance(cx)),
             cx.observe(&installs, |this, _, cx| this.advance(cx)),
-            cx.observe(&machines, |this, _, cx| this.advance(cx)),
+            cx.observe(&machines, |this, _, cx| this.machines_changed(cx)),
         ];
         Self {
             app_update,

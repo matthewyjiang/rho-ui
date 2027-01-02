@@ -42,7 +42,7 @@ const LATEST: &str = "https://github.com/matthewyjiang/rho-ui/releases/latest";
 /// The newest releases, betas included, which [`LATEST`] never names: only
 /// GitHub's API lists them, so only someone on the beta spends its requests.
 /// A release is listed once its files are all there.
-const RELEASES: &str = "https://api.github.com/repos/matthewyjiang/rho-ui/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repos/matthewyjiang/rho-ui/releases?per_page=100";
 
 /// How long `curl` may take to ask for [`LATEST`], or fetch an install
 /// script or a release's `needs-rho`, in seconds: each took under half a
@@ -420,6 +420,15 @@ pub fn switches(
     newest > current || (leaves_beta && newest != current)
 }
 
+/// Whether an update of rho-ui from `from` to `to` ends the beta: the stable
+/// release it led to is installed, and the betas of the next version are
+/// another choice.
+#[must_use]
+pub fn ends_beta(from: &str, to: &str) -> bool {
+    let is_beta = |version| semver::Version::parse(version).map(|version| !version.pre.is_empty());
+    matches!((is_beta(from), is_beta(to)), (Ok(true), Ok(false)))
+}
+
 /// `version`, this rho-ui's, read.
 fn version_of(version: &str) -> Result<semver::Version, DaemonError> {
     semver::Version::parse(version)
@@ -698,6 +707,21 @@ mod tests {
             );
         }
         assert!(named("").is_err(), "no redirect names no release");
+    }
+
+    /// The beta ends with the stable release it led to, not with the next
+    /// beta, nor for someone on Stable who waits for the first one.
+    #[test]
+    fn only_an_update_from_a_beta_to_stable_ends_the_beta() {
+        let cases = [
+            ("0.43.0-beta.2", "0.43.0", true),
+            ("0.43.0-beta.2", "0.43.0-beta.3", false),
+            ("0.42.0", "0.42.1", false),
+            ("0.42.0", "0.43.0-beta.1", false),
+        ];
+        for (from, to, ends) in cases {
+            assert_eq!(super::ends_beta(from, to), ends, "{from} to {to}");
+        }
     }
 
     /// An update installs where the scripts put the running program, and
