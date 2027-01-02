@@ -77,8 +77,8 @@ impl Agent {
     }
 
     /// What stands under its name: how far its work got, what it does, that
-    /// its checks fail meanwhile, and what waits under it. Nothing when it
-    /// is finished, but for a workstream's progress.
+    /// checks of its pull requests fail, and what waits under it. Nothing
+    /// when it is finished, but for a workstream's progress.
     fn line(&self, text: sidebar::RollupText, place: Place, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
         let progress = match self.rollup.progress {
@@ -96,9 +96,7 @@ impl Agent {
             Place::Card => matches!(self.status, Some(Status::NeedsYou(_))),
         };
         let quiet = quiet || self.stage == Stage::Finished;
-        let fails = matches!(self.rollup.says, Some(Says::Status(_)))
-            && self.rollup.check == Some(Check::Failing)
-            && progress.is_none();
+        let fails = self.stage != Stage::Finished && self.rollup.check == Some(Check::Failing);
         let fails = fails.then(|| {
             let (words, _, color) = note_shown(Note::Checks(Check::Failing), theme);
             (words.into(), color)
@@ -112,11 +110,13 @@ impl Agent {
             None => (None, None),
         };
         let does = text.says.map(|(word, _, color)| (word, color));
-        let said = does.into_iter().chain(fails).chain(words);
+        let does = does.filter(|_| !quiet);
         let parts: Vec<(SharedString, Hsla)> = progress
             .map(|progress| (progress.into(), theme.muted_foreground))
             .into_iter()
-            .chain(said.filter(|_| !quiet))
+            .chain(does)
+            .chain(fails)
+            .chain(words)
             .collect();
         if parts.is_empty() {
             return None;

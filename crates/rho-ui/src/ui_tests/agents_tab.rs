@@ -240,6 +240,28 @@ fn a_workstream_has_a_card_in_each_column_its_agents_are_in() {
     whole(&mut ui);
     shots(&mut ui, "list");
 
+    // Out of view, its row still gets the height of its name in a wider
+    // panel: of those between these two, only that name wraps.
+    let tall = |ui: &mut Harness| {
+        ui.bounds_of("agents-finished").top() - ui.bounds_of("agents-item-local-settings").top()
+    };
+    scale_window(&mut ui, 100, (1440., 320.));
+    let two_lines = tall(&mut ui);
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        window.drag(from, gpui_kit::point(px(700.), from.y), cx);
+    });
+    ui.settle();
+    assert!(tall(&mut ui) < two_lines, "one line");
+    scale_window(&mut ui, 100, (1440., 900.));
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        window.drag(from, gpui_kit::point(px(1056.), from.y), cx);
+    });
+    ui.settle();
+
     ui.click("agents-show-board");
     ui.wait_for_label("agents-needs-you", "Needs you · 1");
     ui.wait_for_label("agents-in-progress", "In progress · 4");

@@ -28,6 +28,8 @@ pub(crate) struct InView<K> {
     drawn: Rc<RefCell<HashMap<K, Bounds<Pixels>>>>,
     /// The width and rem size they were drawn for, for [`Self::fit`].
     fits: Cell<(Pixels, Pixels)>,
+    /// Whether heights are from before that changed.
+    stale: Cell<bool>,
 }
 
 impl<K> Default for InView<K> {
@@ -36,6 +38,7 @@ impl<K> Default for InView<K> {
             scroll: ScrollHandle::new(),
             drawn: Rc::default(),
             fits: Cell::default(),
+            stale: Cell::default(),
         }
     }
 }
@@ -73,6 +76,9 @@ impl<K: Eq + Hash + 'static> InView<K> {
     /// How tall `key` was drawn, if that was more than half the area's
     /// height outside it: it can take that room without being built.
     pub(crate) fn far(&self, key: &K) -> Option<Pixels> {
+        if self.stale.get() {
+            return None;
+        }
         let at = self.drawn.borrow().get(key).copied()?;
         let area = self.scroll.bounds();
         let at_now = Bounds::new(at.origin + self.scroll.offset(), at.size);
@@ -81,13 +87,11 @@ impl<K: Eq + Hash + 'static> InView<K> {
     }
 
     /// Notes that the area is `width` wide at this `rem` size. If it wasn't,
-    /// forgets what was drawn, whose text can wrap otherwise now, and says
-    /// so, for the view to draw it all again.
+    /// text can wrap otherwise now: nothing is [`Self::far`] until all is
+    /// drawn once more, which the view sees to when this says so.
     pub(crate) fn fit(&self, width: Pixels, rem: Pixels) -> bool {
         let changed = self.fits.replace((width, rem)) != (width, rem);
-        if changed {
-            self.drawn.borrow_mut().clear();
-        }
+        self.stale.set(changed);
         changed
     }
 
