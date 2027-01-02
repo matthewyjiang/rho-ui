@@ -3537,6 +3537,12 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::ExtensionsListParams,
     ) -> Result<rho_protocol::ExtensionsListResponse, RpcError> {
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::ExtensionLists)
+            .arrive();
+        hold::released(wait).await?;
         self.lock().extensions_list(&params)
     }
 

@@ -211,7 +211,7 @@ impl SettingsView {
         let mut menu = SidebarMenu::new().gap_0();
         for page in pages {
             for &(tab, label) in page.tabs {
-                if !matches.contains(&tab) {
+                if searching && !matches.contains(&tab) {
                     continue;
                 }
                 let active = if searching {
@@ -457,14 +457,11 @@ impl SettingsView {
         let selected = Tab::selected(&self.panel, cx);
         let query = self.panel.read(cx).query(cx);
         let lower = query.to_lowercase();
-        let show_extensions = scope != Scope::All && self.has_extensions(cx);
         if !query.is_empty()
             || scope == Scope::All
-            || self
-                .detail
-                .as_ref()
-                .is_some_and(|detail| detail.tab() != selected)
-            || (selected == Extensions && !show_extensions)
+            || self.detail.as_ref().is_some_and(|detail| {
+                detail.tab() != selected || (selected == Extensions && !self.has_extensions(cx))
+            })
         {
             self.detail = None;
         }
@@ -520,7 +517,7 @@ impl SettingsView {
                 &lower,
                 (selected == tab).then_some(&query),
             );
-            if found && (tab != Extensions || show_extensions) {
+            if found {
                 matches.push(tab);
             }
             content.push(page);
