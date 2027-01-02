@@ -272,9 +272,7 @@ fn an_update_that_starts_checking_commands_says_so() {
     let mut ui = super::configured::open_with_s1("extension-checks", Script::default());
     ui.fake().set_extensions(vec![build.clone()]);
     ui.fake().expect_extension_change(
-        request(Action::Update {
-            id: build.id.clone(),
-        }),
+        request(Action::Update { id: build.id }),
         Response::Review {
             preview: Box::new(preview),
         },

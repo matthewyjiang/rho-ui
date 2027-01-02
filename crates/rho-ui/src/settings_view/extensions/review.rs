@@ -54,7 +54,8 @@ impl Permission {
     }
 
     /// Only where the extension checks commands, or did before an update.
-    fn checks(now: bool, before: Option<bool>) -> Option<Self> {
+    fn checks(now: &ExtensionDefinition, before: Option<&ExtensionDefinition>) -> Option<Self> {
+        let (now, before) = (now.guard, before.map(|old| old.guard));
         let value = |checks| if checks { CHECKS_VALUE } else { "No" };
         (now || before == Some(true)).then(|| Self {
             label: CHECKS,
@@ -137,7 +138,7 @@ pub(super) fn ask(entry: &ExtensionEntry, target: &Target, window: &mut Window, 
         Permission::new("Runs", &d.runs, runs),
         Permission::new("Writes to", &d.writes, writes),
     ];
-    rows.extend(Permission::checks(d.guard, None));
+    rows.extend(Permission::checks(d, None));
     let widest = if d.guard { CHECKS } else { "Writes to" };
     let warnings = warnings(d);
     Review {
@@ -216,8 +217,8 @@ pub(super) fn change(
     let id = preview.id.clone();
     let change = ExtensionsApplyParams::new(request, preview.revision.clone());
     let removing = stakes == Stakes::Loss;
-    let checked = preview.update.as_ref().map(|u| u.previous.guard);
-    let checks = Permission::checks(preview.definition.guard, checked).filter(|_| !removing);
+    let previous = preview.update.as_ref().map(|u| &u.previous);
+    let checks = Permission::checks(&preview.definition, previous).filter(|_| !removing);
     Review {
         icon,
         stakes,
