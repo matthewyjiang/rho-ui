@@ -24,8 +24,7 @@ use rho_ui_core::{
         NoUpdate, ServerUpdate, SharedNews, SharedState, NO_SERVER,
     },
     Checkout, Daemon, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate,
-    GuestPackError, GuestPackSource, OfferState, OpenWith, Redial, RestartCost, RhoInstall,
-    Runtime, ServerTarget, UpdateProgress,
+    OfferState, OpenWith, Redial, RestartCost, RhoInstall, Runtime, ServerTarget, UpdateProgress,
 };
 
 fn page_protocols(token: &str, version: &str) -> String {
@@ -643,31 +642,15 @@ fn a_page_closes_an_answered_socket_without_a_reset() {
     }
 }
 
-/// How long a download may take to begin or end before a test fails: a
-/// tripwire, as either takes milliseconds.
-const DOWNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// A server that goes silent with nothing closed, as the network under a
 /// page does while a laptop sleeps, stalls the page's connection, and
-/// flows again once it answers. A guest page it was downloading there ends
-/// with it, as nothing says whether that download's own WebSocket recovers.
+/// flows again once it answers.
 #[test]
 fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    let fake = FakeDaemon::start(Script {
-        guest: Some(Err("no pack")),
-        ..Script::default()
-    });
+    let fake = FakeDaemon::start(Script::default());
     install_rho(&home, &fake);
-    fake.set_rho_home(&home.join(".rho"));
-    std::fs::create_dir(home.join("bin")).expect("the machine's programs");
-    // A download that says it began, and goes on until told to end.
-    write_program(
-        &home.join("bin/curl"),
-        "#!/bin/sh\necho >\"$HOME/began\"\nread -r _ <\"$HOME/gate\"\nexit 22\n",
-    );
-    let (began, gate) = (fifo(home.join("began")), fifo(home.join("gate")));
     let server = Server::start(&home);
     let signal = |signal: &str| {
         let sent = Command::new("kill")
@@ -677,33 +660,12 @@ fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
     };
     let (daemon, mut events) =
         block_on(Daemon::connect(DaemonTarget::Server(server.target()))).expect("connects");
-    let asked = daemon.clone();
-    let (tell, told) = std::sync::mpsc::channel();
-    let started = tell.clone();
-    std::thread::spawn(move || {
-        let ended = block_on(asked.prepare_guest(&GuestPackSource::Newest, || ()));
-        let _ = tell.send(Some(ended));
-    });
-    std::thread::spawn(move || {
-        std::fs::read(began).expect("the download begins");
-        let _ = started.send(None);
-    });
-    let next = || told.recv_timeout(DOWNLOAD_WAIT).expect("the download");
-    let early = next();
-    assert!(early.is_none(), "it ended before it began: {early:?}");
     signal("-STOP");
     let stalled = |event: &DaemonEvent| matches!(event, DaemonEvent::Stalled { .. });
     let flowing = |event: &DaemonEvent| matches!(event, DaemonEvent::Flowing);
     block_on(until(&mut events, stalled));
     signal("-CONT");
     block_on(until(&mut events, flowing));
-    // One that waited on ends too, and otherwise.
-    std::fs::write(gate, "\n").expect("the download ends");
-    let ended = next();
-    assert!(
-        matches!(ended, Some(Err(GuestPackError::Interrupted(_)))),
-        "{ended:?}"
-    );
     drop(daemon);
 }
 
@@ -1210,7 +1172,9 @@ fn an_update_whose_heartbeat_ends_ends() {
     // The heartbeat's is the first.
     let links = proxy.take();
     let _ = links[0].page.shutdown(Shutdown::Both);
-    let ended = told.recv_timeout(DOWNLOAD_WAIT).expect("the update ends");
+    // A tripwire, as it takes milliseconds.
+    let wait = std::time::Duration::from_secs(60);
+    let ended = told.recv_timeout(wait).expect("the update ends");
     assert!(ended.is_err(), "{ended:?}");
 }
 

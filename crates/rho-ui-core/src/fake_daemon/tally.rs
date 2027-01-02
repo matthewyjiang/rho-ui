@@ -99,7 +99,7 @@ impl FakeDaemon {
             rho_protocol::GuestAccess::View,
             u64::MAX,
         );
-        state.guest = Some(rho_protocol::GuestStatusResponse::new(Some(grant), None));
+        state.guest = rho_protocol::GuestStatusResponse::new(Some(grant), None);
         drop(state);
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);

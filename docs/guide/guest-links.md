@@ -4,13 +4,13 @@ title: Guest links
 
 Run the proxy on the host: the machine running the session.
 
-**Moving from desktop sharing?** Revoke old links, stop the desktop forward and update all managing clients. [Update Rho](./update-rho) on the host if it lacks guest hosting. Never forward to both machines or to `rho-ui serve`, which exposes the whole app.
+**Moving from desktop sharing?** Revoke old links, stop the desktop forward and update all managing clients. Never forward to both machines or to `rho-ui serve`, which exposes the whole app.
 
 ## Install or upgrade the pack
 
 Opening **Share session** downloads the page guests see to the host. A newer Rho UI replaces an older one. Active links keep their copy.
 
-If that fails, or you connect through a bridge to an [older Rho](./versions), install the page yourself: on the host, as the user who runs Rho. With a custom `RHO_HOME`, first run `export RHO_HOME=/path` or `$env:RHO_HOME = "C:\path"`.
+If that fails, install the page yourself: on the host, as the user who runs Rho. With a custom `RHO_HOME`, first run `export RHO_HOME=/path` or `$env:RHO_HOME = "C:\path"`.
 
 Linux or macOS:
 

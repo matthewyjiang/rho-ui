@@ -1551,7 +1551,6 @@ impl Service for Fake {
     fn features(&self) -> BTreeSet<DaemonFeature> {
         let state = self.lock();
         let mut features = BTreeSet::new();
-        features.extend(state.guest_features());
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }

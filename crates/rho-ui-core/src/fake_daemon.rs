@@ -768,10 +768,10 @@ fn endpoint_of(rho_home: &Path) -> PathBuf {
 /// What the fake daemon holds when it starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Script {
-    /// Advertise guest management. `None` models an earlier daemon. `Err`
-    /// is why sharing can't start until its rho home has a guest pack.
-    pub guest: Option<Result<(), &'static str>>,
-    /// Whether it downloads that pack itself, or is from before that.
+    /// Why sharing can't start until its rho home has a guest pack, for a
+    /// daemon without one.
+    pub no_guest_pack: Option<&'static str>,
+    /// What comes of downloading one.
     pub guest_installs: GuestInstalls,
     /// Turns that attaching to "old" replays after its one message.
     pub replay_turns: usize,
@@ -1035,11 +1035,6 @@ impl FakeDaemon {
     /// empty clone folder setting names `projects` in.
     pub fn set_rho_home(&self, rho_home: &Path) {
         self.service.lock().host.rho_home = rho_home.to_path_buf();
-    }
-
-    /// Makes its machine's system `os`, as `rho/host/info` answers it.
-    pub fn set_os(&self, os: &str) {
-        os.clone_into(&mut self.service.lock().host.os);
     }
 
     /// Makes its machine's home `home`, as its host calls answer it: what
@@ -4574,7 +4569,7 @@ impl Default for OnDemand {
 
 #[derive(Debug)]
 struct State {
-    guest: Option<rho_protocol::GuestStatusResponse>,
+    guest: rho_protocol::GuestStatusResponse,
     pending_export: Option<(rho_protocol::SessionExportBeginParams, export::Reply)>,
     delete_gate: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -4858,7 +4853,10 @@ impl State {
     fn new(script: Script) -> Self {
         let bot = bot::FakeBot::new(&script);
         let mut state = Self {
-            guest: script.guest.map(host::guest_status),
+            guest: rho_protocol::GuestStatusResponse::new(
+                None,
+                script.no_guest_pack.map(str::to_owned),
+            ),
             pending_export: None,
             delete_gate: None,
             sessions: seeded_sessions(&script),
