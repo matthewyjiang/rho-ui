@@ -27,4 +27,4 @@ A picture or a file is read from the session's machine when you get to it. If it
 
 ## On the phone
 
-In a bot's chat, choose **Shared** in the menu at the top right. Tap a picture, a video or a link to open it. Hold anything to copy its link or path, or to go to its message with **Show in chat**.
+Only a bot's chat has the list, in its menu. The phone can't show files: open those on a computer, or copy their path.

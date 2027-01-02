@@ -560,14 +560,27 @@ impl Page {
             when(
                 move || self.older.get() == Older::Failed,
                 move || {
-                    button()
-                        .min_h(px(44.))
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
                         .justify_center()
-                        .px(GROUP)
-                        .accessibility_label("Retry")
-                        .active(|s| s.opacity(0.65))
-                        .on_press(move || self.older.set(Older::Waiting))
-                        .child(text("Retry").text_size(SMALL).text_color(ink))
+                        // Large text puts Retry under it.
+                        .child(
+                            view()
+                                .py(px(12.))
+                                .child(controls::row_detail("Couldn't load older items")),
+                        )
+                        .child(
+                            button()
+                                .min_h(px(44.))
+                                .justify_center()
+                                .px(GROUP)
+                                .accessibility_label("Retry")
+                                .active(|s| s.opacity(0.65))
+                                .on_press(move || self.older.set(Older::Waiting))
+                                .child(text("Retry").text_size(SMALL).text_color(ink)),
+                        )
                 },
             )
             .otherwise(|| controls::row_detail("Loading…")),
