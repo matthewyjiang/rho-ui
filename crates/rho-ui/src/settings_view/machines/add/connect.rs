@@ -162,7 +162,8 @@ impl AddFields {
     }
 }
 
-/// Does `action` on `host`, where an install is of `releases`, then connects.
+/// Does `action` on `host`, where an install is of `releases`, and an update
+/// too if that is the beta, then connects.
 async fn ssh(
     host: &str,
     targets: Targets,
@@ -188,7 +189,10 @@ async fn ssh(
             Action::Install => rho.install(releases).await,
             Action::Restart => rho.restart_daemon().await,
             Action::Update => rho
-                .update(None, futures::channel::mpsc::unbounded().0)
+                .update(
+                    (releases == ReleaseChannel::Beta).then_some(releases),
+                    futures::channel::mpsc::unbounded().0,
+                )
                 .await
                 .map(|_| ()),
             _ => Ok(()),

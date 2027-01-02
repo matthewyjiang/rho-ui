@@ -310,8 +310,8 @@ impl RhoInstall {
     /// with `rho update`, which says nothing more, and whose daemon
     /// upgrades in place as that one would. `rho update` runs only when no
     /// daemon answers there, or it is from before rho 3.11, or, in a
-    /// browser, when the daemon refuses rho-ui for being older; and never
-    /// for a `switch` to other releases, which it may not know.
+    /// browser, when the daemon refuses rho-ui for being older. Of a `switch`
+    /// to other releases, it makes only one to the beta, on another machine.
     ///
     /// # Errors
     ///
@@ -319,7 +319,7 @@ impl RhoInstall {
     /// a daemon that listens couldn't be asked, as one that didn't answer
     /// its hello in time, or one newer than rho-ui
     /// ([`DaemonError::Incompatible`]); or with [`DaemonError::Offline`]
-    /// once the link there went quiet; or as no daemon there can `switch`.
+    /// once the link there went quiet; or as nothing there can `switch`.
     pub async fn update(
         &self,
         switch: Option<ReleaseChannel>,
@@ -353,10 +353,12 @@ impl RhoInstall {
                 if let Some(update) = update.await? {
                     return Ok(Some(update));
                 }
-                if switch.is_some() {
-                    return Err(cant_switch());
-                }
-                link.run_long_script(UPDATE_SCRIPT, &[rho])
+                let args: &[&str] = match switch {
+                    None => &[rho],
+                    Some(ReleaseChannel::Beta) => &[rho, TO_BETA],
+                    Some(_) => return Err(cant_switch()),
+                };
+                link.run_long_script(UPDATE_SCRIPT, args)
                     .await
                     .map(|_| None)
             }
@@ -623,11 +625,17 @@ printf '%s\n' "$script" | sh
 const INSTALL_PS1: &str = "https://matthewyjiang.github.io/rho/install.ps1";
 
 /// Runs `rho update`, with the arguments after the program, on a remote
-/// machine, with no terminal. Output goes to stderr, which a failure reports.
+/// machine, with no terminal. A rho from before 3.46, which doesn't know
+/// [`TO_BETA`], updates within Stable first. Output goes to stderr, which a
+/// failure reports.
 const UPDATE_SCRIPT: &str = concat!(
     "exec 1>&2\nrho=$1\nshift\n",
     find_rho_sh!(),
-    "exec \"$rho\" update \"$@\" </dev/null\n"
+    r#"if [ "${1:-}" = --beta ] && ! "$rho" update --help 2>/dev/null </dev/null | grep -q -e --beta; then
+  "$rho" update </dev/null || exit
+fi
+exec "$rho" update "$@" </dev/null
+"#
 );
 
 /// Has `rho update` switch to the beta: it installs the newest one, if one
