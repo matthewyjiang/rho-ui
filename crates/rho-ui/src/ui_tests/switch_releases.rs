@@ -2,6 +2,8 @@
 //! rho-ui and each machine's Rho going to the 4.0 beta and back. Each keeps
 //! its own choice, saved only once it switched.
 
+use std::rc::Rc;
+
 use futures::channel::mpsc::{self, UnboundedSender};
 use rho_ui_core::{
     fake_daemon::{FakeCheck, FakeUpdate, UpdateMethod},
@@ -453,4 +455,199 @@ fn a_beta_on_offer_goes_with_the_choice() {
     assert_eq!(offered(&mut ui), None);
     app_update(&mut ui, found);
     assert_eq!(offered(&mut ui), None, "a late check");
+}
+
+/// Goes past a dialog's entrance or exit.
+fn pass_transition(ui: &mut Harness) {
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+}
+
+/// Writes a fake rho 3.2.0 at `rho` whose checks find a beta once a file
+/// `go` is next to it, and each add a line to `checks` there.
+fn write_rho_with_a_beta_out(rho: &Path) {
+    write_program(
+        rho,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+[ "$1" = --version ] && { echo rho 3.2.0; exit; }
+echo >> "$dir/checks"
+while [ ! -e "$dir/go" ]; do sleep 0.01; done
+echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method":"script","command":"rho update","needs_terminal":false}'
+"#,
+    );
+}
+
+/// Opening Updates asks for news: rho-ui and the machine's Rho are checked
+/// then, once however often it opens meanwhile. A run that ended before
+/// neither stands in for the answer nor lends it its versions, and what is
+/// known stays, in the same room, while another check is under way, and
+/// after one that failed.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn opening_updates_checks_then_and_shows_what_is_new() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = super::updates::write_updatable_rho(dir.path());
+    let daemon = super::updates::older_daemon();
+    let machines = Machines {
+        rho: Some(rho.clone()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("updates-check", daemon.target(), Some(daemon), machines);
+    let (finds, checks) = mpsc::unbounded();
+    let release = FakeRelease::new(mpsc::unbounded().1);
+    release.checks.replace(Some(checks));
+    let checked = Rc::clone(&release.checked);
+    app_update(&mut ui, |update, cx| update.pretend_release(release, cx));
+    let row = UpdateItem::Rho(MachineId::local());
+    let wait_for_row = |ui: &mut Harness, state: RowState| {
+        let row = row.clone();
+        ui.wait_until(&format!("{state:?}"), move |_, cx, app| {
+            row_state(app, &row, cx) == Some(state.clone())
+        });
+    };
+    wait_for_row(&mut ui, RowState::Available);
+    open_updates(&mut ui);
+    finds.unbounded_send(Ok(None)).expect("the first check");
+    ui.wait_until("the first checks' end", |window, _, _| {
+        !is_visible(window, "updates-checking")
+    });
+    ui.click("updates-update");
+    wait_for_row(&mut ui, RowState::Done);
+    close_dialogs(&mut ui);
+    ui.cx.advance_clock(Duration::from_mins(5));
+    ui.frame();
+
+    // Since then a beta of each came out, which the checks find once told.
+    write_rho_with_a_beta_out(&rho);
+    let before = checked.get();
+    show_about(&mut ui);
+    for _ in 0..2 {
+        ui.click("about-updates");
+        ui.wait_until("the dialog", |window, _, _| {
+            is_visible(window, "updates-dialog")
+        });
+        pass_transition(&mut ui);
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let updates = app.read(cx).updates().read(cx);
+            assert_eq!(updates.rows(cx), [], "nothing of the run before");
+            assert!(updates.checking(cx));
+        });
+        shots(&mut ui, "checking");
+        ui.click("updates-close");
+        pass_transition(&mut ui);
+    }
+    ui.click("about-updates");
+    std::fs::write(dir.path().join("go"), "").expect("the gate");
+    wait_for_row(&mut ui, RowState::Available);
+    assert_eq!(checked.get(), before + 1, "one check, however often asked");
+    let runs = std::fs::read_to_string(dir.path().join("checks")).expect("the checks");
+    assert_eq!(runs.lines().count(), 1, "and one of Rho");
+    finds
+        .unbounded_send(Ok(Some(newer(APP_BETA))))
+        .expect("the check under way");
+    ui.wait_until("both on offer", |window, _, _| {
+        is_visible(window, "update-check-app")
+            && is_visible(window, "update-check-local")
+            && !is_visible(window, "updates-checking")
+    });
+    pass_transition(&mut ui);
+    let app = ui.app.clone();
+    let versions = ui.cx.update(|cx| {
+        let rows = app.read(cx).updates().read(cx).rows(cx);
+        let rho = rows.into_iter().find(|found| found.item == row);
+        rho.map(|rho| (rho.from, rho.to))
+    });
+    assert_eq!(
+        versions,
+        Some((Some("3.2.0".into()), Some("4.0.0-beta.1".into())))
+    );
+    shots(&mut ui, "offer");
+    let size = ui.bounds_of("updates-dialog").size;
+
+    write_program(
+        &rho,
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo rho 3.2.0 || { echo 'Error: refused' >&2; exit 1; }\n",
+    );
+    ui.click("updates-later");
+    pass_transition(&mut ui);
+    ui.click("about-updates");
+    ui.wait_until("what is known, while it checks", |window, _, _| {
+        is_visible(window, "update-check-app")
+            && is_visible(window, "update-check-local")
+            && is_visible(window, "updates-checking")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "checking-again");
+    assert_eq!(ui.bounds_of("updates-dialog").size, size);
+    ui.wait_until("the failed check of Rho", |_, cx, app| {
+        !app.installs().read(cx).checking(&MachineId::local())
+    });
+    wait_for_row(&mut ui, RowState::Available);
+}
+
+/// A machine without Rho gets one of the releases rho-ui follows: on the
+/// beta, the Rho that the installer put there, which has only Stable,
+/// switches itself before rho-ui connects.
+#[cfg(unix)]
+#[test]
+fn an_install_gets_the_releases_rho_ui_follows() {
+    use rho_ui_core::fake_sshd::FakeSshd;
+
+    for (releases, updates) in [
+        (ReleaseChannel::Stable, None),
+        (ReleaseChannel::Beta, Some("update --beta\n")),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join("bin")).expect("a bin folder");
+        let remote = FakeDaemon::start(Script::default());
+        write_program(
+            &home.join("release"),
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+  --version) echo 'rho 3.46.0' ;;
+  'daemon status --json') printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
+  'update --check --json') echo '{{"current":"3.46.0","latest":"3.46.0","update_available":false,"command":null,"needs_terminal":false}}' ;;
+  update*) echo "$*" >> "$HOME/updates" ;;
+esac
+"#,
+                remote.socket().display()
+            ),
+        );
+        // What fetches rho's install script.
+        write_program(
+            &home.join("bin/curl"),
+            r#"#!/bin/sh
+echo 'mkdir -p "$HOME/.local/bin" && cp "$HOME/release" "$HOME/.local/bin/rho"'
+"#,
+        );
+        let sshd = FakeSshd::start(&home);
+        let mut settings = Settings::default();
+        settings.machines = vec![RemoteMachine::new("box")];
+        settings.releases = releases;
+        let rho = dir.path().join("rho");
+        write_fake_rho(&rho, "false");
+        let local = FakeDaemon::start(Script::default());
+        let mut ui = Harness::open_with(
+            "install-follows",
+            local.target(),
+            Some(local),
+            Machines {
+                settings,
+                remote_ssh: vec![("box".to_owned(), sshd.target())],
+                rho: Some(rho),
+                ..Machines::default()
+            },
+        );
+        ui.wait_until("box without Rho", |window, _, _| {
+            is_usable(window, "install-rho-box")
+        });
+        ui.click("install-rho-box");
+        connected(&mut ui, &MachineId::remote("box"));
+        let ran = std::fs::read_to_string(home.join("updates")).ok();
+        assert_eq!(ran.as_deref(), updates, "{releases:?}");
+    }
 }

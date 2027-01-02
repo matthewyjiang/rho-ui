@@ -10,6 +10,7 @@
 //! every install ended, after a countdown the user can stop. The countdown
 //! waits for what the restart would cut short ([`Hold`]).
 
+mod checks;
 mod dialog;
 mod row;
 mod run;
@@ -30,7 +31,7 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{server::wire::Check, OfferState, ReleaseChannel};
+use rho_ui_core::{OfferState, ReleaseChannel};
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
@@ -416,12 +417,8 @@ impl Updates {
             let id = &machine.id;
             let ran = self.run.as_ref().and_then(|run| run.rho.get(id));
             let together = app_installed && ran.is_some();
-            let (mut from, mut to) = ran.cloned().unwrap_or_else(|| {
-                let installed = installs
-                    .installed(id)
-                    .map(|version| version.to_owned().into());
-                (installed, None)
-            });
+            let installed = || installs.installed(id).map(|found| found.to_owned().into());
+            let (mut from, mut to) = ran.cloned().unwrap_or_else(|| (installed(), None));
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
             let state = match (offer, status) {
@@ -460,12 +457,13 @@ impl Updates {
                         tasks => RowState::Waits { tasks },
                     }
                 }
+                // Also newer than what an earlier run installed.
                 (Some(Offer::Update { latest }), _) => {
-                    to = Some(latest);
+                    (from, to) = (installed(), Some(latest));
                     RowState::Available
                 }
                 (Some(Offer::InTerminal { latest, command }), _) => {
-                    to = Some(latest);
+                    (from, to) = (installed(), Some(latest));
                     RowState::InTerminal { command }
                 }
                 (_, Some(MachineStatus::Connecting)) if installing && ran.is_some() => {
@@ -507,13 +505,6 @@ impl Updates {
             rows.clear();
         }
         rows
-    }
-
-    /// Whether a check for a newer Rho failed on a connected machine, which
-    /// no other row says.
-    fn check_failed(&self, cx: &App) -> bool {
-        let rows = self.rows(cx);
-        rows.iter().any(|row| row.state == RowState::CheckFailed)
     }
 
     /// Whether `machine`'s Rho is in a run under way, or one that ended just
@@ -847,22 +838,6 @@ impl Updates {
         match self.app_update.read(cx).server() {
             Some(server) => server.hold(),
             None => (self.work)(cx),
-        }
-    }
-
-    /// What to say while no update is out: that there is nothing to update
-    /// only once rho-ui's check ended and none of Rho's failed.
-    pub(crate) fn none_out(&self, cx: &App) -> &'static str {
-        let check = if self.check_failed(cx) {
-            Check::Failed
-        } else {
-            self.app_update.read(cx).check()
-        };
-        match check {
-            Check::Done => "Nothing to update",
-            Check::Pending => "Checking for updates…",
-            Check::Failed => "Couldn't check for updates",
-            Check::Never => "This Rho UI doesn't update itself",
         }
     }
 

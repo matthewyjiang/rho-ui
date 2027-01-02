@@ -4,7 +4,7 @@ use gpui_kit::{Context, SharedString};
 use rho_ui_core::{RhoCheck, Update};
 use web_time::Instant;
 
-use super::{Change, Installs, CHECK_EVERY};
+use super::{Change, Installs};
 use crate::machines::{fit, MachineId, MachineStatus};
 
 /// What is known of one machine's rho.
@@ -22,21 +22,6 @@ pub(super) enum State {
     Changing(Change),
     /// `change` failed; why, in rho's, the script's or ssh's words.
     Failed { change: Change, why: SharedString },
-}
-
-/// Whether `state` needs no new check: one or a change is under way, or a
-/// check found rho within [`CHECK_EVERY`] and the daemon, if `running`,
-/// runs the version it found. A daemon on another version means rho
-/// changed since, as when the user updated it in a terminal.
-pub(super) fn is_fresh(state: Option<&State>, running: Option<&str>) -> bool {
-    match state {
-        Some(State::Checking { .. } | State::Changing(_)) => true,
-        Some(State::Checked {
-            check: RhoCheck::Installed { current, .. },
-            at,
-        }) => at.elapsed() < CHECK_EVERY && running.is_none_or(|running| running == current),
-        _ => false,
-    }
 }
 
 impl Installs {

@@ -18,7 +18,9 @@ use rho_ui_core::{
     fake_daemon::{write_program, Answers, FakeDaemon, FakeUpdate, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
-        wire::{self, Holds, RestartState, SettingsFile, StateWrite, UpdateAsk, UpdateStatus},
+        wire::{
+            self, Check, Holds, RestartState, SettingsFile, StateWrite, UpdateAsk, UpdateStatus,
+        },
         NoUpdate, ServerUpdate, SharedNews, SharedState, NO_SERVER,
     },
     Checkout, Daemon, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate,
@@ -1592,6 +1594,29 @@ fn offers(status: &UpdateStatus, state: &OfferState) -> bool {
         .offer
         .as_ref()
         .is_some_and(|offer| offer.latest == "99.0.0" && offer.state == *state)
+}
+
+/// A page that asks has the server look for a release now, not at the next
+/// hour.
+#[test]
+fn a_page_has_the_server_check_for_a_release() {
+    let home = home_beside_the_build();
+    let server = updating_server(home.path(), "");
+    block_on(async {
+        let mut page = server.target().open_update().await.expect("a page");
+        told(&mut page, |status| {
+            offers(status, &OfferState::Available) && status.check == Check::Done
+        })
+        .await;
+        let newer = GITHUB.replace("v99.0.0", "v100.0.0");
+        write_program(&home.path().join("bin/curl"), &newer);
+        page.ask(UpdateAsk::Check);
+        told(&mut page, |status| {
+            let offer = status.offer.as_ref();
+            offer.is_some_and(|offer| offer.latest == "100.0.0")
+        })
+        .await;
+    });
 }
 
 /// Makes a named pipe at `path`.

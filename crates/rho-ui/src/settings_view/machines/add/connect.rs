@@ -7,7 +7,8 @@ use rho_ui_core::{
         wire::{HostKeyOffer, LinkedAsk, LinkedDone, LinkedProblem, SshProblem},
         LinkedError,
     },
-    BridgePaste, BridgeToken, Daemon, DaemonError, DaemonId, DaemonTarget, SshFailure,
+    BridgePaste, BridgeToken, Daemon, DaemonError, DaemonId, DaemonTarget, ReleaseChannel,
+    SshFailure,
 };
 
 use super::super::bridge::{self, Note};
@@ -16,6 +17,7 @@ use crate::app::ProbeRemote;
 use crate::keys::in_page;
 use crate::machines::{held::end_held_at, PageServer, RemoteMachine, Targets, Verified};
 use crate::settings::Settings;
+use crate::updates;
 
 #[derive(Clone)]
 pub(super) enum Problem {
@@ -89,8 +91,9 @@ impl AddFields {
                 ..RemoteMachine::new(&host)
             };
             let targets = (cx.global::<ProbeRemote>().0)(&machine);
+            let releases = updates::followed(cx);
             return Ok(cx.background_spawn(async move {
-                ssh(&host, targets, action).await.map(|daemon| {
+                ssh(&host, targets, action, releases).await.map(|daemon| {
                     Found::Here(Candidate {
                         verified: Verified {
                             machine,
@@ -159,7 +162,13 @@ impl AddFields {
     }
 }
 
-async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<DaemonId>, Problem> {
+/// Does `action` on `host`, where an install is of `releases`, then connects.
+async fn ssh(
+    host: &str,
+    targets: Targets,
+    action: Action,
+    releases: ReleaseChannel,
+) -> Result<Option<DaemonId>, Problem> {
     let trust = match &action {
         Action::Trust(key) => Some(key.clone()),
         _ => None,
@@ -176,7 +185,7 @@ async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<Daem
     }
     if let Some(rho) = &targets.rho {
         match action {
-            Action::Install => rho.install().await,
+            Action::Install => rho.install(releases).await,
             Action::Restart => rho.restart_daemon().await,
             Action::Update => rho
                 .update(None, futures::channel::mpsc::unbounded().0)

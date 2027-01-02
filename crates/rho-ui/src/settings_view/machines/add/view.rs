@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     server::wire::{LinkedProblem, SshProblem},
-    BridgeAddress, BridgePaste,
+    BridgeAddress, BridgePaste, ReleaseChannel,
 };
 
 use super::super::{
@@ -26,6 +26,7 @@ use super::super::{
 use super::{read_paste, Action, AddFields, Adding, Extra, Note, Problem, SettingsView};
 use crate::{
     code_spans, design::command_line, keys::in_page, machines, segmented, settings::Settings,
+    updates,
 };
 
 /// The machine a pairing string names, once read: its name, then its
@@ -411,18 +412,22 @@ fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl Int
             .child(toggle),
     );
     if fields.extra == Some(Extra::Install) {
-        body.child("macOS and Linux")
-            .child(command_line(
-                "copy-unix",
+        // rho's installer has only Stable: the rho it installs switches.
+        let (unix, windows) = match updates::followed(cx) {
+            ReleaseChannel::Beta => (
+                "curl -fsSL https://matthewyjiang.github.io/rho/install.sh | sh && \
+                 ~/.local/bin/rho update --beta",
+                "irm https://matthewyjiang.github.io/rho/install.ps1 | iex; rho update --beta",
+            ),
+            _ => (
                 "curl -fsSL https://matthewyjiang.github.io/rho/install.sh | sh",
-                cx,
-            ))
-            .child("Windows")
-            .child(command_line(
-                "copy-windows",
                 "irm https://matthewyjiang.github.io/rho/install.ps1 | iex",
-                cx,
-            ))
+            ),
+        };
+        body.child("macOS and Linux")
+            .child(command_line("copy-unix", unix, cx))
+            .child("Windows")
+            .child(command_line("copy-windows", windows, cx))
     } else {
         body.child(command_line("copy-pair", "rho machines pair", cx))
             .child(

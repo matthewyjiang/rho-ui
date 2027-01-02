@@ -25,7 +25,6 @@
   "crates/rho-ui/src/pictures.rs": 1047,
   "crates/rho-ui/src/project_picker.rs": 1847,
   "crates/rho-ui/src/pull_requests.rs": 1723,
-  "crates/rho-ui/src/rho_install.rs": 1011,
   "crates/rho-ui/src/right_panel.rs": 2510,
   "crates/rho-ui/src/right_panel/browser.rs": 1049,
   "crates/rho-ui/src/right_panel/browser/drive.rs": 1405,
@@ -51,7 +50,7 @@
   "crates/rho-ui/src/transcript/chat.rs": 1030,
   "crates/rho-ui/src/transcript/find.rs": 1250,
   "crates/rho-ui/src/transcript/scroll.rs": 1255,
-  "crates/rho-ui/src/updates.rs": 1097,
+  "crates/rho-ui/src/updates.rs": 1058,
   "crates/rho-ui/src/work.rs": 1692,
   "crates/rho-ui/src/workspaces.rs": 1009
 }
