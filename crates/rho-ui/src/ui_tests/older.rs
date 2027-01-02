@@ -810,9 +810,10 @@ fn paging_in_a_prompt_keeps_the_open_steps_in_place() {
     );
     fake.read_in_parallel("w9", 24);
     keep(&fake, &["s1", "old"]);
-    fake.hold(Answers::HistoryPages);
+    fake.history_pages(HistoryPages::Refused);
     let target = fake.target();
     let mut ui = Harness::open("paging-work", target, Some(fake), Projects::default());
+    super::scale_window(&mut ui, 100, (1200., 600.));
     ui.search_sidebar("Read every part");
     ui.click("session-local-w9");
     ui.wait_for_session("w9 caught up", |session| {
@@ -834,8 +835,10 @@ fn paging_in_a_prompt_keeps_the_open_steps_in_place() {
     super::live_line::wheel(&mut ui, 30.);
     let before = places(&mut ui);
     assert!(!before.is_empty());
-    ui.fake().release(Answers::HistoryPages);
-    ui.load_whole_history();
+    ui.fake().history_pages(HistoryPages::Served);
+    while ui.session().earlier().is_some() {
+        land_page(&mut ui);
+    }
     ui.settle();
     assert_eq!(places(&mut ui), before);
 }
