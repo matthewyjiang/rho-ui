@@ -110,6 +110,14 @@ class Page:
         """As `find`, of those that aren't disabled."""
         return self.find(id, lambda element: not element["disabled"])
 
+    def on_top(self, element):
+        """`element`, unless a dialog lies over it. One that closes still does
+        for a moment, and takes the click."""
+        def dialog(element):
+            return max((int(part.rpartition("-")[2]) for part in element["path"] if part.startswith("dialog-instance-")), default=-1)
+
+        return element if element and dialog(element) == max(map(dialog, self.seen()["elements"])) else None
+
     def says(self, text):
         """Where the page shows `text`: its left, top, right and bottom. None
         if it doesn't. Paints the page again first, so it can't tell that the
@@ -147,7 +155,7 @@ class Page:
         return self.wait(what, still)
 
     def click(self, id, button="left"):
-        found = self.wait_still(f"{id} to click", lambda: self.usable(id))
+        found = self.wait_still(f"{id} to click", lambda: self.on_top(self.usable(id)))
         self.tab.mouse.click(*middle(found["box"]), button=button)
 
     def search_settings(self, query):
@@ -165,7 +173,7 @@ class Page:
 
     def tap(self, id):
         """Taps `id` with a finger, which only a phone's page has."""
-        found = self.wait_still(f"{id} to tap", lambda: self.find(id))
+        found = self.wait_still(f"{id} to tap", lambda: self.on_top(self.find(id)))
         self.tab.touchscreen.tap(*middle(found["box"]))
 
     def swipe(self, *points, rests):
