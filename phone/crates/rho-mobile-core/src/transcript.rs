@@ -198,6 +198,17 @@ impl Transcript {
         )
     }
 
+    /// Who speaks for the agent here; `None` while it isn't known whether
+    /// this is a bot's chat.
+    pub(crate) fn voice(&self) -> Option<rho_ui_core::shared::Voice> {
+        use rho_ui_core::shared::Voice;
+        match self.chat.as_ref() {
+            None => Some(Voice::Replies),
+            Some(bot_chat::Seat::Reading) => None,
+            Some(bot_chat::Seat::Private(..) | bot_chat::Seat::Channel(_)) => Some(Voice::Posts),
+        }
+    }
+
     pub(crate) fn chat_kind(&self) -> Option<rho_ui_core::chat::Chat> {
         use rho_ui_core::chat::Chat;
         match self.chat.as_ref()? {

@@ -24,3 +24,7 @@ Something sent more than once is listed once, at the newest message that has it.
 Rho UI asks no website for a title or a preview. A link is listed by the text it had in the message, with what was said around it. A pull request has its title and state only when the **Pull requests** tab knows it.
 
 A picture or a file is read from the session's machine when you get to it. If it was moved or deleted since, its name stays in the list.
+
+## On the phone
+
+In a bot's chat, choose **Shared** in the menu at the top right. Tap a picture, a video or a link to open it. Hold anything to copy its link or path, or to go to its message with **Show in chat**.

@@ -143,6 +143,7 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                             MenuButtonItem::new("edit-bot", words).icon("pencil")
                         }),
                     );
+                    items.push(MenuButtonItem::new("shared", "Shared").icon("photo.on.rectangle"));
                     items
                         .push(MenuButtonItem::new("details", "Show details").icon("sidebar.right"));
                     items
@@ -151,6 +152,10 @@ pub(crate) fn details(open: Open) -> impl IntoElement {
                     "details" => {
                         dismiss_keyboard();
                         open.details.set(true);
+                    }
+                    "shared" => {
+                        dismiss_keyboard();
+                        open.shared.set(true);
                     }
                     "edit-bot" => {
                         if let (Some(editors), Some((_, target))) = (editors, untracked(edits)) {

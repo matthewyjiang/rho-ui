@@ -8,6 +8,8 @@
 //! Nothing here asks a server for anything: a link is known by its own text
 //! and what was said around it.
 
+pub mod lines;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;

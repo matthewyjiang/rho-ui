@@ -19,18 +19,17 @@ use gpui_kit::{
     ObjectFit, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{shared::Shared, text_links::FileUrl};
-
-use super::{
-    lines::{Above, Item, Kind, Line, RowId},
-    Older, SharedSurface,
+use rho_ui_core::shared::{
+    lines::{day_name, Above, Fold, Item, Kind, Line},
+    Shared,
 };
+
+use super::{lines::RowId, Older, SharedSurface};
 use crate::{
     attachments::file_icon,
     decoded::{self, Shape},
     design::{space, CHROME, FIELD, TOOL},
     held_menu::HeldMenuExt as _,
-    link_menu::host_of,
     menus::{self, DropdownMenu as _},
     motion,
     on_reach::{OnReach, Reach},
@@ -39,7 +38,6 @@ use crate::{
     right_panel::message,
     row_keys, segmented, time,
     transcript::link_icon,
-    work::Disclosure,
     FindInTranscript,
 };
 
@@ -286,7 +284,7 @@ impl SharedSurface {
             .children(plays.then(|| play_mark(cx)))
             .child(action)
             .child(edge);
-        let id = item.id();
+        let id = SharedString::from(item.id());
         // Kit has no grid of pictures that the keyboard walks: each is one
         // of the list's rows.
         let tile = v_flex()
@@ -317,36 +315,21 @@ impl SharedSurface {
         let muted = cx.theme().muted_foreground;
         let name = SharedString::from(item.name());
         let around = item.shared.around.clone();
-        let (icon, place) = match &item.shared.what {
-            Shared::Page { url } => {
-                let icon = link_icon(url).unwrap_or_else(|| Icon::new(Lucide::Globe));
-                // An address as the name begins with its host.
-                let host = item.shared.title.as_ref().map(|_| host_of(url));
-                (icon.text_color(muted), host)
-            }
-            Shared::PullRequest { id, .. } => {
-                let number = format!("{} #{}", id.name, id.number);
-                if let Some(pr) = &item.pull_request {
-                    let (word, icon, color) = state_shown(pr.state, cx.theme());
-                    let icon = Icon::new(icon).text_color(color);
-                    (icon, Some(format!("{number} · {word}")))
-                } else {
-                    let place = (name != id.to_string()).then_some(number);
-                    (Icon::new(Lucide::GitPullRequest).text_color(muted), place)
-                }
-            }
-            Shared::File { url, name } => {
-                let path = FileUrl::parse(url).map(|file| file.path);
-                let folder = path.as_deref().and_then(|path| {
-                    let (folder, _) = path.rsplit_once(['/', '\\'])?;
-                    (!folder.is_empty()).then(|| folder.to_owned())
-                });
-                (Icon::new(file_icon(name)).text_color(muted), folder)
-            }
+        let mut place = item.place();
+        let icon = match &item.shared.what {
+            Shared::Page { url } => link_icon(url).unwrap_or_else(|| Icon::new(Lucide::Globe)),
+            Shared::PullRequest { .. } => Icon::new(Lucide::GitPullRequest),
+            Shared::File { name, .. } => Icon::new(file_icon(name)),
             Shared::Picture { .. } | Shared::Pasted(_) | Shared::Video { .. } => {
-                (Icon::new(Lucide::Image).text_color(muted), None)
+                Icon::new(Lucide::Image)
             }
         };
+        let mut icon = icon.text_color(muted);
+        if let Some(pr) = &item.pull_request {
+            let (word, state, color) = state_shown(pr.state, cx.theme());
+            icon = Icon::new(state).text_color(color);
+            place = place.map(|place| format!("{place} · {word}"));
+        }
         // Its pull request's state says more than the sentence.
         let around = item.pull_request.is_none().then_some(around);
         let under: Vec<String> = [place, around]
@@ -355,7 +338,7 @@ impl SharedSurface {
             .filter(|part| !part.is_empty())
             .collect();
         let under = SharedString::from(under.join(" · "));
-        let id = item.id();
+        let id = SharedString::from(item.id());
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -484,9 +467,9 @@ impl SharedSurface {
         action.when(self.shows_action(item), OnReach::newest)
     }
 
-    fn render_more(&self, day: NaiveDate, fold: Disclosure, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_more(&self, day: NaiveDate, fold: Fold, cx: &Context<'_, Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let chevron = if fold.is_open() {
+        let chevron = if fold == Fold::Open {
             Lucide::ChevronDown
         } else {
             Lucide::ChevronRight
@@ -579,5 +562,5 @@ fn day_heading(above: Above, day: NaiveDate, cx: &App) -> Div {
         .line_height(rems(1.))
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
-        .child(time::day_name(day, Local::now().date_naive()))
+        .child(day_name(day, Local::now().date_naive()))
 }

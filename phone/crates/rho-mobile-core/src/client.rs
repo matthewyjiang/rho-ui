@@ -11,6 +11,7 @@ mod events;
 pub(crate) mod icons;
 pub(crate) mod reactions;
 pub(crate) mod settings;
+mod shared;
 pub(crate) mod terminal;
 pub(crate) mod upload;
 

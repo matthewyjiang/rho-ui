@@ -308,18 +308,6 @@ pub(crate) fn is_loopback(url: &str) -> bool {
     }
 }
 
-/// The host and port of web page `url`, to name it by.
-pub(crate) fn host_of(url: &str) -> String {
-    let Ok(parsed) = Url::parse(url) else {
-        return url.to_owned();
-    };
-    let host = parsed.host_str().unwrap_or_default();
-    match parsed.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    }
-}
-
 /// What a session does with a pick.
 pub(crate) type PickHandler = Rc<dyn Fn(Pick, &mut Window, &mut App)>;
 

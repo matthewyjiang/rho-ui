@@ -34,6 +34,7 @@ mod saved;
 mod search;
 mod session;
 mod settings;
+mod shared;
 mod terminal;
 mod transcript;
 

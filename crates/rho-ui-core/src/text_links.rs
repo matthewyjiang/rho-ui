@@ -382,6 +382,18 @@ fn decoded(value: &str) -> String {
         })
 }
 
+/// The host and port of web page `url`, to name it by.
+pub fn host_of(url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

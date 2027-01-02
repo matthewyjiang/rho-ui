@@ -3973,7 +3973,7 @@ impl SessionView {
             Pick::Panel(request) => cx.emit(SessionEvent::Panel(request)),
             Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
             Pick::Elsewhere { url, panel } => {
-                let host = link_menu::host_of(&url);
+                let host = rho_ui_core::text_links::host_of(&url);
                 let label = self.machines.read(cx).label(&self.cwd.machine);
                 let says = format!("{host} is on {label}, not on this computer.");
                 let mut notice =

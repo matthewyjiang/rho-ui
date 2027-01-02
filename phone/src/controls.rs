@@ -307,7 +307,13 @@ pub(crate) fn segments<T: Copy + PartialEq + 'static>(
 pub(crate) const SHEET_TOP: Points = px(12.);
 
 pub(crate) fn sheet_title_height() -> Points {
-    px(52.).max(px(24.) * font_scale())
+    px(24.) * font_scale() + sheet_title_pad() * 2.
+}
+
+/// The room over and under a sheet's title, however many lines it takes. It
+/// grows with the words, up to where they need the sheet for themselves.
+fn sheet_title_pad() -> Points {
+    px(14.) * font_scale().clamp(1., 1.6)
 }
 
 /// The shape of every sheet from the bottom, under its grabber.
@@ -353,6 +359,7 @@ pub(crate) fn sheet_title_row() -> View {
 pub(crate) fn sheet_title(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .flex_1()
+        .py(sheet_title_pad)
         .text_size(px(18.))
         .line_height(px(24.))
         .font_weight(FontWeight::SEMIBOLD)
