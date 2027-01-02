@@ -1137,8 +1137,10 @@ def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machin
     # the rest of the text.
     page.wait("the updater's line", lambda: page.find("Downloading rho"))
     daemon.finish_update()
-    page.click("updates-close")
+    # First, as the dialog still changes until then, and a click on Close
+    # could miss it.
     page.wait("nothing more to update", lambda: not page.find("updates-entry"))
+    page.click("updates-close")
     page.click("session-local-tally")
     page.wait("the session", lambda: page.says("Done."))
     assert daemon.updates() == 1
