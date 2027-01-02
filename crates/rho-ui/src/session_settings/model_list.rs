@@ -1460,10 +1460,10 @@ impl ModelList {
         })
     }
 
-    /// How many rows there are, whatever a search or a fold leaves, and room
-    /// for what the list says with none.
+    /// How many rows there are, whatever a search or a fold leaves, or more
+    /// where what the list says with none takes more.
     pub(super) fn all_rows(&self) -> usize {
-        self.whole.max(self.empty_rows())
+        self.whole.max(self.shown_rows())
     }
 
     /// How many rows what an empty list says takes.
