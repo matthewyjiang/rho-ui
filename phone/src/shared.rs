@@ -685,8 +685,18 @@ mod tests {
         }
         app.wait_for("label:Draft 3")?;
         app.wait_for("label:Draft 1")?;
+        // The chat behind the sheet follows its end, far below the message.
+        // The list keeps rows out of view, so only their place tells.
+        let in_view = |screen: &nsh_testing::Screen| {
+            let message = screen.layout("text:The plan: Route notes");
+            message
+                .is_ok_and(|it| it.is_some_and(|it| it.bounds.top() >= nsh_core::prelude::px(0.)))
+        };
+        let limit = std::time::Duration::from_secs(5);
+        desk.post("atlas", &"A line of the plan.\n\n".repeat(60));
+        app.wait_until("the message to leave", limit, |screen| !in_view(screen))?;
         choose(&mut app, "Pull requests")?;
-        app.wait_for_gone("label:Route notes", std::time::Duration::from_secs(5))?;
+        app.wait_for_gone("label:Route notes", limit)?;
         app.type_text("id:shared-query", "route")?;
         app.wait_for("text:No matches")?;
         choose(&mut app, "Links")?;
@@ -694,6 +704,7 @@ mod tests {
         app.long_press("label:Route notes")?;
         app.wait_for("label:Copy link")?;
         app.press("label:Show in chat")?;
-        app.wait_for_gone("id:shared-list", std::time::Duration::from_secs(5))
+        app.wait_for_gone("id:shared-list", limit)?;
+        app.wait_until("the message to come", limit, in_view)
     }
 }
