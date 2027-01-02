@@ -43,7 +43,7 @@
   "crates/rho-ui/src/settings_sync.rs": 1063,
   "crates/rho-ui/src/settings_view.rs": 1295,
   "crates/rho-ui/src/settings_view/machines.rs": 1253,
-  "crates/rho-ui/src/settings_view/machines/graph.rs": 1169,
+  "crates/rho-ui/src/settings_view/machines/graph.rs": 1140,
   "crates/rho-ui/src/settings_view/rho.rs": 1372,
   "crates/rho-ui/src/settings_view/shared_setup.rs": 1167,
   "crates/rho-ui/src/shared_changes.rs": 1582,
