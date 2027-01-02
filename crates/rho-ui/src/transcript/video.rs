@@ -7,6 +7,7 @@ mod bar;
 mod player;
 #[cfg(not(target_family = "wasm"))]
 mod player;
+mod window;
 
 use futures::{
     channel::oneshot,
@@ -25,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
+    div, point, AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
@@ -43,7 +44,7 @@ use super::{find::CLEAR, scroll::Scroll, video_block};
 use crate::{
     design::space,
     folders::NoHost,
-    link_menu,
+    lightbox, link_menu,
     machines::Place,
     path_links::PathLinks,
     pictures::{PictureRead, Pictures},
@@ -138,7 +139,11 @@ impl Source {
                 return viewer;
             }
             viewers.retain(|_, viewer| viewer.upgrade().is_some());
-            let viewer = cx.new(|cx| Viewer::new(self, &block, entry, pictures, cx));
+            let place = Room::Message {
+                entry,
+                pictures: pictures.clone(),
+            };
+            let viewer = cx.new(|cx| Viewer::new(self, block.path.clone(), place, cx));
             viewers.insert(block, viewer.downgrade());
             viewer
         })
@@ -181,7 +186,11 @@ impl super::Transcript {
         self.videos.viewers.update(cx, |Viewers(viewers), cx| {
             for viewer in viewers.values() {
                 // One no longer drawn has no row to measure.
-                let _ = viewer.update(cx, |viewer, _| viewer.entry += added);
+                let _ = viewer.update(cx, |viewer, _| {
+                    if let Room::Message { entry, .. } = &mut viewer.room {
+                        *entry += added;
+                    }
+                });
             }
         });
     }
@@ -294,10 +303,27 @@ impl Failure {
     }
 }
 
+/// Where a viewer draws its video.
+enum Room {
+    /// In message `entry`, whose row `pictures` has measured again.
+    Message {
+        entry: usize,
+        pictures: Entity<Pictures>,
+    },
+    /// In a dialog over the window ([`window`]).
+    Window,
+}
+
+/// Whether another clip was stopped for the one that opens.
+#[derive(Clone, Copy)]
+enum After {
+    Nothing,
+    Stopped,
+}
+
 struct Viewer {
     source: Source,
-    pictures: Entity<Pictures>,
-    entry: usize,
+    room: Room,
     path: SharedString,
     state: State,
     binding: Binding,
@@ -310,13 +336,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(
-        source: &Source,
-        block: &Block,
-        entry: usize,
-        pictures: &Entity<Pictures>,
-        cx: &mut Context<'_, Self>,
-    ) -> Self {
+    fn new(source: &Source, path: SharedString, room: Room, cx: &mut Context<'_, Self>) -> Self {
         let subscription = cx.observe(&source.binding, |view: &mut Self, _, cx| {
             if matches!(view.state, State::Opening(_) | State::Showing(..)) {
                 view.valid(view.generation, cx);
@@ -326,9 +346,8 @@ impl Viewer {
             .detach();
         Self {
             source: source.clone(),
-            entry,
-            pictures: pictures.clone(),
-            path: block.path.clone(),
+            room,
+            path,
             binding: *source.binding.read(cx),
             state: State::Ready,
             _binding: subscription,
@@ -339,8 +358,9 @@ impl Viewer {
     }
 
     fn resize(&self, cx: &mut Context<'_, Self>) {
-        self.pictures
-            .update(cx, |_, cx| cx.emit(PictureRead { entry: self.entry }));
+        if let Room::Message { entry, pictures } = &self.room {
+            pictures.update(cx, |_, cx| cx.emit(PictureRead { entry: *entry }));
+        }
         cx.notify();
     }
 
@@ -413,11 +433,23 @@ impl Viewer {
         false
     }
 
-    fn open(&mut self, w: &Window, cx: &mut Context<'_, Self>) {
+    /// The most pixels of the screen a picture has, either way.
+    fn side(&self, w: &Window, cx: &App) -> usize {
+        let side = match self.room {
+            Room::Message { .. } => bar::SIDE.to_pixels(w.rem_size()),
+            Room::Window => {
+                let stage = lightbox::stage_size(w, cx);
+                stage.width.max(stage.height)
+            }
+        };
+        bar::pixels(side, w)
+    }
+
+    fn open(&mut self, after: After, w: &Window, cx: &mut Context<'_, Self>) {
         if !matches!(self.state, State::Ready) || !self.valid(self.generation, cx) {
             return;
         }
-        let claim = match player::claim() {
+        let claim = match player::claim(after) {
             Ok(claim) => claim,
             Err(why) => {
                 self.fail(why, cx);
@@ -432,10 +464,12 @@ impl Viewer {
         };
         let (cancel, stop) = oneshot::channel();
         self.state = State::Opening(cancel);
-        self.source.coming.store(true, Ordering::Relaxed);
+        if matches!(self.room, Room::Message { .. }) {
+            self.source.coming.store(true, Ordering::Relaxed);
+        }
         self.resize(cx);
         let generation = self.generation;
-        let side = bar::side(w);
+        let side = self.side(w, cx);
         cx.spawn_in(w, async move |this, cx| {
             let load = player::load(claim, file, side, cx.background_executor());
             let Either::Right((loaded, _)) = select(stop, Box::pin(load)).await else {
@@ -483,7 +517,7 @@ impl Viewer {
                 .label(format!("Play {file}"))
                 .accessibility_label(format!("Play {name}"))
                 .tooltip(name)
-                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.open(After::Nothing, w, cx))),
         )
     }
 }
@@ -496,6 +530,129 @@ fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
         .accessibility_label(label)
 }
 
+impl Viewer {
+    /// Stops it, as its Close button does. A click leaves the keyboard where
+    /// it was.
+    fn close_button(&self, cx: &Context<'_, Self>) -> Button {
+        button("video-close", "Close", Lucide::Close)
+            .track_focus(&self.close)
+            .on_click(cx.listener(|this, _, w, cx| {
+                // It goes now, and Play comes.
+                if this.close.is_focused(w) {
+                    this.toggle.focus(w, cx);
+                }
+                this.retire(cx);
+                this.resize(cx);
+            }))
+    }
+
+    /// Why it doesn't play, and what else can.
+    fn failure(&self, name: SharedString, close: Option<Button>, cx: &App) -> AnyElement {
+        let State::Failed(reason) = &self.state else {
+            return div().into_any_element();
+        };
+        let (id, why) = reason.description();
+        let elsewhere = reason.leaves_the_file().then(|| {
+            let links = self.source.links.clone();
+            let (label, icon, act) = link_menu::open_video(links.read(cx), &self.path, cx);
+            Button::new("video-open")
+                .outline()
+                .small()
+                .icon(Icon::new(icon))
+                .label(label)
+                .on_click(move |_, w, cx| link_menu::act(act.clone(), &links, w, cx))
+        });
+        h_flex()
+            .id("video-error")
+            .aria_label(why.clone())
+            .test_support()
+            .w_full()
+            .gap(space::SIBLING)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .child(name)
+                    .child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(why),
+                    )
+                    .children(elsewhere.map(|open| h_flex().pt(space::PART).child(open))),
+            )
+            .children(close)
+            .into_any_element()
+    }
+
+    /// The video in its message.
+    fn in_message(&mut self, w: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let machine = self.source.place.machine.as_str();
+        let name = SharedString::from(format!("{} · {machine}", self.path));
+        let close = self.close_button(cx);
+        let stack = v_flex().w_full().gap(space::PART).my_1();
+        let side = self.side(w, cx);
+        let body = match &mut self.state {
+            State::Ready => return stack.child(self.play(name, cx)).into_any_element(),
+            State::Failed(_) => self.failure(name, Some(close), cx),
+            State::Opening(_) => h_flex()
+                .gap(space::SIBLING)
+                .child(Spinner::new().small())
+                .child(close)
+                .into_any_element(),
+            State::Showing(player, track) => match player.show(self.generation, side, w, cx) {
+                Ok(now) => {
+                    let bar = bar::draw(
+                        &now,
+                        track,
+                        Some(close),
+                        &self.toggle,
+                        self.generation,
+                        w,
+                        cx,
+                    );
+                    v_flex()
+                        .w_full()
+                        .gap(space::PART)
+                        .child(
+                            div()
+                                .id("video-frame")
+                                .test_support()
+                                .w_full()
+                                .aspect_ratio(now.ratio)
+                                .max_h(bar::SIDE)
+                                .child(now.picture),
+                        )
+                        .child(bar)
+                        .on_prepaint(cx.processor(Self::drawn))
+                        .into_any_element()
+                }
+                Err(why) => {
+                    self.fail(why, cx);
+                    div().into_any_element()
+                }
+            },
+        };
+        stack
+            .items_center()
+            .child(
+                v_flex()
+                    .when(self.holds_toggle(w), |body| body.track_focus(&self.toggle))
+                    .w(bar::SIDE)
+                    .max_w_full()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// Whether what it draws stands for its toggle, which has the keyboard.
+    fn holds_toggle(&self, w: &Window) -> bool {
+        matches!(self.state, State::Opening(_) | State::Failed(_)) && self.toggle.is_focused(w)
+    }
+}
+
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if matches!(self.state, State::Opening(_) | State::Showing(..)) && !self.connected(cx) {
@@ -504,94 +661,9 @@ impl Render for Viewer {
                 cx,
             );
         }
-        let machine = self.source.place.machine.as_str();
-        let name = SharedString::from(format!("{} · {machine}", self.path));
-        let close = button("video-close", "Close", Lucide::Close)
-            .track_focus(&self.close)
-            .on_click(cx.listener(|this, _, w, cx| {
-                // It goes now, and Play comes. A click leaves the keyboard
-                // where it was.
-                if this.close.is_focused(w) {
-                    this.toggle.focus(w, cx);
-                }
-                this.retire(cx);
-                this.resize(cx);
-            }));
-        let stack = v_flex().w_full().gap(space::PART).my_1();
-        let body = match &mut self.state {
-            State::Ready => return stack.child(self.play(name, cx)).into_any_element(),
-            State::Opening(_) => h_flex()
-                .gap(space::SIBLING)
-                .child(Spinner::new().small())
-                .child(close)
-                .into_any_element(),
-            State::Failed(reason) => {
-                let (id, why) = reason.description();
-                let elsewhere = reason.leaves_the_file().then(|| {
-                    let links = self.source.links.clone();
-                    let (label, icon, act) = link_menu::open_video(links.read(cx), &self.path, cx);
-                    Button::new("video-open")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(icon))
-                        .label(label)
-                        .on_click(move |_, w, cx| link_menu::act(act.clone(), &links, w, cx))
-                });
-                h_flex()
-                    .id("video-error")
-                    .aria_label(why.clone())
-                    .test_support()
-                    .w_full()
-                    .gap(space::SIBLING)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .child(name)
-                            .child(
-                                div()
-                                    .id(id)
-                                    .test_support()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(why),
-                            )
-                            .children(elsewhere.map(|open| h_flex().pt(space::PART).child(open))),
-                    )
-                    .child(close)
-                    .into_any_element()
-            }
-            State::Showing(player, track) => match player.show(self.generation, w, cx) {
-                Ok(now) => div()
-                    .w_full()
-                    .child(bar::draw(
-                        now,
-                        track,
-                        close,
-                        &self.toggle,
-                        self.generation,
-                        w,
-                        cx,
-                    ))
-                    .on_prepaint(cx.processor(Self::drawn))
-                    .into_any_element(),
-                Err(why) => {
-                    self.fail(why, cx);
-                    div().into_any_element()
-                }
-            },
-        };
-        let held =
-            matches!(self.state, State::Opening(_) | State::Failed(_)) && self.toggle.is_focused(w);
-        stack
-            .items_center()
-            .child(
-                v_flex()
-                    .when(held, |body| body.track_focus(&self.toggle))
-                    .w(bar::SIDE)
-                    .max_w_full()
-                    .child(body),
-            )
-            .into_any_element()
+        match self.room {
+            Room::Message { .. } => self.in_message(w, cx),
+            Room::Window => self.in_window(w, cx),
+        }
     }
 }

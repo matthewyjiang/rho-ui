@@ -23,9 +23,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
-    ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point,
-    Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
+    ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels,
+    Point, Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
     StyledImage as _, Task, Window,
 };
 
@@ -65,8 +65,8 @@ const WHEEL_STEP: f32 = 1.2;
 
 /// The dialog's padding, and the room its close button takes at the top
 /// right, in rems.
-const PAD_REMS: f32 = 1.;
-const CLOSE_ROOM_REMS: f32 = 3.;
+pub(crate) const PAD_REMS: f32 = 1.;
+pub(crate) const CLOSE_ROOM_REMS: f32 = 3.;
 
 /// What the lightbox shows.
 #[derive(Clone)]
@@ -104,12 +104,24 @@ pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window,
         return;
     }
     let view = cx.new(|cx| Lightbox::new(picture, caption, window, cx));
+    let focus = view.read(cx).focus.clone();
+    hold(view, focus, window, cx);
+}
+
+/// Opens the dialog the lightbox is in with `view`, which has a stage of
+/// [`stage_size`] in a padding of [`PAD_REMS`], and gives `focus` the
+/// keyboard.
+pub(crate) fn hold<V: Render>(
+    view: Entity<V>,
+    focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let first = Cell::new(true);
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         // The view takes the keys, once: the dialog's own Escape still
         // reaches the dialog, which holds the view.
         if first.replace(false) {
-            let focus = view.read(cx).focus.clone();
             focus.focus(window, cx);
         }
         let stage = stage_size(window, cx);
@@ -126,7 +138,7 @@ pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window,
 
 /// The stage's size in `window`: its share of it, no larger than leaves
 /// the rest of the dialog room within the margins Kit keeps around one.
-fn stage_size(window: &Window, cx: &App) -> Size<Pixels> {
+pub(crate) fn stage_size(window: &Window, cx: &App) -> Size<Pixels> {
     let viewport = window.viewport_size();
     let margin = cx.theme().spacing_tokens().lg;
     let around =

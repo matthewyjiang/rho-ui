@@ -222,14 +222,16 @@ impl SharedSurface {
     fn render_tile(&mut self, item: &Item, cx: &mut Context<'_, Self>) -> AnyElement {
         let name = SharedString::from(item.name());
         let muted = cx.theme().muted_foreground;
-        let (shown, why) = match (self.picture(item, cx), &item.shared.what) {
+        let load = self.picture(item, cx);
+        let is_read = matches!(load, Some(Load::Read(_)));
+        let (shown, why) = match (load, &item.shared.what) {
             (Some(Load::Read(preview)), what) => {
                 let shape = Shape {
                     fit: ObjectFit::Cover,
                     radius: cx.theme().radius,
                 };
-                let image = if let Shared::Picture { src } = what {
-                    self.slot(src).image(&preview, shape).into_any_element()
+                let image = if let Shared::Picture { src: path } | Shared::Video { path } = what {
+                    self.slot(path).image(&preview, shape).into_any_element()
                 } else {
                     let image = preview.image();
                     decoded::near(move |_, _| {
@@ -240,14 +242,18 @@ impl SharedSurface {
                 };
                 (Some(image), None)
             }
+            // It may play all the same, or the click says why not.
+            (Some(Load::Failed(_) | Load::Unread(_)), Shared::Video { .. }) => {
+                (Some(glyph(Lucide::Film)), None)
+            }
             (Some(Load::Failed(why)), _) => (Some(glyph(Lucide::ImageOff)), Some(why)),
             (Some(Load::Unread(why)), _) => {
                 let why = format!("{why} Click to retry.");
                 (Some(glyph(Lucide::ImageOff)), Some(why.into()))
             }
-            (Some(Load::Reading | Load::Held(_)), _) => (None, None),
-            (None, _) => (Some(glyph(Lucide::Film)), None),
+            (Some(Load::Reading | Load::Held(_)) | None, _) => (None, None),
         };
+        let plays = matches!(item.shared.what, Shared::Video { .. }) && is_read;
         // A white screenshot has no edge of its own on a white page.
         let edge = div()
             .absolute()
@@ -264,6 +270,7 @@ impl SharedSurface {
             .bg(cx.theme().secondary)
             .text_color(muted)
             .children(shown)
+            .children(plays.then(|| play_mark(cx)))
             .child(edge);
         let id = item.id();
         // Kit has no grid of pictures that the keyboard walks: each is one
@@ -469,6 +476,25 @@ fn glyph(icon: Lucide) -> AnyElement {
         .size_full()
         .justify_center()
         .child(Icon::new(icon).large())
+        .into_any_element()
+}
+
+/// Says that the picture is a video's: on any picture, so in its own colors.
+fn play_mark(cx: &App) -> AnyElement {
+    let mark = h_flex()
+        .id("shared-plays")
+        .test_support()
+        .size(rems(1.75))
+        .justify_center()
+        .rounded_full()
+        .bg(cx.theme().background.opacity(0.8))
+        .text_color(cx.theme().foreground)
+        .child(Icon::new(Lucide::Play).small());
+    h_flex()
+        .absolute()
+        .inset_0()
+        .justify_center()
+        .child(mark)
         .into_any_element()
 }
 

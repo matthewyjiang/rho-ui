@@ -19,12 +19,15 @@
 //! table cells.
 
 mod comparison;
+mod read;
+pub(crate) mod still;
 
 pub(crate) use comparison::Comparison;
+use read::{is_video, read_file, read_video};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -45,7 +48,7 @@ use gpui_kit::{
 
 use rho_ui_core::{
     text_links::{self, file_path, percent_decoded, scheme, TextPicture},
-    ForgeFetchError, Host, HostFile,
+    ForgeFetchError, Host,
 };
 
 use crate::decoded::Shape;
@@ -53,7 +56,7 @@ use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::{ImagePreview, IN_PAGE},
     decoded,
-    folders::{self, NoHost, ReadError},
+    folders::NoHost,
     lightbox,
     machines::{MachineId, Place},
     workspaces::Workspaces,
@@ -115,6 +118,8 @@ pub(crate) struct Pictures {
 enum Job {
     /// From a file, from this folder when relative.
     File(PathBuf),
+    /// The same, or a video's first picture.
+    Shared(PathBuf),
     /// From the web, for this forge, decoded up to this many bytes.
     Web(Site, u64),
 }
@@ -123,6 +128,8 @@ enum Job {
 enum Source {
     /// Files in a session's folder, on its machine.
     Files(Place),
+    /// Those, and its videos, each by its first picture.
+    Shared(Place),
     /// The web, fetched on its machine.
     Web(Web),
 }
@@ -193,6 +200,12 @@ impl Pictures {
     /// Pictures from files in `place`, a session's folder.
     pub(crate) fn files(place: Place, workspaces: Entity<Workspaces>) -> Self {
         Self::new(Source::Files(place), workspaces)
+    }
+
+    /// Pictures from files in `place`, and the first pictures of the videos
+    /// there.
+    pub(crate) fn shared(place: Place, workspaces: Entity<Workspaces>) -> Self {
+        Self::new(Source::Shared(place), workspaces)
     }
 
     /// Pictures from the web. They wait for [`Self::set_site`].
@@ -277,7 +290,7 @@ impl Pictures {
             return load.clone();
         }
         let located = match &mut self.source {
-            Source::Files(_) => file_path(src),
+            Source::Files(_) | Source::Shared(_) => file_path(src),
             // Asked for again once it is.
             Source::Web(Web { site: None, .. }) => return Load::Reading,
             Source::Web(web) => web.admit(&key, src),
@@ -344,7 +357,7 @@ impl Pictures {
         };
         let why = "Its image data doesn't decode.".into();
         *load = match &mut self.source {
-            Source::Files(_) => Load::Failed(why),
+            Source::Files(_) | Source::Shared(_) => Load::Failed(why),
             Source::Web(web) => {
                 // What `fetch` counted: a still, as a GIF with no frame
                 // that decodes was never read.
@@ -424,6 +437,7 @@ impl Pictures {
         }
         let (machine, job) = match &self.source {
             Source::Files(place) => (&place.machine, Job::File(place.path.clone())),
+            Source::Shared(place) => (&place.machine, Job::Shared(place.path.clone())),
             Source::Web(web) => match &web.site {
                 Some(site) => (
                     &site.machine,
@@ -446,7 +460,12 @@ impl Pictures {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let load = match job {
-                Job::File(folder) => (read_file(host, &folder, &at, &executor).await, Some(0)),
+                Job::Shared(folder) if is_video(&at) => {
+                    (read_video(host, &folder, &at, &executor).await, Some(0))
+                }
+                Job::File(folder) | Job::Shared(folder) => {
+                    (read_file(host, &folder, &at, &executor).await, Some(0))
+                }
                 Job::Web(site, most) => fetch(host, &at, &site, most, &executor).await,
             };
             let _ = this.update(cx, |this, cx| {
@@ -480,25 +499,6 @@ impl Pictures {
             });
         })
         .detach();
-    }
-}
-
-/// The picture in the file at `path`, from `folder` when relative, read
-/// through `host`.
-async fn read_file(
-    host: Result<Host, NoHost>,
-    folder: &Path,
-    path: &str,
-    executor: &BackgroundExecutor,
-) -> Load {
-    match folders::read_file(host, folder, path, FILE_LIMIT).await {
-        Ok(HostFile::Bytes(bytes)) => preview(bytes, path, executor).await,
-        Ok(HostFile::TooLarge) => {
-            Load::Failed(format!("It's over {} MiB.", FILE_LIMIT >> 20).into())
-        }
-        Ok(HostFile::Gone) => Load::Unread("There's no file there.".into()),
-        Err(why @ ReadError::NoHost(NoHost::Older { .. })) => Load::Failed(why.to_string().into()),
-        Err(why) => Load::Unread(why.to_string().into()),
     }
 }
 
@@ -594,18 +594,6 @@ fn count_frames(bytes: &[u8], most: usize) -> usize {
     } else {
         1
     }
-}
-
-/// `bytes`, of the file at `path`, read as the image they are, off the UI
-/// thread.
-async fn preview(bytes: Vec<u8>, path: &str, executor: &BackgroundExecutor) -> Load {
-    executor
-        .spawn(async move { ImagePreview::from_file(bytes) })
-        .await
-        .map_or_else(
-            |why| Load::Failed(why.into()),
-            |preview| Load::Read(preview.named(path)),
-        )
 }
 
 impl Web {

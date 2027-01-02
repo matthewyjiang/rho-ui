@@ -1,5 +1,7 @@
 //! The Shared tab: what was sent in a chat.
 
+use std::time::Duration;
+
 use gpui_kit::{test::TestWindowExt as _, SharedString};
 use rho_ui_core::{
     fake_daemon::{Answers, Delivered, FakeDaemon, HistoryPages, Script},
@@ -8,7 +10,7 @@ use rho_ui_core::{
 
 use super::{
     bot::{open_chat_from, open_page},
-    click_menu_item, is_usable, is_visible, keep, scale_window, shots, Harness, Projects,
+    click_menu_item, is_usable, is_visible, keep, scale_window, shots, video, Harness, Projects,
 };
 
 const BLUE: [u8; 4] = [59, 130, 246, 255];
@@ -43,6 +45,8 @@ fn open_shared(name: &'static str) -> (tempfile::TempDir, Harness) {
         let bytes = crate::attachments::png(width, height, color);
         std::fs::write(home.join("bot").join(name), bytes).expect("write the picture");
     }
+    std::fs::create_dir(home.join("bot/clips")).expect("make the clips' folder");
+    std::fs::write(home.join("bot/clips/move-rows.mp4"), video::BARS).expect("write the clip");
     let ui = open_page(name);
     ui.fake().set_rho_home(&home);
     let (mut ui, id) = open_chat_from(ui);
@@ -148,6 +152,36 @@ fn the_keyboard_opens_what_was_shared() {
         copied.and_then(|item| item.text()).as_deref(),
         Some("http://100.75.19.168:8790/guard")
     );
+}
+
+/// A video shows its first picture, and plays over the window, also while it
+/// plays in its message: there is one player, which the message gives up.
+#[test]
+fn a_shared_video_plays_over_the_window() {
+    let _turn = video::turn();
+    video::start_decoder();
+    let (_dir, mut ui) = open_shared("shared-tab-video");
+    ui.click("video-play");
+    video::wait_playback(&mut ui);
+    if video::unavailable(&mut ui) {
+        return;
+    }
+    ui.wait_until("its first picture", |window, _, _| {
+        is_visible(window, "shared-plays")
+    });
+    ui.settle();
+    ui.click("shared-video-clips/move-rows.mp4");
+    ui.wait_until("the video, large", |window, _, _| {
+        is_visible(window, "video-window")
+            && is_visible(window, "video-frame")
+            && !is_visible(window, "video-close")
+    });
+    video::pause_or_end(&mut ui);
+    ui.settle();
+    shots(&mut ui, "open");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    video::released(&mut ui);
 }
 
 /// A long chat opens at its newest part: the tab reads on by itself to what

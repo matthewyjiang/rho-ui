@@ -47,6 +47,37 @@ thread_local! {
     static OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Holds [`OPEN`].
+struct Claim;
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        OPEN.set(false);
+    }
+}
+
+/// The first picture of the MP4 `bytes`, at most `side` pixels either way. It
+/// starts without its sound for that, as an iPhone loads no picture of a video
+/// that stands.
+///
+/// # Errors
+///
+/// Says why if the browser can't play it.
+pub(crate) async fn still(bytes: &[u8], side: u16) -> Result<Arc<RenderImage>, Refused> {
+    let (mut video, _) = Video::make(None).map_err(|why| format(&why))?;
+    video.element.set_muted(true);
+    let file = Parts::default();
+    file.push(bytes)?;
+    video.open(file).await?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picture is sized in its own pixels"
+    )]
+    let room = gpui_kit::px(f32::from(side));
+    let picture = video.picture(gpui_kit::size(room, room), 1.);
+    picture.ok_or(Refused::Format)
+}
+
 /// Why the browser doesn't play a video.
 #[derive(Clone, Copy)]
 pub(crate) enum Refused {
@@ -91,6 +122,8 @@ impl Parts {
 }
 
 pub(crate) struct Video {
+    /// `None` for one that only gives a [`still`].
+    _claim: Option<Claim>,
     element: Pictures,
     /// Of the file, once it came.
     address: Option<String>,
@@ -113,13 +146,10 @@ impl Video {
         if OPEN.replace(true) {
             return Err(Refused::Busy);
         }
-        Self::make().map_err(|why| {
-            OPEN.set(false);
-            format(&why)
-        })
+        Self::make(Some(Claim)).map_err(|why| format(&why))
     }
 
-    fn make() -> Result<(Self, mpsc::Receiver<()>), JsValue> {
+    fn make(claim: Option<Claim>) -> Result<(Self, mpsc::Receiver<()>), JsValue> {
         let document = document().ok_or("no document")?;
         // Without `willReadFrequently`, which Chromium's console asks for: it
         // has the processor scale each picture. On a graphics card a 1080p
@@ -131,6 +161,7 @@ impl Video {
         let (mut tell, heard) = mpsc::channel(0);
         let stale = Rc::<Cell<bool>>::default();
         let video = Self {
+            _claim: claim,
             element: document.create_element("video")?.unchecked_into(),
             address: None,
             canvas: canvas.unchecked_into(),
@@ -342,7 +373,6 @@ impl Drop for Video {
         if let Some(address) = &self.address {
             let _ = Url::revoke_object_url(address);
         }
-        OPEN.set(false);
     }
 }
 

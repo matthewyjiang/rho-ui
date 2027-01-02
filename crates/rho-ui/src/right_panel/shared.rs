@@ -142,7 +142,7 @@ impl SharedSurface {
         links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let pictures = cx.new(|_| Pictures::files(place, workspaces));
+        let pictures = cx.new(|_| Pictures::shared(place, workspaces));
         let events = [
             cx.subscribe(&pictures, |_, _, _: &crate::pictures::PictureRead, cx| {
                 cx.notify();
@@ -394,10 +394,13 @@ impl SharedSurface {
         load
     }
 
-    /// How the picture `item` is stands; `None` for anything else.
+    /// How the picture `item` is, or a video's first one, stands; `None` for
+    /// anything else.
     fn picture(&mut self, item: &Item, cx: &mut Context<'_, Self>) -> Option<Load> {
         match &item.shared.what {
-            Shared::Picture { src } => Some(self.slot(src).load(cx)),
+            Shared::Picture { src: path } | Shared::Video { path } => {
+                Some(self.slot(path).load(cx))
+            }
             Shared::Pasted(pasted) => Some(self.pasted(&item.key, pasted, cx)),
             _ => None,
         }
@@ -412,6 +415,12 @@ impl SharedSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Shared::Video { path } = &item.shared.what {
+            if let Some(view) = self.links.view(cx) {
+                view.update(cx, |view, cx| view.show_video(path, window, cx));
+            }
+            return;
+        }
         if let Some(load) = self.picture(item, cx) {
             match load {
                 Load::Read(preview) => {
@@ -435,8 +444,7 @@ impl SharedSurface {
                 let url = SharedString::from(url.clone());
                 self.links.open(&url, event, window, cx);
             }
-            Shared::Video { path } => self.links.open_video(path, window, cx),
-            Shared::Picture { .. } | Shared::Pasted(_) => {}
+            Shared::Picture { .. } | Shared::Pasted(_) | Shared::Video { .. } => {}
         }
     }
 
@@ -449,7 +457,11 @@ impl SharedSurface {
         cx: &mut Context<'_, Self>,
     ) -> PopupMenu {
         let mut menu = menu;
-        if let Some(Load::Read(preview)) = self.picture(item, cx) {
+        let picture = match &item.shared.what {
+            Shared::Video { .. } => None,
+            _ => self.picture(item, cx),
+        };
+        if let Some(Load::Read(preview)) = picture {
             if let Some(copy) = CopyImage::new(&Picture::Image(preview), window, cx) {
                 menu = menu.item(copy.item());
             }
