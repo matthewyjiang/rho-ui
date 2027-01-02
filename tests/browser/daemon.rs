@@ -84,6 +84,14 @@ fn answer(fake: &FakeDaemon, folder: &Path, question: &str) -> Value {
             fake.release(Answers::SessionLists);
             Value::Null
         }
+        ["hold_extensions"] => {
+            fake.hold(Answers::ExtensionLists);
+            Value::Null
+        }
+        ["send_extensions"] => {
+            fake.release(Answers::ExtensionLists);
+            Value::Null
+        }
         // Has the machine keep a bot, as another client would.
         ["keep_bot"] => {
             fake.keep_bot(folder);

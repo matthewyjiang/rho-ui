@@ -1306,6 +1306,19 @@ def test_a_tap_on_a_hooks_timeout_brings_the_keyboard(page):
 
 
 @on_a_phone
+def test_a_late_extension_list_keeps_advanced_under_the_finger(page, daemon):
+    daemon.hold_extensions()
+    page.tap("toggle-sidebar")
+    page.tap("open-settings")
+    advanced = page.wait_still("Advanced", lambda: page.find("Advanced"))["box"]
+    daemon.send_extensions()
+    page.tap("Extensions")
+    page.wait("the extension list", lambda: page.find("extension-open-user/rtk"))
+    page.tap("settings-back")
+    assert page.wait_still("Advanced", lambda: page.find("Advanced"))["box"] == advanced
+
+
+@on_a_phone
 def test_a_setting_stays_above_a_phones_keyboard(page):
     """The page's canvas gets its new size after the app has drawn for it."""
     shown = advanced_number(page, "Questionnaire timeout")
