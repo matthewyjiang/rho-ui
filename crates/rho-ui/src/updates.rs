@@ -439,7 +439,7 @@ impl Updates {
                 (_, status) if together && Connection::of(status) == Connection::Outdated => {
                     RowState::Done
                 }
-                (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) => {
+                (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })) => {
                     let fix = OlderFix::of(id, machines, installs, cx);
                     RowState::Older { fix }
                 }

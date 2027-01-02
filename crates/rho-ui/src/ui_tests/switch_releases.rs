@@ -333,7 +333,8 @@ fn a_stable_daemon_too_old_for_a_beta_rho_ui_switches_to_it() {
     let (mut ui, _app_ends) = open("switch-older", dir.path(), local, &[], None);
     let here = MachineId::local();
     ui.wait_until("no restart to help", |_, cx, app| {
-        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::OlderRho)
+        app.machine_status(&MachineId::local(), cx)
+            == Some(MachineStatus::OlderRho { needs_beta: true })
     });
     open_updates(&mut ui);
     ui.wait_until("the switch in its row", |window, _, _| {
@@ -389,7 +390,7 @@ fn a_machine_back_on_stable_first_holds_no_restart() {
     ui.wait_until("the refusal", move |_, cx, app| {
         matches!(
             app.machine_status(&here, cx),
-            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)
+            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })
         )
     });
     app_ends.unbounded_send(Ok(())).expect("the install");

@@ -112,9 +112,9 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
                 version,
                 tasks: waiting_for,
             },
+            (_, Some(MachineStatus::OlderRho { needs_beta: true })) => Shown::NeedsBeta,
             (Some(Offer::InTerminal { command, .. }), _) => Shown::InTerminal { command },
-            (_, Some(MachineStatus::OlderRho)) if installs.needs_beta(machine) => Shown::NeedsBeta,
-            (_, Some(MachineStatus::OlderRho)) if !updates => Shown::Required,
+            (_, Some(MachineStatus::OlderRho { .. })) if !updates => Shown::Required,
             (_, Some(MachineStatus::Failed(failure)))
                 if matches!(failure.ssh, Some(rho_ui_core::SshFailure::Update(_))) =>
             {
@@ -139,7 +139,9 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
                 up_to_date: installs.newest(machine) == Some(version.as_ref()),
                 update: installs.offers_daemon_update(machine, cx),
             },
-            (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) if updates => {
+            (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. }))
+                if updates =>
+            {
                 Shown::Older {
                     update: installs.offers_daemon_update(machine, cx),
                 }

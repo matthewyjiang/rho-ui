@@ -23,7 +23,8 @@ impl Ui {
         };
         let machines = onboarding.machines.clone();
         let (connect, _) = machines.read(cx).connect_label(&self.machine);
-        let older = machines.read(cx).status(&self.machine) == Some(&MachineStatus::OlderRho);
+        let status = machines.read(cx).status(&self.machine);
+        let older = matches!(status, Some(MachineStatus::OlderRho { .. }));
         v_flex()
             .items_center()
             .gap(rems(1.25))

@@ -90,10 +90,10 @@ impl OlderFix {
         // An older daemon over a bridge updates rho itself.
         let update_out = matches!(installs.offer(id, cx), Some(Offer::Update { .. }))
             || installs.offers_daemon_update(id, cx);
-        if update_out {
-            Self::Update
-        } else if installs.needs_beta(id) {
+        if installs.needs_beta(id) {
             Self::Switch
+        } else if update_out {
+            Self::Update
         } else if machines.restarts_older(id) {
             Self::Restart
         } else {

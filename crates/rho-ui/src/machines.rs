@@ -42,6 +42,7 @@ pub(crate) mod held;
 mod joins;
 mod link_all;
 mod links;
+mod notes;
 mod page;
 mod presence;
 mod setup;
@@ -57,6 +58,7 @@ pub(crate) use end_key::{
 pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use link_all::{link_problem, listen_notes, Links, Peer, Step, Via};
+pub(crate) use notes::{unreachable_note, NEWER_DAEMON, OLDER_DAEMON, OLDER_RHO, STABLE_RHO};
 pub(crate) use page::PageServer;
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 pub(crate) use setup::{sign_ins, Copied, Phase, Setup, Setups, SignIn};
@@ -479,9 +481,13 @@ pub(crate) enum MachineStatus {
     OlderDaemon {
         cost: Option<RestartCost>,
     },
-    /// Its daemon still refused rho-ui after rho-ui restarted it: the Rho
-    /// installed there is older than rho-ui too, and must be updated.
-    OlderRho,
+    /// Its daemon refused rho-ui, and a restart wouldn't help, or didn't:
+    /// the Rho installed there is older than rho-ui too, and must be
+    /// updated.
+    OlderRho {
+        /// Only a switch to the beta helps, as its Stable has none newer.
+        needs_beta: bool,
+    },
     /// Its daemon refused rho-ui for speaking a newer protocol: rho-ui must
     /// be updated, or restarted if it was updated while it ran.
     NewerDaemon,
@@ -526,7 +532,7 @@ impl From<ConnectionFailure> for MachineStatus {
     fn from(failure: ConnectionFailure) -> Self {
         match failure {
             ConnectionFailure::OlderDaemon { cost } => Self::OlderDaemon { cost },
-            ConnectionFailure::OlderRho => Self::OlderRho,
+            ConnectionFailure::OlderRho => Self::OlderRho { needs_beta: false },
             ConnectionFailure::NewerDaemon => Self::NewerDaemon,
             ConnectionFailure::Refused(refusal) => Self::Refused(refusal),
             ConnectionFailure::NotBack(why) => Self::NotBack(why.into()),
@@ -559,7 +565,7 @@ impl Connection {
             Some(MachineStatus::Stopped) => Self::Stopped,
             Some(
                 MachineStatus::OlderDaemon { .. }
-                | MachineStatus::OlderRho
+                | MachineStatus::OlderRho { .. }
                 | MachineStatus::NewerDaemon,
             ) => Self::Outdated,
             Some(
@@ -905,50 +911,9 @@ pub(crate) struct Machines {
 
 impl EventEmitter<DaemonAction> for Machines {}
 
-/// What the views say of a daemon that refused rho-ui for its older
-/// protocol ([`MachineStatus::OlderDaemon`]).
-pub(crate) const OLDER_DAEMON: &str =
-    "Rho there is out of date. Restart it to use the installed version.";
-
-/// What the views say of a machine whose daemon still refused rho-ui after
-/// a restart ([`MachineStatus::OlderRho`]).
-pub(crate) const OLDER_RHO: &str = "Rho there is too old. Update it to connect.";
-
-/// What the views say of a daemon that refused rho-ui for its newer
-/// protocol ([`MachineStatus::NewerDaemon`]).
-pub(crate) const NEWER_DAEMON: &str =
-    "Rho there is newer than Rho UI. Update or restart Rho UI to connect.";
-
 /// Asks for `action`, which `machines` passes on; see [`DaemonAction`].
 pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut App) {
     machines.update(cx, |_, cx| cx.emit(action));
-}
-
-/// Why `machine`'s daemon can't be asked yet, in a line for the user;
-/// `None` once it is connected.
-pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Option<String> {
-    let label = machines.label(machine);
-    match machines.status(machine) {
-        None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
-        Some(MachineStatus::Offline(why) | MachineStatus::Failed(Failure { why, .. })) => {
-            Some(format!("Can't reach {label}: {why}"))
-        }
-        Some(MachineStatus::Refused(why)) => Some(format!("Can't reach {label}: {why}")),
-        Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
-            "Rho on {label} is older than Rho UI: restart it to connect"
-        )),
-        Some(MachineStatus::OlderRho) => Some(format!(
-            "Rho on {label} is older than Rho UI: update it there to connect"
-        )),
-        Some(MachineStatus::NewerDaemon) => Some(format!(
-            "Rho on {label} is newer than Rho UI: update Rho UI to connect"
-        )),
-        Some(MachineStatus::NotBack(why)) => {
-            Some(format!("Rho on {label} didn't come back: {why}"))
-        }
-        Some(MachineStatus::Stopped) => Some(format!("Rho on {label} is stopped")),
-        Some(MachineStatus::Ready { .. }) => None,
-    }
 }
 
 /// The machine whose keychain keeps the tokens, where it isn't this one: a
@@ -1013,7 +978,7 @@ impl Machines {
             MachineStatus::Connecting
             | MachineStatus::Ready { .. }
             | MachineStatus::OlderDaemon { .. }
-            | MachineStatus::OlderRho
+            | MachineStatus::OlderRho { .. }
             | MachineStatus::NewerDaemon
             | MachineStatus::Stopped => return None,
         };

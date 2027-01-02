@@ -5912,7 +5912,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     // Past the dialog's exit, so the next one is the only one.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the installed Rho found older too", |window, cx, app| {
-        app.machine_status(&local, cx) == Some(MachineStatus::OlderRho)
+        app.machine_status(&local, cx) == Some(MachineStatus::OlderRho { needs_beta: false })
             && is_visible(window, "update-connect-local")
             && !is_visible(window, "update-restart-older-local")
     });

@@ -429,7 +429,9 @@ impl SharedSetup {
             Some(MachineStatus::Connecting) if machines.said_outage(machine).is_none() => {
                 Reach::Loading
             }
-            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Reach::NeedsUpdate,
+            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. }) => {
+                Reach::NeedsUpdate
+            }
             Some(_) => Reach::Asleep(self.last.get(machine).cloned()),
         }
     }

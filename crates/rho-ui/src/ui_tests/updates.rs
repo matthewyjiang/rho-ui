@@ -656,7 +656,8 @@ fn a_machine_too_old_to_connect_shows_the_command_that_updates_it() {
     click_label(&mut ui, "Restart");
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the installed Rho found older too", |_, cx, app| {
-        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::OlderRho)
+        app.machine_status(&MachineId::local(), cx)
+            == Some(MachineStatus::OlderRho { needs_beta: false })
     });
     close_dialogs(&mut ui);
     open_settings(&mut ui);

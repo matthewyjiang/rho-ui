@@ -1,10 +1,43 @@
 //! What the last check of a machine's rho found, and what follows from it.
 
-use gpui_kit::Context;
+use gpui_kit::{Context, SharedString};
 use rho_ui_core::{RhoCheck, Update};
+use web_time::Instant;
 
-use super::{Installs, State};
+use super::{Change, Installs, CHECK_EVERY};
 use crate::machines::{fit, MachineId, MachineStatus};
+
+/// What is known of one machine's rho.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum State {
+    /// A check is under way, after `last`, none for the first: what that
+    /// found holds until this one ends.
+    Checking { last: Option<Box<State>> },
+    /// What the last check found, and when.
+    Checked { check: RhoCheck, at: Instant },
+    /// The check failed, as when ssh can't reach the machine, which its
+    /// connection says too; why, in the script's or ssh's words.
+    CheckFailed(SharedString),
+    /// `Change` is under way.
+    Changing(Change),
+    /// `change` failed; why, in rho's, the script's or ssh's words.
+    Failed { change: Change, why: SharedString },
+}
+
+/// Whether `state` needs no new check: one or a change is under way, or a
+/// check found rho within [`CHECK_EVERY`] and the daemon, if `running`,
+/// runs the version it found. A daemon on another version means rho
+/// changed since, as when the user updated it in a terminal.
+pub(super) fn is_fresh(state: Option<&State>, running: Option<&str>) -> bool {
+    match state {
+        Some(State::Checking { .. } | State::Changing(_)) => true,
+        Some(State::Checked {
+            check: RhoCheck::Installed { current, .. },
+            at,
+        }) => at.elapsed() < CHECK_EVERY && running.is_none_or(|running| running == current),
+        _ => false,
+    }
+}
 
 impl Installs {
     /// The rho installed on `machine` and what its update is, as the last
@@ -36,12 +69,12 @@ impl Installs {
     }
 
     /// Whether `machine`'s rho connects only once it is switched to the
-    /// beta, which this rho-ui is of: it runs the newest Stable.
+    /// beta, which this rho-ui is of: its Stable has none new enough.
     pub(crate) fn needs_beta(&self, machine: &MachineId) -> bool {
-        matches!(
-            self.found(machine),
-            Some((current, Update::UpToDate)) if fit::needs_beta(current)
-        )
+        let newest = self.newest(machine);
+        self.installed(machine)
+            .zip(newest)
+            .is_some_and(|(current, newest)| fit::needs_beta(current, newest))
     }
 
     /// Says of `machine`, whose daemon refused rho-ui for being older, that
@@ -51,11 +84,11 @@ impl Installs {
             return;
         }
         self.machines.update(cx, |machines, cx| {
-            if matches!(
+            let older = matches!(
                 machines.status(machine),
-                Some(MachineStatus::OlderDaemon { .. })
-            ) && machines.set_status(machine, MachineStatus::OlderRho)
-            {
+                Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho { .. })
+            );
+            if older && machines.set_status(machine, MachineStatus::OlderRho { needs_beta: true }) {
                 cx.notify();
             }
         });

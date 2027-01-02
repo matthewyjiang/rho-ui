@@ -29,13 +29,12 @@ pub(crate) fn is_enough(version: &str) -> bool {
     })
 }
 
-/// [`OLDER_RHO`](super::OLDER_RHO), where only a beta is new enough.
-pub(crate) const STABLE_RHO: &str = "Rho there is too old. Switch it to the 4.0 beta to connect.";
-
-/// Whether only a beta of Rho is as new as this rho-ui needs, where Rho
-/// `newest` is the newest its machine's releases have.
-pub(crate) fn needs_beta(newest: &str) -> bool {
-    !NEEDED.pre.is_empty() && !is_enough(newest)
+/// Whether a machine on Rho `current` gets one as new as this rho-ui needs
+/// only by a switch to the beta, where `newest` is the newest of the
+/// releases it follows. One before Rho 3.46 can't switch until it is updated.
+pub(crate) fn needs_beta(current: &str, newest: &str) -> bool {
+    let switches = Version::parse(current).is_ok_and(|current| current >= Version::new(3, 46, 0));
+    switches && !NEEDED.pre.is_empty() && !is_enough(newest)
 }
 
 /// How a daemon's Rho fits this rho-ui.
@@ -86,6 +85,22 @@ impl Fit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A beta of rho-ui asks for the switch where no release the machine
+    /// follows is enough, and its Rho can switch.
+    #[test]
+    fn a_beta_is_needed_where_no_newest_release_is_enough() {
+        let needed = needed().to_string();
+        let of_a_beta = !NEEDED.pre.is_empty();
+        for (current, newest, switch) in [
+            ("3.46.0", "3.46.0", of_a_beta),
+            ("3.46.0", "3.47.0", of_a_beta),
+            ("3.45.0", "3.46.0", false),
+            ("3.46.0", &*needed, false),
+        ] {
+            assert_eq!(needs_beta(current, newest), switch, "{current}, {newest}");
+        }
+    }
 
     /// Only a version that has an order and isn't behind passes without a
     /// word, whatever suffix it carries.

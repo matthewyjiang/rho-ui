@@ -371,7 +371,7 @@ impl SettingsView {
                     (Some("Connecting…".to_owned()), None)
                 }
                 Some(MachineStatus::Ready { .. }) => (Some("Loading…".to_owned()), None),
-                Some(MachineStatus::OlderRho) => {
+                Some(MachineStatus::OlderRho { .. }) => {
                     let why = unreachable_note(machines, machine);
                     (
                         None,

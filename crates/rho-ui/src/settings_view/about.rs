@@ -24,7 +24,7 @@ use super::{value, Tone};
 use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
-    machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
+    machines::{self, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     menus::{self, DropdownMenu as _},
     rho_install::{render_install, Installs, Offer},
     settings::{self, Settings},
@@ -138,9 +138,9 @@ pub(super) fn about_page(
                     let field = controls(machines, id, "Older than Rho UI".into(), buttons);
                     row(field, Some(machines::OLDER_DAEMON.into()))
                 }
-                Some(MachineStatus::OlderRho) => {
-                    let why = if installs.read(cx).needs_beta(id) {
-                        fit::STABLE_RHO
+                Some(MachineStatus::OlderRho { needs_beta }) => {
+                    let why = if *needs_beta {
+                        machines::STABLE_RHO
                     } else {
                         machines::OLDER_RHO
                     };
