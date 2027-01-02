@@ -235,6 +235,7 @@ mod setup_install;
 mod several_repositories;
 mod shared_changes;
 mod shared_setup;
+mod shared_tab;
 mod short_dialogs;
 mod sidebar_keys;
 mod sidebar_press;

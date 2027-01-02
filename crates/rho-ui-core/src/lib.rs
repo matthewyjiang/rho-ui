@@ -66,12 +66,14 @@ mod session_control;
 pub mod session_list;
 mod session_tree;
 mod setup;
+pub mod shared;
 pub mod shared_setup;
 #[cfg(ssh)]
 mod ssh;
 mod streamed_reply;
 pub mod surface;
 pub mod sync;
+pub mod text_links;
 mod timeline;
 pub mod told;
 mod tool_card;

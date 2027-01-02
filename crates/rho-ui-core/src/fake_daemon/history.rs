@@ -5,7 +5,9 @@
 use std::ops::Range;
 
 use rho_protocol::methods::{HistoryEvent, ReplayWindow, SessionHistoryResponse};
-use rho_protocol::{EntryId, ErrorCode, RpcError, SessionEvent, StreamEvent, ToolCallId};
+use rho_protocol::{
+    ContentBlock, EntryId, ErrorCode, RpcError, SessionEvent, StreamEvent, ToolCallId, ToolStatus,
+};
 
 /// Whether the fake answers `rho/session/history`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,10 +174,40 @@ pub(super) fn page(
     };
     let entries = &entries[..=last];
     let first = fitting(conversation, entries, max_bytes);
-    let events = conversation[entries[first].0.start..entries[last].0.end]
-        .iter()
-        .map(|sent| HistoryEvent::from(sent.clone()))
-        .collect();
+    let events = entries[first..].iter().flat_map(|(range, name)| {
+        conversation[range.clone()].iter().map(|sent| {
+            let mut event = HistoryEvent::from(sent.clone());
+            event.entry = Some(name.clone());
+            event
+        })
+    });
+    let events = events.collect();
     let earlier = first.checked_sub(1).map(|before| entries[before].1.clone());
     Ok(SessionHistoryResponse::new(events, earlier))
+}
+
+/// `page` with what was said alone, as rho answers
+/// [`HistoryFilter::Messages`](rho_protocol::methods::HistoryFilter).
+pub(super) fn messages(mut page: SessionHistoryResponse) -> SessionHistoryResponse {
+    page.events.retain_mut(|sent| {
+        sent.after_entry = None;
+        match &mut sent.event {
+            SessionEvent::UserMessage { content, .. } => {
+                for block in content {
+                    if let ContentBlock::Image { mime_type, .. } = block {
+                        let mime_type = std::mem::take(mime_type);
+                        *block = ContentBlock::DeferredImage { mime_type };
+                    }
+                }
+                true
+            }
+            SessionEvent::AgentMessageChunk { .. } => true,
+            SessionEvent::ToolCall(call) => {
+                call.title.as_deref() == Some("message_channel")
+                    && call.status == Some(ToolStatus::Completed)
+            }
+            _ => false,
+        }
+    });
+    page
 }

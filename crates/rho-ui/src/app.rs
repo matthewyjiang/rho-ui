@@ -5086,9 +5086,12 @@ impl RhoApp {
     pub(crate) fn browser(&self, cx: &App) -> Option<Entity<crate::right_panel::BrowserSurface>> {
         self.panel.read(cx).browser()
     }
-    /// The right panel's tabs, in order, for UI tests.
+    /// The right panel's tabs, in order, and what Shared lists, for UI tests.
     pub(crate) fn panel_tabs(&self, cx: &App) -> Vec<crate::right_panel::Surface> {
         self.panel.read(cx).tab_order()
+    }
+    pub(crate) fn shared_names(&self, cx: &App) -> Option<Vec<String>> {
+        self.panel.read(cx).shared_names(cx)
     }
     /// The right panel's terminal, for UI tests.
     pub(crate) fn terminal(&self, cx: &App) -> Option<Entity<crate::right_panel::TerminalView>> {

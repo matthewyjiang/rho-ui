@@ -21,6 +21,7 @@ use super::{
     note::NoteSurface,
     panel::{panel_icon, PanelSurface},
     pull_request::PullRequestSurface,
+    shared::SharedSurface,
     tab_mark::TabSpots,
     terminal::TerminalTab,
     Family, Home, Owner, RightPanel, Surface,
@@ -70,6 +71,8 @@ pub(super) enum Tab {
     Brief(Entity<NoteSurface>),
     /// What the machine's bot remembers.
     Memory(Entity<NoteSurface>),
+    /// What was shared in the session's messages.
+    Shared(Entity<SharedSurface>),
     /// The session's browser.
     Browser(Entity<BrowserSurface>),
     /// How full the session's context window is, and what fills it.
@@ -116,6 +119,7 @@ impl Tab {
             Tab::Agents(_) => (Surface::Agents, 1),
             Tab::Brief(_) => (Surface::Brief, 1),
             Tab::Memory(_) => (Surface::Memory, 1),
+            Tab::Shared(_) => (Surface::Shared, 1),
             Tab::Browser(_) => (Surface::Browser, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
@@ -149,6 +153,7 @@ impl Tab {
             | Tab::Files(_)
             | Tab::Brief(_)
             | Tab::Memory(_)
+            | Tab::Shared(_)
             | Tab::Browser(_)
             | Tab::Context(_)
             | Tab::Hooks(_)
@@ -441,6 +446,7 @@ impl TabSet {
             | Surface::Agents
             | Surface::Brief
             | Surface::Memory
+            | Surface::Shared
             | Surface::Browser
             | Surface::Context
             | Surface::Hooks

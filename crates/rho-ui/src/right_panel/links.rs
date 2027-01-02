@@ -2,6 +2,7 @@
 //! those in its session's messages do, and the menus of the files it
 //! lists, which are those links' menus.
 
+use rho_ui_core::text_links;
 use std::path::Path;
 
 use gpui_kit::component::menu::PopupMenu;
@@ -14,7 +15,6 @@ use crate::{
     machines::SessionKey,
     path_links::{LinksEvent, PathLinks},
     session_view::SessionView,
-    web_link,
 };
 
 /// A tab's way to the view of its `session`: opens links and files' menus
@@ -91,7 +91,7 @@ impl TabLinks {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if web_link::web_url(url).is_some() {
+        if text_links::web_url(url).is_some() {
             return self.open(url, event, window, cx);
         }
         let at = match Press::of(event) {
@@ -113,7 +113,7 @@ impl TabLinks {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if web_link::web_url(url).is_some() {
+        if text_links::web_url(url).is_some() {
             return self.open(url, event, window, cx);
         }
         let Some(Press::Menu(at)) = Press::of(event) else {
@@ -126,6 +126,14 @@ impl TabLinks {
                 why: None,
             };
             links.update(cx, |_, cx| cx.emit(menu));
+        }
+    }
+
+    /// Opens the video at `path`, as one that can't play in a message does.
+    pub(super) fn open_video(&self, path: &str, window: &mut Window, cx: &mut App) {
+        if let Some(links) = self.links(cx) {
+            let (_, _, act) = link_menu::open_video(links.read(cx), path, cx);
+            link_menu::act(act, &links, window, cx);
         }
     }
 

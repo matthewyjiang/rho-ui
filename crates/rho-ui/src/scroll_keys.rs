@@ -2,7 +2,7 @@
 //! or list takes the keys: a session's transcript, and a card's long command
 //! or plan.
 
-use gpui_kit::{rems, Action, App, KeyBinding, NoAction, Pixels, Window};
+use gpui_kit::{rems, Action, App, KeyBinding, ListOffset, ListState, NoAction, Pixels, Window};
 
 /// A key that scrolls, and the action it is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
@@ -35,6 +35,19 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("up", ScrollKey::LineUp, Some(LINES_CONTEXT)),
         KeyBinding::new("down", ScrollKey::LineDown, Some(LINES_CONTEXT)),
     ]);
+}
+
+/// Scrolls `list` as `key` does: by a page, or to an end. Whether it did.
+pub(crate) fn scroll_list(list: &ListState, key: &str, window: &Window) -> bool {
+    let height = list.viewport_bounds().size.height;
+    match key {
+        "home" => list.scroll_to(ListOffset::default()),
+        "end" => list.scroll_to_end(),
+        "pageup" => list.scroll_by(ScrollKey::PageUp.distance(height, window)),
+        "pagedown" => list.scroll_by(ScrollKey::PageDown.distance(height, window)),
+        _ => return false,
+    }
+    true
 }
 
 impl ScrollKey {

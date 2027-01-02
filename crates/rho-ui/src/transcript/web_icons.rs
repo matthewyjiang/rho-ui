@@ -1,6 +1,6 @@
 //! Resource icons for named web links in conversation Markdown.
 
-use crate::{link_menu, path_links::PathLinks, site_icon, web_link};
+use crate::{link_menu, path_links::PathLinks, site_icon};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::{
@@ -12,18 +12,34 @@ use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
+use rho_ui_core::text_links;
 
+#[derive(Clone, Copy)]
 enum LinkIcon {
     Resource(Lucide),
     Provider(&'static [u8]),
 }
 
 fn icon(url: &str) -> Option<LinkIcon> {
-    let url = url::Url::parse(web_link::web_url(url)?).ok()?;
+    let url = url::Url::parse(text_links::web_url(url)?).ok()?;
     if let Some(icon) = resource_icon(&url) {
         return Some(LinkIcon::Resource(icon));
     }
     site_icon::outline(url.domain()?).map(LinkIcon::Provider)
+}
+
+impl From<LinkIcon> for Icon {
+    fn from(icon: LinkIcon) -> Self {
+        match icon {
+            LinkIcon::Resource(name) => Self::new(name),
+            LinkIcon::Provider(svg) => Self::default().data(svg),
+        }
+    }
+}
+
+/// The icon of what web page `url` is, or of its site, if it has one.
+pub(crate) fn link_icon(url: &str) -> Option<Icon> {
+    icon(url).map(Icon::from)
 }
 
 fn resource_icon(url: &url::Url) -> Option<Lucide> {
@@ -100,11 +116,7 @@ impl MarkdownPlugin for Plugin {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let resource = node.data::<Resource>()?;
-        let icon = match resource.icon {
-            LinkIcon::Resource(name) => Icon::new(name),
-            LinkIcon::Provider(svg) => Icon::default().data(svg),
-        };
-        let icon = icon
+        let icon = Icon::from(resource.icon)
             .with_size(context.font_size() * 0.9)
             .flex_shrink_0()
             .into_any_element();

@@ -2,11 +2,20 @@
 //! with only its newest saved entries: the entries before them, a page at
 //! a time, newest first.
 
-use rho_protocol::methods::{self, SessionHistoryParams};
-use rho_protocol::{ClientError, ErrorCode};
+use std::collections::HashMap;
+
+use rho_protocol::methods::{self, HistoryFilter, SessionHistoryParams};
+use rho_protocol::{ClientError, ContentBlock, ErrorCode, SessionEvent};
 
 use super::{Daemon, DaemonError, SessionId};
 use crate::session::{Earlier, HistoryPage};
+use crate::shared::{Pasted, Saved, SharedPage, Voice};
+use crate::{Attachment, Entry, Image, Session, UserMessage};
+
+/// How many bytes of events the daemon reads for one page of messages
+/// alone. It sends about a fiftieth of them: of a bot's chat of 276 MB of
+/// events, a page took 0.2 s at most and carried 0.3 MB.
+const MESSAGES_PAGE_BYTES: u64 = 32 << 20;
 
 /// Why a page of older history got no answer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -60,5 +69,94 @@ impl Daemon {
             .await
             .map_err(refusal)?;
         Ok(HistoryPage::from_wire(through.clone(), page))
+    }
+
+    /// What was shared in the messages of `session` through `through`, as far
+    /// back as one page reads. A page can have nothing and still have an
+    /// [`Earlier`] to go on from ([`crate::shared::SharedList::earlier`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::history`].
+    pub async fn shared_page(
+        &self,
+        session: &SessionId,
+        through: &Earlier,
+        voice: Voice,
+    ) -> Result<SharedPage, HistoryError> {
+        let params = SessionHistoryParams::new(
+            session.to_wire(),
+            through.through.clone(),
+            MESSAGES_PAGE_BYTES,
+        )
+        .with_only(HistoryFilter::Messages);
+        let page = self
+            .client
+            .request::<methods::SessionHistory>(&params)
+            .await
+            .map_err(refusal)?;
+        let mut saved = HashMap::new();
+        for sent in &page.events {
+            let (
+                SessionEvent::UserMessage {
+                    message, content, ..
+                },
+                Some(entry),
+            ) = (&sent.event, &sent.entry)
+            else {
+                continue;
+            };
+            let pictures = content
+                .iter()
+                .filter(|block| matches!(block, ContentBlock::DeferredImage { .. }))
+                .count();
+            if pictures > 0 {
+                let entry = entry.clone();
+                saved.insert(message.as_str().to_owned(), Saved { entry, pictures });
+            }
+        }
+        let entries = Session::of_page(session.clone(), page.events);
+        let earlier = page.earlier.map(Earlier::new);
+        Ok(SharedPage::of(
+            through.clone(),
+            &entries,
+            &saved,
+            voice,
+            earlier,
+        ))
+    }
+
+    /// A picture the person put into a message that isn't loaded; `None` if
+    /// its message has none this app shows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::history`].
+    pub async fn shared_picture(
+        &self,
+        session: &SessionId,
+        pasted: &Pasted,
+    ) -> Result<Option<Image>, HistoryError> {
+        let Some(entry) = pasted.entry() else {
+            return Ok(pasted.image().cloned());
+        };
+        // One byte fits no entry, so the page is that one alone.
+        let params = SessionHistoryParams::new(session.to_wire(), entry.clone(), 1);
+        let page = self
+            .client
+            .request::<methods::SessionHistory>(&params)
+            .await
+            .map_err(refusal)?;
+        let entries = Session::of_page(session.clone(), page.events);
+        let message = entries.iter().find_map(|entry| match entry {
+            Entry::User(message) if message.id() == pasted.message => Some(message),
+            _ => None,
+        });
+        let images = message.into_iter().flat_map(UserMessage::attachments);
+        let mut images = images.filter_map(|attachment| match attachment {
+            Attachment::Image(image) => Some(image.clone()),
+            Attachment::File(_) => None,
+        });
+        Ok(images.nth(pasted.nth))
     }
 }

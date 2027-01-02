@@ -43,7 +43,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use rho_ui_core::{ForgeFetchError, Host, HostFile};
+use rho_ui_core::{
+    text_links::{self, file_path, percent_decoded, scheme, TextPicture},
+    ForgeFetchError, Host, HostFile,
+};
 
 use crate::decoded::Shape;
 use crate::design::{space, HOVER_OPACITY};
@@ -324,7 +327,7 @@ impl Pictures {
     }
 
     /// Reads the picture at `src` in text `entry` again.
-    fn retry_one(&mut self, entry: usize, src: &str, cx: &mut Context<'_, Self>) {
+    pub(crate) fn retry_one(&mut self, entry: usize, src: &str, cx: &mut Context<'_, Self>) {
         if self.loads.remove(&(entry, src.to_owned())).is_some() {
             cx.emit(PictureRead { entry });
         }
@@ -644,84 +647,6 @@ fn web_address(src: &str) -> Result<String, String> {
     }
 }
 
-/// The path of the file a link or a picture's `src` names: itself, or a `file://`
-/// URL's path, with `%` escapes decoded. It is on the session's machine: one
-/// that names another computer, as `//host/share` does with either slash, is
-/// refused whatever this platform, as the session's may be Windows.
-///
-/// # Errors
-///
-/// Says why when `src` is a link of another kind or names another computer.
-pub(crate) fn file_path(src: &str) -> Result<String, String> {
-    let elsewhere =
-        || "Rho UI shows images from the session's machine, not another computer.".to_owned();
-    let path = match src.strip_prefix("file://") {
-        // `file://localhost/x` is `/x` on this host, as `file:///x` is,
-        // and `file:///C:/x` is Windows' `C:/x`.
-        Some(path) => {
-            let path = path
-                .strip_prefix("localhost")
-                .filter(|path| path.starts_with(['/', '\\']))
-                .unwrap_or(path);
-            match path.as_bytes() {
-                [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
-                [] | [b'/' | b'\\', ..] => path,
-                [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => path,
-                // Its host.
-                _ => return Err(elsewhere()),
-            }
-        }
-        None => match scheme(src) {
-            Some(scheme) => {
-                return Err(format!(
-                    "Rho UI shows images from files, not {scheme}: links."
-                ))
-            }
-            None => src,
-        },
-    };
-    let path = percent_decoded(path).ok_or_else(|| "Its path isn't text.".to_owned())?;
-    if path.is_empty() {
-        return Err("It names no file.".to_owned());
-    }
-    // Windows reads `\??\UNC\host` as it does `\\?\UNC\host`.
-    if matches!(
-        path.as_bytes(),
-        [b'/' | b'\\', b'/' | b'\\', ..] | [b'/' | b'\\', b'?', b'?', b'/' | b'\\', ..]
-    ) {
-        return Err(elsewhere());
-    }
-    Ok(path)
-}
-
-/// The scheme `src` starts with, as in `https:`, if it is a URL.
-fn scheme(src: &str) -> Option<&str> {
-    let (scheme, _) = src.split_once(':')?;
-    let mut chars = scheme.chars();
-    let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
-    let rest = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    // One letter is a Windows drive, as in `C:\plot.png`.
-    (starts && rest && scheme.len() > 1).then_some(scheme)
-}
-
-/// `path` with each `%XX` escape decoded; `None` if that isn't UTF-8.
-pub(crate) fn percent_decoded(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        let escaped = (byte == b'%')
-            .then(|| bytes.get(at + 1..at + 3))
-            .flatten()
-            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-        let (byte, read) = escaped.map_or((byte, 1), |escaped| (escaped, 3));
-        decoded.push(byte);
-        at += read;
-    }
-    String::from_utf8(decoded).ok()
-}
-
 /// A picture's width and height in pixels, to lay it out by.
 pub(crate) fn sides((width, height): (u32, u32)) -> (f32, f32) {
     #[expect(
@@ -732,142 +657,18 @@ pub(crate) fn sides((width, height): (u32, u32)) -> (f32, f32) {
     (width as f32, height as f32)
 }
 
-/// One picture a text shows.
-#[derive(Debug, PartialEq)]
-struct Wanted {
-    src: String,
-    alt: SharedString,
-    /// The widest it shows, in pixels, as an `<img>`'s `width` says: an
-    /// image GitHub's site uploads has its width over the screen's scale,
-    /// so a screenshot from a 2x screen shows at the size it was on it.
-    width: Option<f32>,
-}
-
-impl Wanted {
-    fn markdown(image: &mdast::Image) -> Self {
-        Self {
-            src: image.url.clone(),
-            alt: image.alt.clone().into(),
-            width: None,
-        }
-    }
-
-    /// The widest it shows when it is `pixels` large, and its width over
-    /// its height.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a picture is sized from its own pixels"
-    )]
-    fn room(&self, pixels: (u32, u32), window: &Window) -> (Pixels, f32) {
-        let (width, height) = sides(pixels);
-        let aspect = width / height;
-        let tallest = f32::from(window.rem_size()) * MAX_HEIGHT_REMS;
-        let widest = self.width.map_or(width, |most| width.min(most));
-        (px(widest.min(tallest * aspect)), aspect)
-    }
-
-    /// What names it: its alt text, or its address without one.
-    fn name(&self) -> SharedString {
-        if self.alt.is_empty() {
-            self.src.clone().into()
-        } else {
-            self.alt.clone()
-        }
-    }
-}
-
-/// The pictures `html` holds when it is nothing but `<img>` tags, as
-/// GitHub writes an upload (`<img width="1262" alt="image" src="…" />`),
-/// each with a `src`.
-fn img_tags(html: &str) -> Option<Vec<Wanted>> {
-    let mut rest = html.trim_start();
-    let mut wanted = Vec::new();
-    while !rest.is_empty() {
-        let tag = rest.strip_prefix('<')?;
-        let name = tag
-            .get(..3)
-            .filter(|name| name.eq_ignore_ascii_case("img"))?;
-        let (attributes, after) = attributes(&tag[name.len()..])?;
-        let attribute = |key: &str| {
-            attributes
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(key))
-                .map(|(_, value)| value.as_str())
-        };
-        let src = attribute("src").filter(|src| !src.is_empty())?;
-        wanted.push(Wanted {
-            src: src.to_owned(),
-            alt: attribute("alt").unwrap_or_default().to_owned().into(),
-            width: attribute("width")
-                .map(|width| width.strip_suffix("px").unwrap_or(width))
-                .and_then(|width| width.parse::<f32>().ok())
-                .filter(|width| width.is_finite() && *width > 0.),
-        });
-        rest = after.trim_start();
-    }
-    (!wanted.is_empty()).then_some(wanted)
-}
-
-/// The attributes of the tag `tag` starts inside of, after its name, with
-/// what follows its `>`: `None` if it isn't a whole tag. A value's
-/// character references are decoded.
-fn attributes(tag: &str) -> Option<(Vec<(&str, String)>, &str)> {
-    // The name ends here: `<imgx` is another tag.
-    if !tag.starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>') {
-        return None;
-    }
-    let mut attributes = Vec::new();
-    let mut rest = tag;
-    loop {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
-        if let Some(after) = rest.strip_prefix('>') {
-            return Some((attributes, after));
-        }
-        let end = rest.find(|c: char| c.is_ascii_whitespace() || matches!(c, '=' | '>' | '/'))?;
-        let (name, after) = rest.split_at(end);
-        if name.is_empty() {
-            return None;
-        }
-        rest = after.trim_start();
-        let value = if let Some(after) = rest.strip_prefix('=') {
-            let after = after.trim_start();
-            let quote = after.chars().next()?;
-            let (value, after) = if quote == '"' || quote == '\'' {
-                let close = after[1..].find(quote)? + 1;
-                (&after[1..close], &after[close + 1..])
-            } else {
-                let end = after
-                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
-                    .unwrap_or(after.len());
-                after.split_at(end)
-            };
-            rest = after;
-            decoded(value)
-        } else {
-            String::new()
-        };
-        attributes.push((name, value));
-    }
-}
-
-/// `value` with the character references a URL or alt text is likely to
-/// hold decoded: `&amp;` between a query's parameters, and quotes. Other
-/// numeric references stay as written.
-fn decoded(value: &str) -> String {
-    const REFERENCES: [(&str, &str); 6] = [
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        // Last, so `&amp;lt;` is `&lt;`.
-        ("&amp;", "&"),
-    ];
-    REFERENCES
-        .into_iter()
-        .fold(value.to_owned(), |value, (reference, character)| {
-            value.replace(reference, character)
-        })
+/// The widest `picture` shows when it is `pixels` large, and its width over
+/// its height.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a picture is sized from its own pixels"
+)]
+fn room(picture: &TextPicture, pixels: (u32, u32), window: &Window) -> (Pixels, f32) {
+    let (width, height) = sides(pixels);
+    let aspect = width / height;
+    let tallest = f32::from(window.rem_size()) * MAX_HEIGHT_REMS;
+    let widest = picture.width.map_or(width, |most| width.min(most));
+    (px(widest.min(tallest * aspect)), aspect)
 }
 
 /// The place of the picture at `src` in text `entry`: how it stands, and
@@ -953,14 +754,14 @@ pub(crate) enum DataImages {
 impl DataImages {
     /// `wanted`, if the plugin draws it: one refused is named by the start
     /// of its URL, which may be megabytes.
-    fn take(self, wanted: Wanted) -> Option<Wanted> {
+    fn take(self, wanted: TextPicture) -> Option<TextPicture> {
         if !scheme(&wanted.src).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data")) {
             return Some(wanted);
         }
         (self == Self::Refused).then(|| {
             let kind = wanted.src.split(',').next().unwrap_or_default();
             let kind: String = kind.chars().take(DATA_NAME).collect();
-            Wanted {
+            TextPicture {
                 src: format!("{kind},…"),
                 ..wanted
             }
@@ -982,32 +783,12 @@ impl MarkdownPlugin for Plugin {
     }
 
     fn parse(&self, node: &mdast::Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        let wanted = match node {
-            mdast::Node::Paragraph(paragraph) => {
-                let mut wanted = Vec::new();
-                for child in &paragraph.children {
-                    match child {
-                        mdast::Node::Image(image) => wanted.push(Wanted::markdown(image)),
-                        // Each tag in a paragraph is a node of its own.
-                        mdast::Node::Html(html) => wanted.extend(img_tags(&html.value)?),
-                        mdast::Node::Text(text) if text.value.trim().is_empty() => {}
-                        mdast::Node::Break(_) => {}
-                        _ => return None,
-                    }
-                }
-                wanted
-            }
-            mdast::Node::Html(html) => img_tags(&html.value)?,
-            _ => return None,
-        };
-        let wanted: Vec<Wanted> = wanted
+        let wanted = text_links::pictures_of(node)?;
+        let wanted: Vec<TextPicture> = wanted
             .into_iter()
             .map(|wanted| self.data.take(wanted))
             .collect::<Option<_>>()?;
-        if wanted.is_empty() {
-            return None;
-        }
-        let alts: Vec<&str> = wanted.iter().map(|wanted| wanted.alt.as_ref()).collect();
+        let alts: Vec<&str> = wanted.iter().map(|wanted| wanted.alt.as_str()).collect();
         let alts = alts.join("\n");
         Some(
             MarkdownNode::new("pictures", wanted)
@@ -1018,7 +799,7 @@ impl MarkdownPlugin for Plugin {
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(wanted) = node.data::<Vec<Wanted>>() else {
+        let Some(wanted) = node.data::<Vec<TextPicture>>() else {
             return div().into_any_element();
         };
         let start = node.source_range().map_or(0, |range| range.start);
@@ -1053,13 +834,13 @@ impl MarkdownPlugin for Inline {
         let mdast::Node::Image(image) = node else {
             return None;
         };
-        let wanted = self.0.data.take(Wanted::markdown(image))?;
-        let name = wanted.name();
+        let wanted = self.0.data.take(image.into())?;
+        let name = SharedString::from(wanted.name().to_owned());
         Some(MarkdownNode::new(self.name(), wanted).text(name))
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(wanted) = node.data::<Wanted>() else {
+        let Some(wanted) = node.data::<TextPicture>() else {
             return div();
         };
         let start = node.source_range().map_or(0, |range| range.start);
@@ -1079,7 +860,12 @@ impl MarkdownPlugin for Inline {
 /// The card a picture that can't be shown shows in its place: `wanted`'s
 /// name, its address (a link that `on_link` opens, when it's a web one, so
 /// it can still be seen) and `why`.
-fn failed(wanted: &Wanted, why: SharedString, on_link: &LinkHandler, cx: &App) -> impl IntoElement {
+fn failed(
+    wanted: &TextPicture,
+    why: SharedString,
+    on_link: &LinkHandler,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let opens = web_address(&wanted.src).is_ok();
     let said: SharedString = if opens {
@@ -1106,7 +892,7 @@ fn failed(wanted: &Wanted, why: SharedString, on_link: &LinkHandler, cx: &App) -
         .child(
             v_flex()
                 .min_w_0()
-                .child(wanted.name())
+                .child(SharedString::from(wanted.name().to_owned()))
                 .when(opens, |this| {
                     let on_link = Arc::clone(on_link);
                     let address = SharedString::from(wanted.src.clone());
@@ -1138,7 +924,7 @@ impl Plugin {
         &self,
         start: usize,
         n: usize,
-        wanted: &Wanted,
+        wanted: &TextPicture,
         window: &Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -1156,7 +942,7 @@ impl Plugin {
         let row = h_flex().id(id).test_support().w_full().justify_center();
         match load {
             Load::Read(preview) => {
-                let (widest, aspect) = wanted.room(preview.pixels(), window);
+                let (widest, aspect) = room(wanted, preview.pixels(), window);
                 let shown = div()
                     .w(widest)
                     .max_w_full()
@@ -1167,14 +953,14 @@ impl Plugin {
                 row.child(div().w(widest).max_w_full().child(lightbox::opens(
                     "picture",
                     &preview,
-                    wanted.name(),
+                    SharedString::from(wanted.name().to_owned()),
                     shown,
                 )))
                 .into_any_element()
             }
             Load::Reading | Load::Held(_) => row
                 .when_some(expected, |row, pixels| {
-                    let (widest, aspect) = wanted.room(pixels, window);
+                    let (widest, aspect) = room(wanted, pixels, window);
                     row.child(
                         div()
                             .w(widest)
@@ -1219,47 +1005,6 @@ impl Plugin {
 mod tests {
     use super::*;
 
-    /// A picture names a file by its path or a `file://` URL, with `%`
-    /// escapes, on the session's machine; an address on another computer or
-    /// a link of another kind is refused with why.
-    #[test]
-    fn a_picture_names_a_file() {
-        let elsewhere =
-            Err("Rho UI shows images from the session's machine, not another computer.");
-        let cases = [
-            ("plot.png", Ok("plot.png")),
-            ("out/my%20plot.png", Ok("out/my plot.png")),
-            ("file:///tmp/a%25b.png", Ok("/tmp/a%b.png")),
-            ("file://localhost/tmp/a.png", Ok("/tmp/a.png")),
-            ("C:\\plots\\a.png", Ok("C:\\plots\\a.png")),
-            ("file:///C:/plots/a.png", Ok("C:/plots/a.png")),
-            ("100%.png", Ok("100%.png")),
-            ("100%+5.png", Ok("100%+5.png")),
-            (
-                "https://example.com/a.png",
-                Err("Rho UI shows images from files, not https: links."),
-            ),
-            ("file://", Err("It names no file.")),
-            ("file://C:/plots/a.png", Ok("C:/plots/a.png")),
-            (r"\plots\a.png", Ok(r"\plots\a.png")),
-            ("//server/share/a.png", elsewhere),
-            (r"\\server\share\a.png", elsewhere),
-            (r"/\server\share\a.png", elsewhere),
-            ("%5C%5Cserver/share/a.png", elsewhere),
-            (r"\\?\UNC\server\share\a.png", elsewhere),
-            (r"\??\UNC\server\share\a.png", elsewhere),
-            ("file://server/share/a.png", elsewhere),
-            ("file:////server/share/a.png", elsewhere),
-            ("file:///%5Cserver/share/a.png", elsewhere),
-            ("file://localhost//server/share/a.png", elsewhere),
-            ("file://localhosts/share/a.png", elsewhere),
-        ];
-        for (src, want) in cases {
-            let want = want.map(str::to_owned).map_err(str::to_owned);
-            assert_eq!(file_path(src), want, "{src}");
-        }
-    }
-
     /// GPUI keeps every frame of an animated GIF, so each counts, up to
     /// the most asked; a still image is one.
     #[test]
@@ -1277,51 +1022,14 @@ mod tests {
         );
     }
 
-    /// HTML of nothing but `<img>` tags, as GitHub's site writes an
-    /// upload, names its pictures, their alt text and width; HTML of
-    /// anything else names none.
-    #[test]
-    fn img_tags_name_pictures() {
-        let picture = |src: &str, alt: &str, width: Option<f32>| Wanted {
-            src: src.to_owned(),
-            alt: alt.to_owned().into(),
-            width,
-        };
-        let cases = [
-            (
-                r#"<img width="1262" height="636" alt="image" src="https://github.com/user-attachments/assets/a1" />"#,
-                Some(vec![picture(
-                    "https://github.com/user-attachments/assets/a1",
-                    "image",
-                    Some(1262.),
-                )]),
-            ),
-            (
-                "<IMG SRC='a.png?x=1&amp;y=2' width=50% alt=\"&quot;A&quot;\">\n<img src=b.png width=40px>",
-                Some(vec![
-                    picture("a.png?x=1&y=2", "\"A\"", None),
-                    picture("b.png", "", Some(40.)),
-                ]),
-            ),
-            ("<img alt=\"no source\">", None),
-            ("<imgx src=\"a.png\">", None),
-            ("<img src=\"a.png\"> and text", None),
-            ("<p>text</p>", None),
-            ("<img src=\"a.png", None),
-        ];
-        for (html, want) in cases {
-            assert_eq!(img_tags(html), want, "{html}");
-        }
-    }
-
     /// A `data:` image, however its scheme is written, is left to its text,
     /// or refused with the start of its URL. Any other is the plugin's.
     #[test]
     fn data_images_are_left_or_refused() {
         let taken = |data: DataImages, src: &str| {
-            let wanted = Wanted {
+            let wanted = TextPicture {
                 src: src.to_owned(),
-                alt: SharedString::default(),
+                alt: String::new(),
                 width: None,
             };
             data.take(wanted).map(|wanted| wanted.src)

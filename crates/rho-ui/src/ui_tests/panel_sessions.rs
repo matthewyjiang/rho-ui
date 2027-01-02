@@ -161,7 +161,12 @@ fn the_panel_comes_along_to_the_session_it_opens() {
         tabs(
             &mut ui,
             "chat",
-            &[Surface::Memory, Surface::Agents, Surface::Custom],
+            &[
+                Surface::Memory,
+                Surface::Agents,
+                Surface::Shared,
+                Surface::Custom,
+            ],
             true,
         );
     });

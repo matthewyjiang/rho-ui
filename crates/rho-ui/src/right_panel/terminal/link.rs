@@ -3,6 +3,7 @@
 //! rows it wraps onto. No other scheme links, as anyone may have written
 //! what a terminal shows ([`web_link`]).
 
+use rho_ui_core::text_links;
 use std::ops::Range;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -21,7 +22,7 @@ use libghostty_vt::{
 };
 
 use super::{mouse, Grid, TerminalView};
-use crate::{keys::main_modifier, web_link};
+use crate::keys::main_modifier;
 
 /// The longest address found, in cells or bytes: what RFC 9110 (section
 /// 4.1) asks every program to take at least. It bounds the search in a line
@@ -56,7 +57,7 @@ impl Link {
         } else {
             written(terminal, screen)?
         };
-        web_link::web_url(&url)?;
+        text_links::web_url(&url)?;
         Some(Self {
             url,
             cells: rows(terminal, &cells, screen.y - at.y),

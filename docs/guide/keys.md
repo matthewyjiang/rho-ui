@@ -75,7 +75,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 ## Lists
 
-<kbd>Tab</kbd> stops once per list: sidebar, Agents, Files, transcript folds and History. In History, <kbd>Page Up</kbd>/<kbd>Page Down</kbd> scroll; <kbd>Home</kbd>/<kbd>End</kbd> jump to either end. Elsewhere, arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves. In the sidebar, <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Down</kbd> [moves the row](./session-list).
+<kbd>Tab</kbd> stops once per list: sidebar, Agents, Files, transcript folds, History and Shared. In History and Shared, <kbd>Page Up</kbd>/<kbd>Page Down</kbd> scroll; <kbd>Home</kbd>/<kbd>End</kbd> jump to either end. Elsewhere, arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves. In the sidebar, <kbd>Alt</kbd>+<kbd>Up</kbd> or <kbd>Down</kbd> [moves the row](./session-list).
 
 ## Terminal
 

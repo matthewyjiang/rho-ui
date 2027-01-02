@@ -9,6 +9,7 @@
 //! An image's box has its size before the picture is there, and keeps it
 //! whatever comes of it, so nothing around it moves.
 
+use rho_ui_core::text_links;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -31,8 +32,8 @@ use super::{emit, render::Canvas, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::attachments::{ImagePreview, Preview};
 use crate::decoded::{self, Shape};
 use crate::design::space;
+use crate::lightbox;
 use crate::pictures::{self, Load, Slot};
-use crate::{lightbox, web_link};
 
 /// The pictures a panel's images show from `data:` URLs, decoded once
 /// each, by URL; `None` for a URL that holds no picture this app draws.
@@ -100,7 +101,7 @@ impl SurfacePanel {
             MediaKind::Video => (Lucide::Film, "Video"),
             MediaKind::Audio => (Lucide::Music, "Audio"),
         };
-        let file = pictures::file_path(&media.url).ok();
+        let file = text_links::file_path(&media.url).ok();
         let name = if !media.description.is_empty() {
             media.description.clone()
         } else if media.url.starts_with("data:") {
@@ -404,7 +405,7 @@ fn chip(
     panel: &Handle,
     cx: &App,
 ) -> AnyElement {
-    let chip = if let Some(url) = web_link::web_url(url) {
+    let chip = if let Some(url) = text_links::web_url(url) {
         let (panel, url) = (panel.clone(), url.to_owned());
         Button::new(id)
             .outline()

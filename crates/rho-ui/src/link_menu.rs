@@ -14,6 +14,7 @@
 
 pub(crate) mod copy;
 
+use rho_ui_core::text_links;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -173,7 +174,7 @@ pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
 /// nowhere else. Other web pages open in the system's browser, and other
 /// schemes open nothing.
 pub(crate) fn left_click(url: &str, pull_request: Option<&PrLink>, here: Here) -> Option<Pick> {
-    let url = web_link::web_url(url)?;
+    let url = text_links::web_url(url)?;
     if let Some(id) = pull_request {
         return Some(Pick::Panel(PanelRequest::PullRequest(id.clone())));
     }
@@ -352,7 +353,7 @@ pub(crate) fn on_url_click(
     let links = links.clone();
     move |url, event, window, cx| {
         let browse = event.modifiers().modified() && web_link::opens(event);
-        if browse && web_link::web_url(url).is_some() && !is_loopback(url) {
+        if browse && text_links::web_url(url).is_some() && !is_loopback(url) {
             return web_link::open(url, event, window, cx);
         }
         let url = url.to_string();

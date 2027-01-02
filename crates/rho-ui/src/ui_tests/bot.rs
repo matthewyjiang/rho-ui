@@ -21,7 +21,7 @@ use crate::keys::AsPage;
 const TOKEN: &str = "a-token";
 
 /// Settings on its Bot page, on a machine with no bot.
-fn open_page(name: &'static str) -> Harness {
+pub(super) fn open_page(name: &'static str) -> Harness {
     let script = Script {
         bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
@@ -89,7 +89,7 @@ pub(super) fn open_chat(name: &'static str) -> (Harness, SessionId) {
 }
 
 /// Its private chat, opened from `ui`, Settings on the Bot page.
-fn open_chat_from(mut ui: Harness) -> (Harness, SessionId) {
+pub(super) fn open_chat_from(mut ui: Harness) -> (Harness, SessionId) {
     ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
     ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-open"));
     ui.click("bot-open");
@@ -2298,7 +2298,7 @@ fn a_bot_has_agents_beside_memory() {
     ui.toggle_pane("toggle-right-panel");
     ui.wait_until("the bot's tabs", |window, cx, app| {
         is_visible(window, "panel-tab-agents")
-            && app.panel_tabs(cx) == [Surface::Memory, Surface::Agents]
+            && app.panel_tabs(cx) == [Surface::Memory, Surface::Agents, Surface::Shared]
     });
     ui.click("panel-tab-agents");
     ui.wait_for_label("agents-channels", "Channels");

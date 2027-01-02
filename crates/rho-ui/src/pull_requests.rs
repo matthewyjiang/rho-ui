@@ -7,6 +7,7 @@
 //! each change to a followed session's set arrives as an event
 //! ([`PullRequests::replaced`]).
 
+use rho_ui_core::text_links;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -29,15 +30,15 @@ use rho_ui_core::{
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
 pub(crate) use self::changes::OffersChanges;
-pub(crate) use self::link::{PrLink, PrPart};
+pub(crate) use self::link::PrLink;
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
+pub(crate) use rho_ui_core::text_links::PrPart;
 
 use crate::{
     folders::NoHost,
     forge::{self, Forges},
     machines::{MachineId, SessionKey},
     pictures::Site,
-    web_link,
     workspaces::Workspaces,
 };
 
@@ -1014,7 +1015,7 @@ impl PullRequests {
     /// can't read them.
     pub(crate) fn at_url(&self, tree: &PrTree, url: &str, cx: &App) -> Option<PrLink> {
         let (page, part) = PrPart::split(url);
-        let at = |other: &str| web_link::same_page(other, page);
+        let at = |other: &str| text_links::same_page(other, page);
         let listed = self.of_tree(tree).into_iter().find(|pr| {
             pr.link.is_some_and(|link| at(&link.url))
                 || pr.summary.is_some_and(|summary| at(&summary.url))
@@ -1022,7 +1023,7 @@ impl PullRequests {
         if let Some(pr) = listed {
             return self.panel_link(&tree.members[pr.owner].id, pr.id, part);
         }
-        self.unlisted(tree, &link::id_at(page)?, page, part, cx)
+        self.unlisted(tree, &text_links::pull_request_at(page)?, page, part, cx)
     }
 
     /// The transcript's news identifies the PR even when its address differs from the
@@ -1197,7 +1198,7 @@ impl PullRequests {
         let host = &summary.id.host;
         let is_github =
             host.eq_ignore_ascii_case("github.com") || self.forges.read(cx).is_gh(machine, host);
-        let page = web_link::web_url(&summary.url).filter(|_| is_github)?;
+        let page = text_links::web_url(&summary.url).filter(|_| is_github)?;
         Some(format!("{}/files", page.trim_end_matches('/')))
     }
 

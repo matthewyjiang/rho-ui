@@ -16,6 +16,7 @@
 //! as Kit draws a plugin's node, and the rest of the text is Kit's own.
 
 pub(crate) mod mention;
+mod menu_file;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -41,8 +42,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
-use mention::FileUrl;
 pub(crate) use mention::{Mention, Target, Written};
+use rho_ui_core::text_links::FileUrl;
 use rho_ui_core::{Host, ToolCall};
 
 use crate::{
@@ -222,29 +223,6 @@ impl PathLinks {
     /// The whole of `path`, from the session's folder unless absolute.
     pub(crate) fn absolute(&self, path: &str) -> String {
         absolute(&self.place.path, path)
-    }
-
-    /// `located`, a file a link opens, as its menu offers it: its whole
-    /// path, and its path from the root that holds it, if one does.
-    pub(crate) fn file_link(&self, located: &Located) -> FileLink {
-        let absolute = self.absolute(&located.target().path);
-        let relative = self
-            .roots
-            .iter()
-            .find_map(|root| within(root, &absolute))
-            .map(str::to_owned);
-        FileLink {
-            located: located.clone(),
-            absolute,
-            relative,
-        }
-    }
-
-    /// The file at `path` in folder `root`, `/` between its names, as a
-    /// link's menu offers it.
-    pub(crate) fn file_in(&self, root: &Path, path: &str) -> FileLink {
-        let absolute = format!("{}/{path}", slashed_root(root));
-        self.file_link(&self.located(&absolute, None, None))
     }
 
     /// The files `path`, as written, may name, in the order they are tried.
@@ -569,7 +547,7 @@ fn linked(roots: &[String], folder: Option<&str>, link: &FileUrl) -> Vec<String>
     };
     let mut files: Vec<String> = from
         .iter()
-        .filter_map(|from| link.path_from(from))
+        .filter_map(|from| mention::path_from(link, from))
         .filter(held)
         .collect();
     // An absolute path is itself however many roots there are.

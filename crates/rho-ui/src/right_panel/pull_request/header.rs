@@ -2,6 +2,7 @@
 //! menu has what is needed rarely, and what the PR is: its title, whose it
 //! is, its state with what stops it, and its size.
 
+use rho_ui_core::text_links;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -536,5 +537,5 @@ fn pr_name(id: &PullRequestId, line: IconLine, cx: &Context<'_, PullRequestSurfa
 /// `url` if it is a web page: check apps set their own links, and only
 /// those open ([`crate::web_link`]).
 pub(super) fn web_url(url: &str) -> Option<String> {
-    crate::web_link::web_url(url).map(str::to_owned)
+    text_links::web_url(url).map(str::to_owned)
 }

@@ -10,8 +10,8 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
-        SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
+        HistoryFilter, JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId,
+        Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
@@ -2245,6 +2245,10 @@ impl Service for Fake {
                 &params.through,
                 params.max_bytes,
             );
+            let page = match params.only {
+                Some(HistoryFilter::Messages) => page.map(super::history::messages),
+                _ => page,
+            };
             (page, wait)
         };
         hold::released(wait).await?;

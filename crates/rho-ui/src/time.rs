@@ -1,6 +1,6 @@
 //! Wall-clock helpers: Unix seconds, compact ages and running durations.
 
-use chrono::{DateTime, Datelike as _, Local, Utc};
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::words::counted;
@@ -30,6 +30,20 @@ pub(crate) fn day(at: DateTime<Utc>, now: DateTime<Local>) -> String {
         "%b %-d, %Y"
     };
     at.format(format).to_string()
+}
+
+/// `day` as a heading over what it has, as of `today`: "Today",
+/// "Yesterday", "Saturday, Nov 28", with its year where that is another.
+pub(crate) fn day_name(day: NaiveDate, today: NaiveDate) -> String {
+    if day == today {
+        "Today".to_owned()
+    } else if Some(day) == today.pred_opt() {
+        "Yesterday".to_owned()
+    } else if day.year() == today.year() {
+        day.format("%A, %b %-d").to_string()
+    } else {
+        day.format("%A, %b %-d, %Y").to_string()
+    }
 }
 
 /// The Unix second `at` as a wall-clock time here, with its day where that
