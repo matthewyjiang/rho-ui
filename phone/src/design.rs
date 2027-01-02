@@ -283,6 +283,29 @@ pub(crate) fn icon(
         .tint_color(color)
 }
 
+/// `size` at normal text, in a row of controls 48 high that grows with its text.
+pub(crate) fn grown(size: f32) -> Points {
+    // A phone on its side is at most 440 high, and its keyboard takes half.
+    let around = if window().height < px(500.) {
+        px(0.)
+    } else {
+        px(26.)
+    };
+    px(48.).max(px(22.) * font_scale() + around) * (size / 48.)
+}
+
+/// [`icon`], [`grown`].
+pub(crate) fn grown_icon(
+    which: Icon,
+    size: f32,
+    color: impl Fn() -> AdaptiveColor + 'static,
+) -> impl IntoElement {
+    image(which.asset())
+        .size(move || grown(size))
+        .flex_shrink_0()
+        .tint_color(color)
+}
+
 /// One focus change, not a transition on every edit or transcript update.
 pub(crate) const COMPOSER_FOCUS: nsh_core::LayoutTransition =
     nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, SWAP_MS);

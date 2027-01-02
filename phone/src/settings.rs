@@ -1,7 +1,9 @@
 //! A single control, compact until the editor has focus. The same choices
 //! drive the label, the checks and the handoff question.
 use crate::controls::{self, search_field};
-use crate::design::{BODY, GROUP, Icon, PART, SIBLING, SMALL, icon, ink, main_button, quiet};
+use crate::design::{
+    BODY, GROUP, Icon, PART, SIBLING, SMALL, grown, grown_icon, icon, ink, main_button, quiet,
+};
 use nsh_base::{SheetEvent, button, input, sheet, theme};
 use nsh_core::prelude::*;
 use rho_mobile_core::{ModelPick, PermissionMode, Runtime, SessionSettings, Setting};
@@ -29,7 +31,7 @@ fn summary_min(s: &SessionSettings) -> Points {
     let part = |value: &str| measure(value) + measure("·") + PART * 2.;
     let model = &s.model.label;
     let truncated = format!("{model:.1}…");
-    px(SHIELD + CHEVRON)
+    grown(SHIELD + CHEVRON)
         + PART * 2.
         + s.mode.map_or(Points::ZERO, |m| part(m.label()))
         + measure(model).min(measure(&truncated))
@@ -53,8 +55,8 @@ pub(crate) fn picker(
     let trigger = button()
         .test_id("settings-picker")
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
-        .min_h(px(48.))
-        .min_w(px(48.))
+        .min_h(|| grown(48.))
+        .min_w(|| grown(48.))
         .flex_row()
         .items_center()
         .gap(PART)
@@ -83,7 +85,7 @@ pub(crate) fn picker(
         .child(dynamic(move || {
             let bypass =
                 choices.with(|s| s.as_ref().and_then(|s| s.mode) == Some(PermissionMode::Bypass));
-            icon(
+            grown_icon(
                 if bypass {
                     Icon::ShieldOff
                 } else {
@@ -127,7 +129,7 @@ pub(crate) fn picker(
                 row
             })
         }))
-        .child(icon(Icon::Open, CHEVRON, quiet));
+        .child(grown_icon(Icon::Open, CHEVRON, quiet));
     view()
         .style_when(summary, |s| s.flex_1())
         .child(trigger)

@@ -3,7 +3,9 @@
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 
-use crate::design::{BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, icon, ink, on_primary, quiet};
+use crate::design::{
+    BODY, GROUP, Icon, SIBLING, SMALL, chat_fill, grown, grown_icon, icon, ink, on_primary, quiet,
+};
 use crate::live::Live;
 #[derive(Clone, PartialEq)]
 pub enum Filter {
@@ -18,27 +20,13 @@ impl Filter {
     }
 }
 
-const HEIGHT: Points = px(48.0);
-
 /// The height of every control in the row.
 fn field_height() -> Points {
-    HEIGHT.max(px(22.) * font_scale() + px(26.))
+    grown(48.)
 }
 
 fn round() -> Points {
-    field_height() * 0.5
-}
-
-/// What is `size` in a control of [`HEIGHT`], as large as the control.
-fn grown(size: f32) -> Points {
-    field_height() * (size / HEIGHT.0)
-}
-
-fn glyph(which: Icon, size: f32, color: impl Fn() -> AdaptiveColor + 'static) -> impl IntoElement {
-    image(which.asset())
-        .size(move || grown(size))
-        .flex_shrink_0()
-        .tint_color(color)
+    grown(24.)
 }
 
 pub fn controls(
@@ -99,7 +87,7 @@ pub fn controls(
                                             .gap(GROUP)
                                             .active(|s| s.opacity(0.7))
                                             .on_press(move || searching.set(true))
-                                            .child(glyph(Icon::Search, 20., quiet))
+                                            .child(grown_icon(Icon::Search, 20., quiet))
                                             .child(
                                                 text(move || {
                                                     SharedString::from(
@@ -137,7 +125,7 @@ pub fn controls(
                                     .justify_center()
                                     .active(|s| s.opacity(0.7))
                                     .on_press(new)
-                                    .child(glyph(Icon::Edit, 22., on_primary)),
+                                    .child(grown_icon(Icon::Edit, 22., on_primary)),
                             )
                     }),
                 ),
@@ -161,7 +149,7 @@ fn clear(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
         .justify_center()
         .active(|s| s.opacity(0.7))
         .on_press(action)
-        .child(glyph(Icon::Failed, 17., quiet))
+        .child(grown_icon(Icon::Failed, 17., quiet))
 }
 
 fn editor(
@@ -217,7 +205,7 @@ fn editor(
                         .items_center()
                         .pl(px(14.0))
                         .gap(GROUP)
-                        .child(glyph(Icon::Search, 20., quiet))
+                        .child(grown_icon(Icon::Search, 20., quiet))
                         .child(
                             input()
                                 .element_ref(&field)
