@@ -110,9 +110,7 @@
 //!   session name [`WORKER`], titled [`WORKER_TITLE`], which a test starts
 //!   first with [`FakeDaemon::start_session`].
 //! - The prompt "cards" says it looks, then sends [`CARDS`], then answers:
-//!   a run of cards between two replies. "older cards" sends them as a
-//!   rho from before typed notifications does: untimed, with nothing
-//!   beside them.
+//!   a run of cards between two replies.
 //! - Every other event goes out with the time it happened,
 //!   `event_time`, which a reset replays to the second, as rho does.
 //! - The prompt "report" answers with [`report`], a long reply that
@@ -371,8 +369,8 @@ use std::{
 
 use rho_protocol::{
     display::{
-        CodeWindow, DiffRow, DiffRowKind, NotificationCard, NotificationInfo, ToolBody, ToolCard,
-        ToolCardStatus, ToolFact, ToolFamily, ToolHeader,
+        CodeWindow, DiffRow, DiffRowKind, NotificationCard, ToolBody, ToolCard, ToolCardStatus,
+        ToolFact, ToolFamily, ToolHeader,
     },
     methods::{
         BackgroundItem, BackgroundStatus, BackgroundWork, Budget, FastModeOptions, IdempotencyKey,
@@ -386,10 +384,10 @@ use rho_protocol::{
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
-    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
-    PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
-    RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState,
-    SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent,
+    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageKind, ModelList, PermissionMode,
+    PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question, RefusedConnection,
+    Resolution, RestartCost, RetryReason, RpcError, Selection, ServiceState, SessionActivity,
+    SessionAttachResponse, SessionEvent, SessionUsage, StreamEvent, Subscription, ToolContent,
     ToolKind, ToolStatus, TurnOutcome, VersionMismatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
@@ -1683,11 +1681,7 @@ impl FakeDaemon {
             text: title.to_owned(),
         }];
         content.extend(attached);
-        session.publish(SessionEvent::UserMessage {
-            message: MessageId::new(format!("{id}-u1")),
-            content,
-            steer: None,
-        });
+        session.publish(said(MessageId::new(format!("{id}-u1")), content));
         session.say(&format!("{id}-m1"), "Done.");
         state.sessions.insert(id.to_owned(), session);
     }
@@ -1915,6 +1909,7 @@ impl FakeDaemon {
             runtime: None,
             model: Some(model("large")),
             reasoning: None,
+            source: None,
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
     }
@@ -1931,6 +1926,7 @@ impl FakeDaemon {
             runtime: Some(runtime.to_wire()),
             model: None,
             reasoning: None,
+            source: None,
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
     }
@@ -2413,10 +2409,12 @@ impl FakeDaemon {
             .get(session.as_str())?
             .history
             .iter()
-            .find(|sent| {
-                sent.notification
+            .find(|sent| match &sent.event {
+                SessionEvent::Card { display, .. } => display
                     .as_ref()
-                    .is_some_and(|info| info.id.as_str() == card)
+                    .and_then(|shown| shown.info.as_ref())
+                    .is_some_and(|info| info.id.as_str() == card),
+                _ => false,
             })?;
         sent.at
     }
@@ -2568,7 +2566,7 @@ impl FakeDaemon {
             parent.wake(turn, &result, "The subagent found the parser.");
         } else {
             // The running turn reads it at its next boundary, and answers.
-            parent.publish_card(&result);
+            parent.publish(result.event());
             parent.say("m-sub-told", "The subagent found the parser.");
         }
         let child = state
@@ -2584,8 +2582,6 @@ pub(crate) struct Card {
     title: String,
     text: String,
     tone: CardTone,
-    /// What it is about, as a typed notification says.
-    about: Option<Box<NotificationInfo>>,
     /// The card as rho's TUI draws it, when it is a notification.
     display: Option<Box<NotificationCard>>,
 }
@@ -2596,7 +2592,6 @@ impl Card {
             title: title.to_owned(),
             text: text.to_owned(),
             tone,
-            about: None,
             display: None,
         }
     }
@@ -2641,9 +2636,6 @@ enum Replayed {
 
 /// What a reset replays of a session, in parts ([`FakeSession::saved_replay`]).
 struct SavedReplay {
-    /// The agent and the choice for the sessions it starts, which no saved
-    /// transcript holds.
-    state: Vec<StreamEvent>,
     /// The saved conversation, then what came since its last save.
     conversation: Vec<StreamEvent>,
     /// The newest save, when no event of `conversation` follows it: it
@@ -2661,17 +2653,6 @@ fn event_time(seq: u64) -> u64 {
 /// ([`FakeSession::saves`]).
 fn saved_entry(saved: usize) -> EntryId {
     EntryId::new(format!("e{saved}"))
-}
-
-/// What an event goes out with beside it.
-enum Stamp {
-    /// Its time, and for a notification card, what the card is about.
-    Timed(Option<Box<NotificationInfo>>),
-    /// Nothing, as from a rho from before event times.
-    Untimed,
-    /// The time a real daemon sent it at, and what a card is about, as
-    /// [`FakeDaemon::replaying`] replays a recording.
-    Recorded(Option<u64>, Option<Box<NotificationInfo>>),
 }
 
 const MODELS: [(&str, &str); 3] = [("small", "Small"), ("large", "Large"), ("huge", "Huge")];
@@ -2765,6 +2746,8 @@ struct Settings {
     runtime_options: BTreeMap<String, String>,
     /// Whether a turn's prompt reached its agent, which fixes its options.
     agent_started: bool,
+    /// How the daemon serves runtimes, which changes what a session can do.
+    runtimes: RuntimeMethods,
 }
 
 impl Settings {
@@ -2781,6 +2764,7 @@ impl Settings {
             templates: Vec::new(),
             runtime_options: BTreeMap::new(),
             agent_started: false,
+            runtimes: RuntimeMethods::default(),
         }
     }
 
@@ -2831,8 +2815,9 @@ impl Settings {
         if self.engine != AgentRuntime::Rho {
             return runtimes::agent_options(self);
         }
-        SessionOptions {
-            model: ModelOptions {
+        let mut options = SessionOptions::new(
+            "",
+            ModelOptions {
                 current: self.model.clone(),
                 auth: if self.model.provider == BEDROCK {
                     bedrock::AWS_LOGIN
@@ -2842,12 +2827,7 @@ impl Settings {
                 .to_owned(),
                 available: self.rho_models(),
             },
-            reasoning: Some(ReasoningOptions {
-                current: self.reasoning,
-                available: reasoning_levels(&self.model),
-            }),
-            fast_mode: Some(FastModeOptions { enabled: self.fast }),
-            permission_mode: PermissionModeOptions {
+            PermissionModeOptions {
                 current: self.mode,
                 available: vec![
                     PermissionMode::Auto,
@@ -2856,62 +2836,70 @@ impl Settings {
                     PermissionMode::Supervised,
                 ],
             },
-            commands: vec![
-                SessionCommand {
-                    name: "compact".to_owned(),
-                    kind: CommandKind::Slash,
-                    description: "Compact".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: Some("[instructions]".to_owned()),
-                },
-                SessionCommand {
-                    name: "handoff".to_owned(),
-                    kind: CommandKind::Slash,
-                    description: "Start over from a full summary on the current model".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: Some("[focus]".to_owned()),
-                },
-                SessionCommand {
-                    name: format!("mcp:{MCP_DOCS}:{MCP_SEARCH}"),
-                    kind: CommandKind::Slash,
-                    description: "Search the docs".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: Some("<query>".to_owned()),
-                },
-                SessionCommand {
-                    name: "prompt:review".to_owned(),
-                    kind: CommandKind::Slash,
-                    description: "Review the change".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: None,
-                },
-                SessionCommand {
-                    name: "pstack".to_owned(),
-                    kind: CommandKind::Skill,
-                    description: "Route engineering work".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: None,
-                },
-                SessionCommand {
-                    name: "prove-it-works".to_owned(),
-                    kind: CommandKind::Skill,
-                    description: "Verify through the real path".to_owned(),
-                    audience: CommandAudience::Everyone,
-                    input_hint: None,
-                },
-                SessionCommand {
-                    name: format!("agent:{SUBAGENT_AGENT}"),
-                    kind: CommandKind::Slash,
-                    description: "Run the worker agent as a child session".to_owned(),
-                    audience: CommandAudience::Orchestration,
-                    input_hint: Some("<task>".to_owned()),
-                },
-            ]
-            .into_iter()
-            .chain(commands::template_commands(&self.templates))
-            .collect(),
-            added_dirs: self.added_dirs.clone(),
-        }
+        );
+        options.reasoning = Some(ReasoningOptions {
+            current: self.reasoning,
+            available: reasoning_levels(&self.model),
+        });
+        options.fast_mode = Some(FastModeOptions { enabled: self.fast });
+        options.commands = vec![
+            SessionCommand {
+                name: "compact".to_owned(),
+                kind: CommandKind::Slash,
+                description: "Compact".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: Some("[instructions]".to_owned()),
+            },
+            SessionCommand {
+                name: "handoff".to_owned(),
+                kind: CommandKind::Slash,
+                description: "Start over from a full summary on the current model".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: Some("[focus]".to_owned()),
+            },
+            SessionCommand {
+                name: format!("mcp:{MCP_DOCS}:{MCP_SEARCH}"),
+                kind: CommandKind::Slash,
+                description: "Search the docs".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: Some("<query>".to_owned()),
+            },
+            SessionCommand {
+                name: "prompt:review".to_owned(),
+                kind: CommandKind::Slash,
+                description: "Review the change".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: None,
+            },
+            SessionCommand {
+                name: "pstack".to_owned(),
+                kind: CommandKind::Skill,
+                description: "Route engineering work".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: None,
+            },
+            SessionCommand {
+                name: "prove-it-works".to_owned(),
+                kind: CommandKind::Skill,
+                description: "Verify through the real path".to_owned(),
+                audience: CommandAudience::Everyone,
+                input_hint: None,
+            },
+            SessionCommand {
+                name: format!("agent:{SUBAGENT_AGENT}"),
+                kind: CommandKind::Slash,
+                description: "Run the worker agent as a child session".to_owned(),
+                audience: CommandAudience::Orchestration,
+                input_hint: Some("<task>".to_owned()),
+            },
+        ]
+        .into_iter()
+        .chain(commands::template_commands(&self.templates))
+        .collect();
+        options.added_dirs.clone_from(&self.added_dirs);
+        options.engine = self.engine;
+        options.capabilities = runtimes::capabilities_of(self);
+        options
     }
 }
 
@@ -3026,7 +3014,7 @@ struct FakeSession {
     started_source: Option<rho_protocol::StartedSessionsSource>,
     state: JobState,
     /// When its last turn ended and a client said a person saw it since, as
-    /// its job says: stamped as rho's are ([`Self::publish_as`],
+    /// its job says: stamped as rho's are ([`Self::publish_at`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
     /// How many `rho/session/seen` it got.
@@ -3039,6 +3027,10 @@ struct FakeSession {
     /// The worktree of its own the job list says it works in.
     worktree: Option<SessionWorktree>,
     turn: Option<Turn>,
+    /// The last turn that ended, and how, since the session loaded.
+    last_turn: Option<(TurnId, TurnOutcome)>,
+    /// The message it streams ([`Self::write`]), and its text so far.
+    writing: Option<(MessageId, MessageKind, String)>,
     /// Every event so far, as it was published, which an attach replays:
     /// the `n`th has seq `n`.
     history: Vec<StreamEvent>,
@@ -3199,6 +3191,8 @@ impl FakeSession {
             prompted_by: None,
             queue: None,
             worktree: None,
+            last_turn: None,
+            writing: None,
             turn: None,
             history: Vec::new(),
             saved_events: 0,
@@ -3283,6 +3277,26 @@ impl FakeSession {
         session
     }
 
+    /// The session's options, whole, as an attach and each change say them.
+    fn options(&self) -> SessionOptions {
+        let mut options = self.settings.options();
+        if self.settings.recorded.is_none() {
+            options.agent.clone_from(&self.agent);
+            options.started_session_defaults = self.started.reported();
+        }
+        options
+            .started_session_defaults
+            .source
+            .clone_from(&self.started_source);
+        options
+    }
+
+    /// Tells clients the session's options as they are now.
+    fn publish_options(&mut self) {
+        let options = Box::new(self.options());
+        self.publish(SessionEvent::OptionsChanged { options });
+    }
+
     /// Follows the session from here, in the daemon's `stream`: the events
     /// after `after`, if it is a place in that stream, or else, after saved
     /// entry `after_entry`, what a reset sends from the event that marks
@@ -3294,33 +3308,23 @@ impl FakeSession {
         after: Option<&Cursor>,
         after_entry: Option<&EntryId>,
         (window, deferral): (Option<&ReplayWindow>, Option<ToolOutputDeferral>),
-        runtimes: RuntimeMethods,
     ) -> (SessionAttachResponse, deferral::Follower, Subscription) {
         let thin = |sent| deferral::thinned(sent, deferral.as_ref());
         let (after, after_entry) = self.places.known(after, after_entry);
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
-        let mut resumed_after = None;
-        let mut earlier = None;
-        let (replay, mut replayed, unmarked) = if let Some(after) = tail {
+        let (replay, replayed) = if let Some(after) = tail {
             self.tails += 1;
             (
                 Replay::Tail,
                 self.tail(after).into_iter().map(thin).collect(),
-                None,
             )
         } else {
             let SavedReplay {
-                mut state,
                 conversation,
                 unmarked,
             } = self.saved_replay();
-            // After the agent: what runs the session, and its agent's options, which no
-            // saved transcript holds.
-            for (ix, event) in self.runtime_events(runtimes).into_iter().enumerate() {
-                state.insert(1 + ix, StreamEvent::new(Seq(0), event));
-            }
             // A window counts what is sent: deferred items as their
             // placeholders.
             let conversation: Vec<StreamEvent> = conversation.into_iter().map(thin).collect();
@@ -3329,70 +3333,54 @@ impl FakeSession {
             let (replay, at) = match start {
                 SavedStart::After(entry, at) => {
                     self.resumes += 1;
-                    resumed_after = Some(entry);
-                    (Replay::Tail, at)
+                    (Replay::AfterEntry { entry }, at)
                 }
-                SavedStart::Reset { at, left_out } => {
-                    earlier = left_out;
-                    (Replay::Reset, at)
-                }
+                SavedStart::Reset { at, left_out } => (Replay::Reset { earlier: left_out }, at),
             };
-            let mut replayed: Vec<StreamEvent> = state
-                .into_iter()
-                .chain(conversation.into_iter().skip(at))
-                .collect();
+            let mut replayed: Vec<StreamEvent> = conversation.into_iter().skip(at).collect();
             // As the daemon numbers a reset's replay: 0 for all but the last.
             let last = replayed.len().saturating_sub(1);
             for (ix, sent) in replayed.iter_mut().enumerate() {
                 sent.seq = Seq(if ix == last { self.live_seq } else { 0 });
             }
-            let next = replayed.len();
-            (replay, replayed, unmarked.map(|entry| (entry, next)))
+            (replay, replayed)
         };
-        // A replay ends with the session's activity, under the stream's
-        // last seq, as rho's does; a subagent's stream sends none.
-        let ends_with_activity = matches!(
-            replayed.last(),
-            Some(StreamEvent {
-                event: SessionEvent::Activity { .. },
-                ..
-            })
-        );
-        // The browser and the suggestion as they are now, just before the
-        // trailing activity, as rho replays them, in a tail too.
-        for event in self.standing() {
-            let at = replayed.len() - usize::from(ends_with_activity);
-            replayed.insert(at, StreamEvent::new(Seq(0), event));
-        }
-        if !self.subagent && !ends_with_activity {
-            let activity = SessionEvent::Activity {
-                state: self.activity(),
-            };
-            replayed.push(StreamEvent::new(Seq(self.live_seq), activity));
-        }
-        if let Some((entry, next)) = unmarked {
-            if let Some(sent) = replayed.get_mut(next) {
-                sent.after_entry = Some(entry);
-            }
-        }
         let replay_events = u64::try_from(replayed.len()).unwrap_or(u64::MAX);
-        let (cwd, options) = (self.cwd.clone(), self.settings.options());
+        let cursor = Cursor {
+            stream,
+            seq: Seq(self.live_seq),
+        };
+        let (cwd, options) = (self.cwd.clone(), self.options());
         let mut answer =
-            SessionAttachResponse::new(stream, cwd, replay, replay_events, self.state, options)
+            SessionAttachResponse::new(cursor, cwd, replay, replay_events, self.state, options)
                 .with_missing(self.missing_hooks.clone());
-        answer.turn = self.turn.as_ref().map(|turn| turn.id.clone());
-        answer.turn_elapsed_ms = self.turn.as_ref().map(Turn::elapsed_ms);
+        if let Some(turn) = &self.turn {
+            answer.turn = Some(turn.id.clone());
+            answer.turn_elapsed_ms = Some(turn.elapsed_ms());
+        } else if let Some((turn, outcome)) = self.last_turn.clone() {
+            answer.turn = Some(turn);
+            answer.outcome = Some(outcome);
+        }
         answer.inputs = self.inputs();
         answer.title.clone_from(&self.title);
         answer.background.clone_from(&self.background);
+        answer.usage = self
+            .history
+            .iter()
+            .rev()
+            .find_map(|sent| match &sent.event {
+                SessionEvent::Usage(usage) => Some(*usage),
+                _ => None,
+            });
+        answer.browser.clone_from(&self.browser);
+        answer.suggestion.clone_from(&self.suggestion);
+        // A subagent's stream says neither.
+        if !self.subagent {
+            answer.activity = Some(self.activity());
+            answer.entry = self.saves.last().copied().map(saved_entry);
+        }
         if !self.messages.is_empty() {
             answer = answer.with_queue(self.messages.to_wire());
-        }
-        if let Some(entry) = resumed_after {
-            answer = answer.with_resumed_after(entry);
-        }
-        if let Some(entry) = earlier {
-            answer = answer.with_earlier(entry);
         }
         let (publisher, subscription) = subscription(BACKLOG, replayed);
         let follower = deferral::Follower::new(publisher, deferral);
@@ -3418,22 +3406,18 @@ impl FakeSession {
         self.history[skip..].to_vec()
     }
 
-    /// The whole session, as a reset replays it, after the agent it runs
-    /// as and the choice for the sessions it starts, which no saved
-    /// transcript holds. It leaves out background events, as rho's saved
-    /// transcripts hold none (rho replays them only for a turn in
-    /// progress, which the fake doesn't keep apart): the attach response
-    /// lists the work as it is now, without work whose result the model
-    /// has. Nor do they hold pull requests, which a client asks for,
-    /// marks, which the list reports, or changes to the choice for started
-    /// sessions. Nor does it mark steers, or name a browser call's tab or
-    /// element, as rho's doesn't. Nor do they hold
-    /// turn starts or ends, a compaction's start, or provider requests and
-    /// retries: rho replays those only after its last save, which leaves
-    /// the latest turn's end, until a restart or an unload. Nor, once saved,
+    /// The whole session, as a reset replays it. It leaves out background
+    /// events, as rho's saved transcripts hold none (rho replays them only
+    /// for a turn in progress, which the fake doesn't keep apart): the
+    /// attach response lists the work as it is now, without work whose
+    /// result the model has. Nor do they hold pull requests, which a client
+    /// asks for, marks, which the list reports, or what the attach response
+    /// says, such as the usage. Nor does it mark steers, or name a browser
+    /// call's tab, as rho's doesn't. Nor do they hold turn starts, how a
+    /// message streamed, a compaction's start, or provider requests and
+    /// retries: rho replays those only after its last save. Nor, once saved,
     /// does it hold the messages rho saves no row for ([`Self::unreplayed`]).
-    /// A saved event keeps its time to the second, as rho's file does, and
-    /// the agent and the choice have none.
+    /// A saved event keeps its time to the second, as rho's file does.
     ///
     /// Each saved event that follows a save marks it, as rho marks its
     /// saved entries ([`Self::saves`]); a subagent's stream marks none, as
@@ -3445,10 +3429,6 @@ impl FakeSession {
             .copied()
             .filter(|_| !self.subagent)
             .peekable();
-        let agent = SessionEvent::Agent {
-            id: self.agent.clone(),
-        };
-        let started = SessionEvent::StartedSessionDefaults(self.started.reported());
         let history = self
             .history
             .iter()
@@ -3473,33 +3453,18 @@ impl FakeSession {
                 }
                 match &mut sent.event {
                     SessionEvent::UserMessage { steer, .. } => *steer = None,
-                    // rho sends a browser call's tab and element live only.
+                    // rho sends a browser call's tab live only.
                     SessionEvent::ToolCall(update) => {
                         if let Some(content) = &mut update.content {
-                            content.retain(|item| {
-                                !matches!(
-                                    item,
-                                    ToolContent::Browser { .. } | ToolContent::BrowserElement(_)
-                                )
-                            });
+                            content.retain(|item| !matches!(item, ToolContent::Browser { .. }));
                         }
                     }
                     _ => {}
                 }
                 (ix, sent)
             });
-        let source = self
-            .started_source
-            .clone()
-            .map(SessionEvent::StartedSessionsSource);
-        let state = std::iter::once(agent)
-            .chain(source)
-            .chain([started])
-            .map(|event| StreamEvent::new(Seq(0), event))
-            .collect();
         let conversation = past_ends::told(history, &self.past_ends);
         SavedReplay {
-            state,
             conversation,
             unmarked: saves.last().map(saved_entry),
         }
@@ -3509,7 +3474,8 @@ impl FakeSession {
     fn replayed(&self, sent: &StreamEvent) -> Replayed {
         match &sent.event {
             SessionEvent::State { .. }
-            | SessionEvent::TurnEnded { .. }
+            | SessionEvent::MessageStarted { .. }
+            | SessionEvent::MessageChunk { .. }
             | SessionEvent::Compaction {
                 status:
                     CompactionStatus::Started { .. }
@@ -3517,27 +3483,24 @@ impl FakeSession {
                     | CompactionStatus::Cancelled,
                 ..
             }
+            // The attach response has the options and the title as they are.
+            | SessionEvent::OptionsChanged { .. }
+            | SessionEvent::TitleChanged { .. }
             | SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
             | SessionEvent::ProviderRetry { .. } => Replayed::Unsaved,
             SessionEvent::UserMessage { message, .. }
-            | SessionEvent::AgentMessageChunk { message, .. }
+            | SessionEvent::MessageEnded { message, .. }
                 if self.unreplayed.contains(message) =>
             {
                 Replayed::Unsaved
             }
-            // rho saves a handoff once it completes, and replays it once,
-            // with its summary.
-            SessionEvent::Handoff {
-                compaction,
-                handoff,
-            } if handoff.summary.is_none() || !self.completed(compaction) => Replayed::Unsaved,
             SessionEvent::Background { .. }
             | SessionEvent::Activity { .. }
             | SessionEvent::PullRequests { .. }
-            | SessionEvent::StartedSessionDefaults(_)
-            | SessionEvent::StartedSessionsSource(_)
-            | SessionEvent::Engine { .. }
+            // The attach response says it, or a saved turn's own end does.
+            | SessionEvent::TurnEnded { .. }
+            | SessionEvent::Usage(_)
             | SessionEvent::Browser { .. }
             | SessionEvent::Suggestion { .. }
             | SessionEvent::MarkChanged { .. } => Replayed::Never,
@@ -3547,13 +3510,7 @@ impl FakeSession {
 
     /// [`Self::saved_replay`] whole.
     fn transcript(&self) -> Vec<StreamEvent> {
-        let SavedReplay {
-            mut state,
-            conversation,
-            ..
-        } = self.saved_replay();
-        state.extend(conversation);
-        state
+        self.saved_replay().conversation
     }
 
     /// Loads the session again, as rho's daemon does from its file after a
@@ -3561,6 +3518,7 @@ impl FakeSession {
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
         self.jobs.unload();
+        self.last_turn = None;
         self.at_restart = if self.turn.is_some() && !self.jobs.is_run() {
             TurnAtRestart::CutShort
         } else {
@@ -3594,8 +3552,10 @@ impl FakeSession {
 
     /// Saves every event so far, and marks the next event published with
     /// the newest saved entry, as rho marks the first event after a save;
-    /// a subagent's stream marks none.
+    /// a subagent's stream marks none. A save holds whole messages, so the
+    /// one under way ends first.
     fn save_and_mark(&mut self) {
+        self.end_message();
         let saved = self.save();
         if !self.subagent {
             self.mark_next = saved;
@@ -3618,41 +3578,18 @@ impl FakeSession {
     }
 
     /// Records `event` and sends it to every attached client, with the
-    /// time it happened ([`event_time`]).
+    /// time it happened ([`event_time`]). One that a message under way ends
+    /// at ends that first.
     fn publish(&mut self, event: SessionEvent) {
-        self.publish_as(event, Stamp::Timed(None), None);
+        if ends_message(&event) {
+            self.end_message();
+        }
+        let at = event_time(self.live_seq + 1);
+        self.publish_at(event, Some(at));
     }
 
-    /// Records result `card` and sends it to every attached client, with
-    /// what it is about when it says.
-    fn publish_card(&mut self, card: &Card) {
-        self.publish_as(card.event(), Stamp::Timed(card.about.clone()), None);
-    }
-
-    /// Records notification card `card` and sends it to every attached
-    /// client, as `sender` does.
-    fn notify(&mut self, card: &FakeCard, sender: cards::Sender) {
-        let stamp = match sender {
-            cards::Sender::Typed => Stamp::Timed(Some(card.info())),
-            cards::Sender::Older => Stamp::Untimed,
-        };
-        self.publish_as(card.event(), stamp, None);
-    }
-
-    /// Records `event`, stamped as `stamp` says and, for a user message the
-    /// person did not write, with its `origin`, and sends it to every
-    /// attached client.
-    fn publish_as(&mut self, event: SessionEvent, stamp: Stamp, origin: Option<MessageOrigin>) {
-        self.publish_with(event, stamp, origin, None);
-    }
-
-    fn publish_with(
-        &mut self,
-        event: SessionEvent,
-        stamp: Stamp,
-        origin: Option<MessageOrigin>,
-        about: Option<Box<rho_protocol::PromptAbout>>,
-    ) {
+    /// [`Self::publish`], of an event that happened `at`.
+    fn publish_at(&mut self, event: SessionEvent, at: Option<u64>) {
         if let SessionEvent::State { state, .. } = &event {
             // As rho's daemon does, a session's turn that ends stamps its
             // end, and one that starts or queues clears both times; a
@@ -3678,19 +3615,7 @@ impl FakeSession {
         let mut sent = StreamEvent::new(Seq(self.live_seq), event);
         // The first event after a turn's save marks it, as rho's does.
         sent.after_entry = self.mark_next.take();
-        sent.origin = origin;
-        sent.about = about;
-        match stamp {
-            Stamp::Timed(notification) => {
-                sent.at = Some(event_time(self.live_seq));
-                sent.notification = notification;
-            }
-            Stamp::Recorded(at, notification) => {
-                sent.at = at;
-                sent.notification = notification;
-            }
-            Stamp::Untimed => {}
-        }
+        sent.at = at;
         self.publishers.retain(|publisher| {
             match publisher.try_publish(sent.clone()) {
                 Ok(()) => true,
@@ -3718,21 +3643,65 @@ impl FakeSession {
         self.publish(SessionEvent::State { state, turn });
     }
 
-    /// Its browser and the message it suggests, as their events say them.
-    fn standing(&self) -> impl Iterator<Item = SessionEvent> {
-        let browser = self.browser.clone().map(|browser| SessionEvent::Browser {
-            browser: Box::new(browser),
-        });
-        let suggestion = self.suggestion.clone();
-        let suggestion = suggestion.map(|text| SessionEvent::Suggestion { text: Some(text) });
-        browser.into_iter().chain(suggestion)
+    /// Says all of `text` at once, as message `message`.
+    fn say(&mut self, message: &str, text: &str) {
+        self.say_as(MessageKind::Agent, message, text);
     }
 
-    fn say(&mut self, message: &str, text: &str) {
-        self.publish(SessionEvent::AgentMessageChunk {
+    fn say_as(&mut self, kind: MessageKind, message: &str, text: &str) {
+        self.end_message();
+        self.publish(SessionEvent::MessageEnded {
             message: MessageId::new(message),
+            kind,
             text: text.to_owned(),
         });
+    }
+
+    /// Streams `text`, more of `message`, which goes on until what ends it
+    /// ([`ends_message`]).
+    fn write(&mut self, kind: MessageKind, message: &str, text: &str) {
+        let message = MessageId::new(message);
+        if self.writing.as_ref().is_none_or(|open| open.0 != message) {
+            self.end_message();
+            self.publish(SessionEvent::MessageStarted {
+                message: message.clone(),
+                kind,
+            });
+            self.writing = Some((message.clone(), kind, String::new()));
+        }
+        if let Some((.., said)) = &mut self.writing {
+            said.push_str(text);
+        }
+        self.publish(SessionEvent::MessageChunk {
+            message,
+            text: text.to_owned(),
+        });
+    }
+
+    /// Ends the turn's reply: `message`, if it still streams, with the whole
+    /// `text`, or else a message of its own that says `text` at once.
+    fn finish_message(&mut self, message: &str, text: &str) {
+        match &mut self.writing {
+            Some((open, _, said)) if open.as_str() == message => {
+                if text.starts_with(said.as_str()) {
+                    text.clone_into(said);
+                }
+                self.end_message();
+            }
+            _ if text.is_empty() => {}
+            _ => self.say(&format!("{message}-end"), text),
+        }
+    }
+
+    /// Ends the message it streams, if it does.
+    fn end_message(&mut self) {
+        if let Some((message, kind, text)) = self.writing.take() {
+            self.publish(SessionEvent::MessageEnded {
+                message,
+                kind,
+                text,
+            });
+        }
     }
 
     /// Publishes tool call `id` as a rho 3 daemon does: its title, kind and
@@ -3807,11 +3776,15 @@ impl FakeSession {
             id: id.clone(),
             status: CompactionStatus::Started {
                 trigger: Some(trigger),
+                handoff: None,
             },
         });
         self.publish(SessionEvent::Compaction {
             id,
-            status: CompactionStatus::Completed { counts: COMPACTED },
+            status: CompactionStatus::Completed {
+                counts: COMPACTED,
+                handoff: None,
+            },
         });
     }
 
@@ -3828,11 +3801,12 @@ impl FakeSession {
             PlanStatus::Pending,
         ]);
         self.publish(SessionEvent::ProviderRequest);
-        self.say(&format!("m-{id}-1"), "Half an ans");
+        self.write(MessageKind::Agent, &format!("m-{id}-1"), "Half an ans");
         self.publish(SessionEvent::ResponseDiscarded);
         self.publish(SessionEvent::ProviderRetry {
             reason: RetryReason::RateLimit,
             retry_after_ms: Some(30_000),
+            attempt: None,
         });
     }
 
@@ -3939,11 +3913,12 @@ impl FakeSession {
     /// about background work that ended. It runs until a steer ends it.
     fn wake(&mut self, turn: Turn, result: &Card, told: &str) {
         let id = self.begin_own_turn(turn);
-        self.publish_card(result);
-        self.publish(SessionEvent::ThoughtChunk {
-            message: MessageId::new(format!("th-{id}")),
-            text: "Reading what ended.".to_owned(),
-        });
+        self.publish(result.event());
+        self.say_as(
+            MessageKind::Thought,
+            &format!("th-{id}"),
+            "Reading what ended.",
+        );
         self.say(&format!("m-{id}"), told);
     }
 
@@ -3991,6 +3966,7 @@ impl FakeSession {
         if self.background.len() != listed {
             self.report_background();
         }
+        self.last_turn = Some((turn.id.clone(), outcome.clone()));
         self.publish(SessionEvent::TurnEnded {
             turn: turn.id.clone(),
             outcome,
@@ -4113,18 +4089,12 @@ impl FakeSession {
             vec![
                 text("Success. Updated the following files:\nM src/new.rs"),
                 ToolContent::Diff {
-                    path: from.clone(),
+                    path: to,
                     old_text: Some(old.to_owned()),
-                    new_text: String::new(),
-                    deleted: true,
-                },
-                ToolContent::Diff {
-                    path: to.clone(),
-                    old_text: None,
                     new_text: new.to_owned(),
                     deleted: false,
+                    moved_from: Some(from),
                 },
-                ToolContent::Moved { from, path: to },
             ],
             moved,
         );
@@ -4169,7 +4139,7 @@ impl FakeSession {
     fn stream_answer(&mut self, message: &str, text: &str) {
         for chunk in text.as_bytes().chunks(STREAM_CHUNK) {
             let chunk = std::str::from_utf8(chunk).expect("a streamed reply is ASCII");
-            self.say(message, chunk);
+            self.write(MessageKind::Agent, message, chunk);
         }
         self.answered(text, AnswerStop::EndTurn);
     }
@@ -4177,11 +4147,9 @@ impl FakeSession {
     /// Ends the turn, whose reply `text` is already said; `stop` is why it
     /// stopped.
     fn answered(&mut self, text: &str, stop: AnswerStop) {
-        self.publish(SessionEvent::Usage {
-            used_tokens: 2500,
-            window_tokens: Some(10_000),
-            cost_usd_micros: Some(10_000),
-        });
+        let mut usage = SessionUsage::of_context(2500, Some(10_000));
+        usage.cost_usd_micros = Some(10_000);
+        self.publish(SessionEvent::Usage(usage));
         self.end_turn(
             TurnOutcome::Answered {
                 text: text.to_owned(),
@@ -4239,13 +4207,37 @@ fn shell_output(output: &str) -> ToolContent {
     text(&format!("stdout:\n{output}\n\ntime: 0.1s"))
 }
 
+/// Whether a message under way ends at `event`, as the conversation goes on
+/// to something else.
+fn ends_message(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::UserMessage { .. }
+            | SessionEvent::ToolCall(_)
+            | SessionEvent::Card { .. }
+            | SessionEvent::Compaction { .. }
+            | SessionEvent::ResponseDiscarded
+            | SessionEvent::TurnEnded { .. }
+    )
+}
+
 fn user_message(id: &str, text: &str) -> SessionEvent {
-    SessionEvent::UserMessage {
-        message: MessageId::new(id),
-        content: vec![ContentBlock::Text {
+    said(
+        MessageId::new(id),
+        vec![ContentBlock::Text {
             text: text.to_owned(),
         }],
+    )
+}
+
+/// User message `message`, of `content`, which the person wrote.
+fn said(message: MessageId, content: Vec<ContentBlock>) -> SessionEvent {
+    SessionEvent::UserMessage {
+        message,
+        content,
         steer: None,
+        origin: None,
+        about: None,
     }
 }
 
@@ -4305,6 +4297,9 @@ fn seeded_sessions(script: &Script) -> BTreeMap<String, FakeSession> {
             FakeSession::new("/w/b", Some(&title), updated),
         );
     }
+    for session in sessions.values_mut() {
+        session.settings.runtimes = script.runtimes;
+    }
     sessions
 }
 
@@ -4317,7 +4312,7 @@ fn old_session(script: &Script) -> FakeSession {
         old.say("long", &long_paragraph());
     }
     if script.old_cards {
-        old.say_cards("old-cards", cards::Sender::Typed);
+        old.say_cards("old-cards");
         old.say("old-cards", "One test fails; the rest is good news.");
     }
     match script.old_outputs {
@@ -4349,13 +4344,14 @@ fn replay(session: &mut FakeSession, script: &Script) {
             &format!("Question {n}: what does this do?"),
         ));
         let _ = session.save();
-        session.publish(SessionEvent::ThoughtChunk {
-            message: MessageId::new(format!("th{n}")),
-            text: format!(
+        session.say_as(
+            MessageKind::Thought,
+            &format!("th{n}"),
+            &format!(
                 "**Finding the walker**\n\nThe **tree** walk for {n} is probably in \
                  [src/{n}.rs](https://example.com/walk/{n})."
             ),
-        });
+        );
         tool_calls(session, n);
         let items: Vec<String> = (0..6)
             .map(|i| format!("- item {i} with `code` and *emphasis*"))
@@ -4966,6 +4962,7 @@ impl State {
             .get(workspace)
             .unwrap_or_else(|| panic!("the fake daemon has no session {workspace}"));
         let mut session = FakeSession::new(&owner.cwd.to_string_lossy(), Some(title), date);
+        session.settings.runtimes = self.runtimes;
         if let Some(parent) = parent {
             session.parent = Some(parent.to_owned());
             session.started.clone_from(&owner.started);

@@ -118,7 +118,7 @@ impl FakeSession {
     pub(super) fn replied(&self) -> bool {
         self.history[self.model_handoffs.handed_off_at..]
             .iter()
-            .any(|sent| matches!(sent.event, SessionEvent::AgentMessageChunk { .. }))
+            .any(|sent| matches!(sent.event, SessionEvent::MessageEnded { .. }))
     }
 
     /// Hands the session off to the agent of `to`'s runtime, as
@@ -278,11 +278,11 @@ impl FakeSession {
         Some(mode_refusal(runtime, mode, available, message))
     }
 
-    /// Completes handoff `compaction`, of `handoff`: the handoff again with
-    /// its summary, the compaction's end, then the switch, which clients
-    /// learn of as the session's options. A switch to another runtime
-    /// reopens the session on its agent, which detaches every client as
-    /// fallen behind.
+    /// Completes handoff `compaction`, of `handoff`: the compaction's end,
+    /// then the switch, which clients learn of as the session's options. A
+    /// switch to another runtime reopens the session on its agent, which
+    /// detaches every client as fallen behind: the next attach's answer has
+    /// the options then.
     fn complete_handoff(
         &mut self,
         compaction: CompactionId,
@@ -299,10 +299,10 @@ impl FakeSession {
         if let Some(model) = &handoff.to.model {
             self.switch_model(model.clone());
         }
-        let options = self.settings.options();
-        self.publish(SessionEvent::OptionsChanged {
-            options: Box::new(options.clone()),
-        });
+        let options = self.options();
+        if !reopens {
+            self.publish_options();
+        }
         // rho saves the conversation the handoff left.
         self.save_and_mark();
         self.model_handoffs.handed_off_at = self.history.len();
@@ -314,8 +314,7 @@ impl FakeSession {
         SessionConfigureResponse { options }
     }
 
-    /// Starts handing off as `handoff` says: its compaction, then the
-    /// `handoff` event under its id, which this returns.
+    /// Starts handing off as `handoff` says, and returns its compaction's id.
     fn start_handoff(&mut self, handoff: &ContextHandoff) -> CompactionId {
         self.model_handoffs.started += 1;
         let compaction = CompactionId::new(format!("h-{}", self.model_handoffs.started));
@@ -323,25 +322,20 @@ impl FakeSession {
             id: compaction.clone(),
             status: CompactionStatus::Started {
                 trigger: Some(CompactionTrigger::Handoff),
+                handoff: Some(Box::new(handoff.clone())),
             },
-        });
-        self.publish(SessionEvent::Handoff {
-            compaction: compaction.clone(),
-            handoff: Box::new(handoff.clone()),
         });
         compaction
     }
 
-    /// Ends handoff `compaction`, of `handoff`, done: the `handoff` event
-    /// again with its summary, then the compaction's end.
+    /// Ends handoff `compaction`, of `handoff`, done, now with its summary.
     fn end_handoff(&mut self, compaction: CompactionId, handoff: &ContextHandoff) {
-        self.publish(SessionEvent::Handoff {
-            compaction: compaction.clone(),
-            handoff: Box::new(handoff.clone().with_summary(HANDOFF_SUMMARY)),
-        });
         self.publish(SessionEvent::Compaction {
             id: compaction,
-            status: CompactionStatus::Completed { counts: COMPACTED },
+            status: CompactionStatus::Completed {
+                counts: COMPACTED,
+                handoff: Some(Box::new(handoff.clone().with_summary(HANDOFF_SUMMARY))),
+            },
         });
     }
 
@@ -385,16 +379,6 @@ impl FakeSession {
             status: CompactionStatus::Cancelled,
         });
         let _ = answer.send(Err(failure(&handoff, "cancelled")));
-    }
-
-    /// Whether compaction `id` completed, as a handoff rho saves did.
-    pub(super) fn completed(&self, id: &CompactionId) -> bool {
-        self.history.iter().any(|sent| {
-            matches!(&sent.event, SessionEvent::Compaction {
-                id: ended,
-                status: CompactionStatus::Completed { .. },
-            } if ended == id)
-        })
     }
 }
 

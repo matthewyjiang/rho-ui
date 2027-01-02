@@ -622,13 +622,13 @@ impl super::FakeSession {
         let (status, content) = match finished {
             None => (ToolStatus::InProgress, None),
             Some((tab, element)) => {
-                let mut content = vec![
+                let content = vec![
                     super::text(&format!("{tool} done")),
                     ToolContent::Browser {
                         tab: tab.to_owned(),
+                        element,
                     },
                 ];
-                content.extend(element.map(ToolContent::BrowserElement));
                 (ToolStatus::Completed, Some(content))
             }
         };

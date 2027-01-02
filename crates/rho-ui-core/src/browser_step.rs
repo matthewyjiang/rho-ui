@@ -22,12 +22,10 @@ pub struct BrowserStep {
     /// The point a click or hover by coordinate acted on, in the
     /// viewport's CSS pixels.
     point: Option<(f64, f64)>,
-    /// The tab it acted in, once it finished well
+    /// The tab it acted in, once it finished well, and for a click or hover
+    /// by ref the element it acted on and where that was
     /// (`ToolContent::Browser`).
-    tab: Option<String>,
-    /// The element a finished click or hover by ref acted on, and where it
-    /// was (`ToolContent::BrowserElement`).
-    element: Option<BrowserElement>,
+    acted_in: Option<(String, Option<BrowserElement>)>,
 }
 
 /// Where on a tab's page a browser call acted, for the panel to mark.
@@ -58,8 +56,7 @@ impl BrowserStep {
             line: tool.map_or_else(|| name.to_owned(), |tool| tool.verb().to_owned()),
             named_tab: None,
             point: None,
-            tab: None,
-            element: None,
+            acted_in: None,
         }
     }
 
@@ -125,9 +122,8 @@ impl BrowserStep {
     /// Takes what the call's finished content says: the tab it acted in
     /// and the element it acted on, replacing what it said before, as
     /// content replaces a call's whole content.
-    pub(crate) fn finished(&mut self, tab: Option<String>, element: Option<BrowserElement>) {
-        self.tab = tab;
-        self.element = element;
+    pub(crate) fn finished(&mut self, acted_in: Option<(String, Option<BrowserElement>)>) {
+        self.acted_in = acted_in;
     }
 
     /// The call in one line, such as `Click ref_12` or `Navigate
@@ -139,7 +135,7 @@ impl BrowserStep {
     /// The tab it acted in, once it finished well: failed calls, `list_tabs`,
     /// `close_tab` and replays of saved calls have none.
     pub fn tab(&self) -> Option<&str> {
-        self.tab.as_deref()
+        self.acted_in.as_ref().map(|(tab, _)| tab.as_str())
     }
 
     /// Where on the page of `browser` it acted, if rho says: a click or
@@ -147,15 +143,15 @@ impl BrowserStep {
     /// acted in or named, else the browser's current one; one by ref once
     /// it finished.
     pub(crate) fn mark<'a>(&'a self, browser: &'a SessionBrowser) -> Option<BrowserMark<'a>> {
-        if let Some(element) = &self.element {
+        if let Some((tab, Some(element))) = &self.acted_in {
             return Some(BrowserMark {
-                tab: &element.tab,
+                tab,
                 at: MarkAt::Element(element),
             });
         }
         let (x, y) = self.point?;
-        let tab = self.tab.as_ref().or(self.named_tab.as_ref());
-        let tab = tab.or(browser.current.as_ref())?;
+        let tab = self.tab().or(self.named_tab.as_deref());
+        let tab = tab.or(browser.current.as_deref())?;
         Some(BrowserMark {
             tab,
             at: MarkAt::Point(x, y),

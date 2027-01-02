@@ -209,6 +209,7 @@ pub(super) fn big_outputs(session: &mut FakeSession) {
                 old_text: Some(old),
                 new_text: new,
                 deleted: false,
+                moved_from: None,
             },
         ],
         edited,

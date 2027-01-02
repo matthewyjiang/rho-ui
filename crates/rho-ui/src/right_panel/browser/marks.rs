@@ -2,7 +2,7 @@
 //! click or hover by coordinate pings its point, from the call's input, as
 //! soon as it runs; a finished click or hover by ref outlines the element
 //! with its ref, from the box rho measured just before the call acted
-//! (`ToolContent::BrowserElement`). A mark lasts until the next browser
+//! (`ToolContent::Browser`). A mark lasts until the next browser
 //! call, as the page may have changed since. It shows only over a frame
 //! of the agent's viewport, which its point or box is in: a person
 //! driving has the page laid out at their own size.
@@ -80,7 +80,7 @@ impl BrowserSurface {
                     .text_xs()
                     .line_height(LABEL)
                     .font_family(theme.mono_font_family.clone())
-                    .child(element.element.clone());
+                    .child(element.reference.clone());
                 let line = LABEL.to_pixels(window.rem_size());
                 let label = div()
                     .absolute()

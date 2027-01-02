@@ -32,7 +32,7 @@
 //!   from any other mode ([`ErrorCode::PermissionModeUnsupported`]). Its
 //!   turn for [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose
 //!   `devin` is signed out.
-//! - [`capabilities`] is what every reset replay's `engine` event lists,
+//! - [`capabilities`] is what a session's options list,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree. With
 //!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
@@ -497,7 +497,7 @@ fn kiro_info() -> RuntimeInfo {
         .with_options(SeenRuntimeOptions::new(vec![effort], seen_at))
 }
 
-/// Every capability, in the order the `engine` event lists them, as rho's.
+/// Every capability, in the order a session's options list them, as rho's.
 const ALL: [SessionCapability; 17] = [
     SessionCapability::Rewind,
     SessionCapability::Fork,
@@ -567,7 +567,7 @@ agent_reasons!(devin_reason, "Devin");
 agent_reasons!(kiro_reason, "Kiro");
 
 /// Why a session `engine` runs can't do `capability`, for a person, as the
-/// `engine` event and the refusal say it; `None` when it can.
+/// options and the refusal say it; `None` when it can.
 pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Option<&'static str> {
     match engine {
         AgentRuntime::ClaudeCli => claude_code_reason(capability),
@@ -586,7 +586,7 @@ pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Optio
 }
 
 /// What a session `engine` runs can do: every capability, each it can't
-/// with why, as its `engine` event lists them.
+/// with why, as its options list them.
 pub fn capabilities(engine: AgentRuntime) -> Vec<SessionCapabilityStatus> {
     ALL.into_iter()
         .map(|capability| {
@@ -596,19 +596,22 @@ pub fn capabilities(engine: AgentRuntime) -> Vec<SessionCapabilityStatus> {
         .collect()
 }
 
-/// The `engine` event of a session `engine` runs, as a daemon that serves
-/// `runtimes` sends it.
-pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> SessionEvent {
+/// What a session with `settings` can do, as its options say: on a daemon
+/// that serves runtimes as its does, and once a turn's prompt reached its
+/// agent, no change of the agent's own options.
+pub(super) fn capabilities_of(settings: &Settings) -> Vec<SessionCapabilityStatus> {
+    let (engine, runtimes) = (settings.engine, settings.runtimes);
     let mut capabilities = capabilities(engine);
     for status in &mut capabilities {
-        if runtimes.adds(engine, status.capability) {
+        let capability = status.capability;
+        if runtimes.adds(engine, capability) {
             status.unavailable = None;
         }
+        if settings.agent_started && capability == SessionCapability::RuntimeOptions {
+            status.unavailable = Some(super::runtime_options::started_reason(engine));
+        }
     }
-    SessionEvent::Engine {
-        engine,
-        capabilities,
-    }
+    capabilities
 }
 
 /// `Ok` when a session `engine` runs can do `capability`, else rho's typed
@@ -630,19 +633,16 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
     Some(match change {
         Change::Model { model, .. } if model_runtime(model) != engine => Needs::SwitchRuntime,
         Change::Model { .. } => Needs::SwitchModel,
-        Change::Reasoning { .. } | Change::FastMode { .. } | Change::ModelCatalog => {
-            Needs::ModelSettings
-        }
+        Change::Reasoning { .. } | Change::FastMode { .. } => Needs::ModelSettings,
         Change::PermissionMode { .. } => Needs::PermissionMode,
         Change::StartedSessionPermissionMode { .. }
         | Change::StartedSessionModel { .. }
-        | Change::StartedSessionRuntime { .. }
+        | Change::StartedSessionsInherit
         | Change::StartedSessionReasoning { .. }
         | Change::AgentCatalog => Needs::Delegation,
         Change::Context { .. } => Needs::AddContext,
         Change::AddDirectory { .. } => Needs::AddDirectory,
         Change::SelectNode { .. } => Needs::Fork,
-        Change::RewindWorkspace { .. } => Needs::Rewind,
         _ => return None,
     })
 }
@@ -677,8 +677,9 @@ pub(super) fn fails_at_once(
 /// runtime's models, signed in as their provider, the reasoning it runs at
 /// alone, the permission modes it [`takes`], and no fast mode or commands.
 pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
-    SessionOptions {
-        model: ModelOptions {
+    let mut options = SessionOptions::new(
+        "",
+        ModelOptions {
             current: settings.model.clone(),
             // The runtime signs in itself; rho names its provider.
             auth: model_provider(settings.engine)
@@ -686,18 +687,20 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
                 .to_owned(),
             available: offered(&settings.model),
         },
-        reasoning: Some(ReasoningOptions {
-            current: settings.reasoning,
-            available: vec![settings.reasoning],
-        }),
-        fast_mode: None,
-        permission_mode: PermissionModeOptions {
+        PermissionModeOptions {
             current: settings.mode,
             available: takes(settings.engine),
         },
-        commands: Vec::new(),
-        added_dirs: settings.added_dirs.clone(),
-    }
+    );
+    options.reasoning = Some(ReasoningOptions {
+        current: settings.reasoning,
+        available: vec![settings.reasoning],
+    });
+    options.added_dirs.clone_from(&settings.added_dirs);
+    options.engine = settings.engine;
+    options.capabilities = capabilities_of(settings);
+    options.runtime_options = settings.runtime_options.clone();
+    options
 }
 
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens

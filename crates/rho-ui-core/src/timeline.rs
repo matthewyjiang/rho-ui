@@ -560,7 +560,7 @@ mod tests {
                 "agent run" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
                     "content": [{"type": "subagent", "run": text}]}),
-                "thought" => serde_json::json!({"type": "thought_chunk",
+                "thought" => serde_json::json!({"type": "message_ended", "kind": "thought",
                     "message": format!("m{n}"), "text": text}),
                 "runs" => serde_json::json!({"type": "state", "state": "running",
                     "turn": "t"}),
@@ -569,7 +569,7 @@ mod tests {
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
                 "card" => serde_json::json!({"type": "card", "title": text,
                     "markdown": "", "plain": "", "tone": "neutral"}),
-                "agent" => serde_json::json!({"type": "agent_message_chunk",
+                "agent" => serde_json::json!({"type": "message_ended", "kind": "agent",
                     "message": format!("m{n}"), "text": text}),
                 _ => serde_json::json!({"type": "user_message",
                     "message": format!("m{n}"), "content": [{"type": "text", "text": text}]}),
@@ -578,10 +578,7 @@ mod tests {
                 seq: rho_protocol::Seq(0),
                 event: serde_json::from_value(event).expect("the script is a valid event"),
                 at: at.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
-                notification: None,
                 after_entry: None,
-                about: None,
-                origin: None,
             });
         }
         session.entries().to_vec()

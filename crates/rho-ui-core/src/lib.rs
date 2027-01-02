@@ -69,7 +69,6 @@ pub mod shared;
 pub mod shared_setup;
 #[cfg(ssh)]
 mod ssh;
-mod streamed_reply;
 pub mod surface;
 pub mod sync;
 pub mod text_links;

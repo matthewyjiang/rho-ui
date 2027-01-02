@@ -3,7 +3,6 @@
 //! call comes without those, from the diff rows of its card.
 
 use std::{
-    collections::{HashMap, HashSet},
     fmt::Write as _,
     path::{Path, PathBuf},
     time::Duration,
@@ -52,69 +51,11 @@ enum Change {
 }
 
 /// A call's `content` as its card shows it, less its surface, which the
-/// session places on its own.
-///
-/// rho reports a move as the source's deletion, the new file, and
-/// [`Wire::Moved`] naming both: with both diffs there, the three show as one
-/// patch that renames the file, where the new file was. A move without them
-/// leaves the diffs as they are. A process the call started
-/// ([`Wire::Terminal`]) shows in the background list, not here.
+/// session places on its own. A process the call started ([`Wire::Terminal`])
+/// shows in the background list, not here.
 pub(crate) fn tool_contents(content: Vec<Wire>, workspace: Option<&Path>) -> Vec<ToolContent> {
-    // Each move's source, to its new path.
-    let mut moves: HashMap<PathBuf, PathBuf> = {
-        let mut deleted = HashSet::new();
-        let mut created = HashSet::new();
-        for content in &content {
-            if let Wire::Diff {
-                path,
-                old_text,
-                deleted: gone,
-                ..
-            } = content
-            {
-                if *gone {
-                    deleted.insert(path);
-                } else if old_text.is_none() {
-                    created.insert(path);
-                }
-            }
-        }
-        content
-            .iter()
-            .filter_map(|content| match content {
-                Wire::Moved { from, path } if deleted.contains(from) && created.contains(path) => {
-                    Some((from.clone(), path.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    // Each move's new path, to its source and the source's text.
-    let mut sources: HashMap<PathBuf, (PathBuf, String)> = HashMap::new();
-    let mut kept = Vec::new();
-    for content in content {
-        match content {
-            Wire::Diff {
-                path,
-                old_text,
-                new_text,
-                deleted: true,
-            } => {
-                if let Some(to) = moves.remove(&path) {
-                    sources.insert(to, (path, old_text.unwrap_or_default()));
-                } else {
-                    kept.push(Wire::Diff {
-                        path,
-                        old_text,
-                        new_text,
-                        deleted: true,
-                    });
-                }
-            }
-            content => kept.push(content),
-        }
-    }
-    kept.into_iter()
+    content
+        .into_iter()
         .filter_map(|content| match content {
             Wire::Text { text } => Some(ToolContent::Text(text)),
             Wire::Image { mime_type, data } => {
@@ -128,11 +69,12 @@ pub(crate) fn tool_contents(content: Vec<Wire>, workspace: Option<&Path>) -> Vec
                 old_text,
                 new_text,
                 deleted,
+                moved_from,
             } => {
-                let change = match (sources.remove(&path), old_text) {
-                    (Some((from, old)), _) => Change::Moved {
+                let change = match (moved_from, old_text) {
+                    (Some(from), old) => Change::Moved {
                         from,
-                        old,
+                        old: old.unwrap_or_default(),
                         new: new_text,
                     },
                     (None, old) if deleted => Change::Deleted {
@@ -145,8 +87,8 @@ pub(crate) fn tool_contents(content: Vec<Wire>, workspace: Option<&Path>) -> Vec
                 Some(ToolContent::Diff { path, patch })
             }
             Wire::Deferred(item) => Some(ToolContent::Deferred(Deferred::from_wire(item))),
-            // A move, paired above or else shown by its diffs; a process,
-            // which the background list shows; and what a newer rho sends.
+            // A process, which the background list shows, and what a newer
+            // rho sends.
             _ => None,
         })
         .collect()

@@ -11,7 +11,7 @@
 
 use rho_protocol::{
     CommandAudience, CommandKind, ErrorCode, RpcError, SessionCommand,
-    SessionCommandsRefreshParams, SessionCommandsRefreshResponse, SessionEvent,
+    SessionCommandsRefreshParams, SessionCommandsRefreshResponse,
 };
 
 use super::{FakeDaemon, Script, State};
@@ -76,13 +76,12 @@ impl State {
         let session = self.session(&params.session)?;
         let changed = session.settings.templates != templates;
         session.settings.templates = templates;
-        let options = session.settings.options();
         if changed {
-            session.publish(SessionEvent::OptionsChanged {
-                options: Box::new(options.clone()),
-            });
+            session.publish_options();
         }
-        Ok(SessionCommandsRefreshResponse::new(options.commands))
+        Ok(SessionCommandsRefreshResponse::new(
+            session.options().commands,
+        ))
     }
 }
 

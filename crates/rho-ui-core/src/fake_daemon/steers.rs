@@ -87,6 +87,8 @@ impl FakeDaemon {
                 text: text.to_owned(),
             }],
             steer: Some(steer),
+            origin: None,
+            about: None,
         });
     }
 

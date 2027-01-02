@@ -3,8 +3,8 @@
 //! in that row's entry.
 
 use rho_protocol::{
-    AnswerStop, JobState, PastEnd as End, Seq, SessionEvent, StreamEvent, TurnError, TurnErrorKind,
-    TurnOutcome,
+    AnswerStop, JobState, MessageKind, PastEnd as End, Seq, SessionEvent, StreamEvent, TurnError,
+    TurnErrorKind, TurnOutcome,
 };
 
 use super::{event_time, FakeSession, Replayed, Turn};
@@ -65,7 +65,10 @@ impl FakeSession {
             matches!(
                 event,
                 SessionEvent::UserMessage { .. }
-                    | SessionEvent::AgentMessageChunk { .. }
+                    | SessionEvent::MessageEnded {
+                        kind: MessageKind::Agent,
+                        ..
+                    }
                     | SessionEvent::ToolCall(_)
             )
         };

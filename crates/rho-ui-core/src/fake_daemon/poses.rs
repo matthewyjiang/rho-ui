@@ -12,7 +12,7 @@ use rho_protocol::{
     Operation, PermissionMode, PromptedBy, QuestionAsk, Resolution, SessionEvent, SessionId,
 };
 
-use super::{cards, FakeDaemon, FakeSession, WORK_STARTED};
+use super::{FakeDaemon, FakeSession, WORK_STARTED};
 
 /// What [`FakeDaemon::pose`] puts a session in.
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +239,7 @@ impl FakeSession {
             resolution: Resolution::Answered,
         });
         if *answer == InputAnswer::AllowOnce {
-            self.notify(&WORK_STARTED, cards::Sender::Typed);
+            self.publish(WORK_STARTED.event());
         }
     }
 }

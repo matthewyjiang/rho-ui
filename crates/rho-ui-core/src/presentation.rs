@@ -179,10 +179,7 @@ mod tests {
             seq: rho_protocol::Seq(0),
             event: serde_json::from_value(event).expect("a valid event"),
             at: None,
-            notification: None,
             after_entry: None,
-            about: None,
-            origin: None,
         });
         match session.entries() {
             [Entry::Tool(tool)] => (**tool).clone(),

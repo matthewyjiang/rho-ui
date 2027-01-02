@@ -127,6 +127,8 @@ fn user(id: &str, content: Vec<ContentBlock>) -> HistoryEvent {
         message: MessageId::new(id),
         content,
         steer: None,
+        origin: None,
+        about: None,
     })
 }
 

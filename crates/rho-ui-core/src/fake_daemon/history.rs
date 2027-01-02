@@ -6,7 +6,8 @@ use std::ops::Range;
 
 use rho_protocol::methods::{HistoryEvent, ReplayWindow, SessionHistoryResponse};
 use rho_protocol::{
-    ContentBlock, EntryId, ErrorCode, RpcError, SessionEvent, StreamEvent, ToolCallId, ToolStatus,
+    ContentBlock, EntryId, ErrorCode, MessageKind, RpcError, SessionEvent, StreamEvent, ToolCallId,
+    ToolStatus,
 };
 
 /// Whether the fake answers `rho/session/history`.
@@ -53,12 +54,7 @@ fn saved_entries(
 /// How many bytes rho counts `sent` as.
 fn size(sent: &StreamEvent) -> u64 {
     let event = serde_json::to_vec(&sent.event).map_or(0, |json| json.len());
-    let notification = sent
-        .notification
-        .as_ref()
-        .and_then(|notification| serde_json::to_vec(notification).ok())
-        .map_or(0, |json| json.len());
-    u64::try_from(event + notification).unwrap_or(u64::MAX)
+    u64::try_from(event).unwrap_or(u64::MAX)
 }
 
 /// The first of `entries` that the newest of them fit in `max_bytes`
@@ -201,7 +197,10 @@ pub(super) fn messages(mut page: SessionHistoryResponse) -> SessionHistoryRespon
                 }
                 true
             }
-            SessionEvent::AgentMessageChunk { .. } => true,
+            SessionEvent::MessageEnded {
+                kind: MessageKind::Agent,
+                ..
+            } => true,
             SessionEvent::ToolCall(call) => {
                 call.title.as_deref() == Some("message_channel")
                     && call.status == Some(ToolStatus::Completed)

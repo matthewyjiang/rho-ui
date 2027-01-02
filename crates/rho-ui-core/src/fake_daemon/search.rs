@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use regex::{Regex, RegexBuilder};
 use rho_protocol::{
-    ContentBlock, ErrorCode, ExcerptRole, MessageId, RpcError, SearchExcerpt, SearchLocation,
-    SessionEvent, SessionSearchHit, SessionSearchParams, SessionSearchResponse,
+    ContentBlock, ErrorCode, ExcerptRole, MessageId, MessageKind, RpcError, SearchExcerpt,
+    SearchLocation, SessionEvent, SessionSearchHit, SessionSearchParams, SessionSearchResponse,
 };
 
 use super::{service::detailed, FakeSession, State};
@@ -88,12 +88,10 @@ fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearch
     ))
 }
 
-/// The user and agent messages of `session`'s saved transcript, in order,
-/// an agent message's chunks joined.
+/// The user and agent messages of `session`'s saved transcript, in order.
 fn messages(session: &FakeSession) -> Vec<Message> {
     let mut messages: Vec<Message> = Vec::new();
     let mut agent: BTreeMap<MessageId, usize> = BTreeMap::new();
-    // Its engine is no message.
     for sent in session.transcript() {
         let saved_at = sent.at.map(|at| at / 1000);
         match sent.event {
@@ -115,7 +113,11 @@ fn messages(session: &FakeSession) -> Vec<Message> {
                     saved_at,
                 });
             }
-            SessionEvent::AgentMessageChunk { message, text } => {
+            SessionEvent::MessageEnded {
+                message,
+                kind: MessageKind::Agent,
+                text,
+            } => {
                 if let Some(&ix) = agent.get(&message) {
                     messages[ix].text.push_str(&text);
                 } else {

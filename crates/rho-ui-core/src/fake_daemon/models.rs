@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use rho_protocol::{
     methods::ModelChoice, ModelListKind, ModelListRefresh, ModelRef, ModelRefreshOutcome,
-    ModelRefreshResponse, SessionEvent,
+    ModelRefreshResponse,
 };
 
 use super::{model_choices, runtimes::Antigravity, FakeDaemon, State, KEY_AUTH, LOGIN_AUTH};
@@ -115,10 +115,7 @@ impl State {
         }
         for session in self.sessions.values_mut() {
             session.settings.released.extend(models.iter().cloned());
-            let options = session.settings.options();
-            session.publish(SessionEvent::OptionsChanged {
-                options: Box::new(options),
-            });
+            session.publish_options();
         }
         self.models
             .send_modify(|list| Arc::make_mut(list).models.extend(models));

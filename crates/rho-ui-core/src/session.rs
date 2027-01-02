@@ -42,11 +42,12 @@ use rho_protocol::display::{
     NotificationSubject, NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
-    DiscordMessage, EntryId, JobState, MessageOrigin, MissingHook, ReplayStart, Resolution, Seq,
-    SessionActivity, SessionAttachResponse, SessionBackgroundEndedResponse, SessionCall,
-    SessionEvent, SessionEventParams, SessionOptions as WireOptions, SessionPullRequests, StreamId,
-    ToolCallUpdate, TurnErrorKind, TurnOutcome,
+    AddedText, AgentRuntime, AnswerStop, CardTone, CompactionId, CompactionStatus,
+    CompactionTrigger, DaemonId, DiscordMessage, EntryId, JobState, MessageKind, MessageOrigin,
+    MessageText, MissingHook, Replay, Resolution, Seq, SessionActivity, SessionAttachResponse,
+    SessionBackgroundEndedResponse, SessionCall, SessionEvent, SessionEventParams,
+    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
+    TurnOutcome,
 };
 
 use crate::{
@@ -61,7 +62,6 @@ use crate::{
     prompt::{Attachment, Image, Prompt},
     queue::MessageQueue,
     runtime::Engine,
-    streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, Sent, SurfaceRef, SurfaceStore},
     tool_card::ToolCard,
     tool_diff,
@@ -87,14 +87,9 @@ pub struct SessionUpdate {
     /// When it happened, when the daemon says: live, and for a saved event
     /// a replay repeats, to the second.
     pub(crate) at: Option<DateTime<Utc>>,
-    /// What the event, a notification card, is about, typed.
-    pub(crate) notification: Option<Box<NotificationInfo>>,
     /// The saved entry the events before it show the conversation
-    /// through, from a daemon that says.
+    /// through, when it follows one.
     pub(crate) after_entry: Option<EntryId>,
-    /// Who wrote the event, a user message, when the person did not.
-    pub(crate) origin: Option<Origin>,
-    pub(crate) about: Option<Box<crate::chat::PromptAbout>>,
 }
 
 impl SessionUpdate {
@@ -106,20 +101,14 @@ impl SessionUpdate {
             seq,
             event,
             at,
-            notification,
             after_entry,
-            about,
-            origin,
             ..
         } = envelope;
         let update = Self {
             seq,
             event,
             at: at.and_then(unix_millis),
-            notification,
             after_entry,
-            about,
-            origin: origin.map(Origin::from_wire),
         };
         (session.into(), update)
     }
@@ -196,7 +185,6 @@ struct Mark {
     /// How many entries it had.
     entries: usize,
     turn: LiveTurn,
-    reply: StreamedReply,
     opening: TurnOpening,
     plan: Vec<PlanItem>,
     answered: Option<TurnId>,
@@ -209,7 +197,6 @@ impl Mark {
         Self {
             entries: 0,
             turn: LiveTurn::default(),
-            reply: StreamedReply::default(),
             opening: TurnOpening::Opened,
             plan: Vec::new(),
             answered: None,
@@ -246,8 +233,6 @@ pub struct SessionSetup {
     pub(crate) id: SessionId,
     pub(crate) options: WireOptions,
     pub(crate) worktree: Option<Worktree>,
-    /// The agent the session was opened as, when the request named one.
-    pub(crate) agent: Option<String>,
 }
 
 impl SessionSetup {
@@ -364,6 +349,14 @@ pub struct Usage {
 }
 
 impl Usage {
+    fn from_wire(usage: rho_protocol::SessionUsage) -> Self {
+        Self {
+            used: usage.used_tokens,
+            size: usage.window_tokens,
+            cost_usd: usage.cost_usd_micros.map(usd),
+        }
+    }
+
     /// Context tokens in use.
     pub fn used(&self) -> u64 {
         self.used
@@ -991,17 +984,17 @@ impl Notice {
     }
 
     /// A card. Its detail is the first of its bodies that isn't empty,
-    /// Markdown then plain. It is as urgent as its `notification` says (a
+    /// Markdown then plain. It is as urgent as what it is about says (a
     /// value a newer rho adds reads as routine, as the protocol says), or,
-    /// from a rho that sends none, as its tone reads.
+    /// about nothing the daemon names, as its tone reads.
     fn card(
         title: String,
         texts: [String; 2],
         shown: Option<&NotificationCard>,
         tone: CardTone,
-        notification: Option<Box<NotificationInfo>>,
         arrived: Option<DateTime<Utc>>,
     ) -> Self {
+        let notification = shown.and_then(|shown| shown.info.clone()).map(Box::new);
         let bodies = Self::bodies(texts, shown, notification.as_deref());
         let is_reminder = (notification.as_ref())
             .is_some_and(|info| matches!(info.subject, NotificationSubject::Reminder));
@@ -1511,10 +1504,8 @@ pub struct Session {
     removed: Option<usize>,
     /// What the turn under way has shown so far, cleared when it ends.
     turn: LiveTurn,
-    /// What the stream showed of the turn's reply, which the turn's answer
-    /// completes where its chunks went missing. Not part of `turn`: an
-    /// attach's idle state clears that before its catch-up's turn end.
-    reply: StreamedReply,
+    /// Reads the text each message event adds to its message.
+    messages: MessageText,
     state: RunState,
     /// See [`Self::cut_short`].
     cut: Option<CutShort>,
@@ -1534,7 +1525,7 @@ pub struct Session {
     engine: Engine,
     /// What the sessions it starts open with, as the daemon last said.
     started_defaults: Option<StartedSessionDefaults>,
-    // NEXT_MAJOR(rho-protocol): the source can arrive with the choice.
+    /// Where that choice comes from, for a session with a starter here.
     started_source: Option<StartedSessionsSource>,
     /// The options its agent opens it with, as the daemon last said.
     runtime_options: Option<BTreeMap<String, String>>,
@@ -1553,6 +1544,7 @@ pub struct Session {
     browser: Option<rho_protocol::SessionBrowser>,
     /// See [`Self::suggestion`].
     suggestion: Option<String>,
+    at_attach: AtAttach,
     /// See [`Self::queue`].
     queue: MessageQueue,
     /// Whether the session is settled, as its `activity` event last said;
@@ -1663,6 +1655,16 @@ struct Early {
     events: Vec<SessionUpdate>,
 }
 
+/// What an attach's answer says of the conversation its replay ends in, kept
+/// until the replay is over.
+#[derive(Clone, Debug, Default)]
+struct AtAttach {
+    /// The newest saved entry.
+    entry: Option<EntryId>,
+    /// The last turn, and how it ended, once it did.
+    ended: Option<(rho_protocol::TurnId, TurnOutcome)>,
+}
+
 /// How far the session's attachment has come.
 #[derive(Clone, Debug)]
 enum Sync {
@@ -1707,7 +1709,7 @@ impl Session {
             entries: Vec::new(),
             removed: None,
             turn: LiveTurn::default(),
-            reply: StreamedReply::default(),
+            messages: MessageText::default(),
             state: RunState::Idle,
             cut: None,
             never_began: false,
@@ -1729,6 +1731,7 @@ impl Session {
             background: Vec::new(),
             browser: None,
             suggestion: None,
+            at_attach: AtAttach::default(),
             queue: MessageQueue::default(),
             activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
@@ -1764,7 +1767,6 @@ impl Session {
     pub fn from_setup(setup: SessionSetup) -> Self {
         let mut session = Self::new(setup.id);
         session.apply_options(setup.options);
-        session.agent = setup.agent;
         session
     }
 
@@ -1777,11 +1779,11 @@ impl Session {
         let answer = *attached.answer;
         let followed = self.stream.is_some();
         self.shown_since_cut = None;
-        let rewind = match answer.start() {
-            ReplayStart::Tail => None,
-            ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
-            ReplayStart::Reset { earlier } => {
-                self.earlier = earlier.cloned().map(Earlier::new);
+        let rewind = match answer.replay {
+            Replay::Tail => None,
+            Replay::AfterEntry { entry } => Some(self.saved_through(&entry)),
+            Replay::Reset { earlier } => {
+                self.earlier = earlier.map(Earlier::new);
                 self.replays += 1;
                 self.shown_since_cut = self.earlier.is_some().then(HashSet::new);
                 Some(Mark::start())
@@ -1796,7 +1798,7 @@ impl Session {
         // that was under way lost the steers it had not read, and what it
         // had of those the daemon keeps is told anew.
         let was = self.stream.as_ref();
-        if was.is_some_and(|was| *was != answer.stream) {
+        if was.is_some_and(|was| *was != answer.cursor.stream) {
             self.drop_steers();
             self.early_steers.clear();
             self.early_deliveries.clear();
@@ -1815,15 +1817,20 @@ impl Session {
                 }
             }
         };
-        self.stream = Some(answer.stream);
+        self.stream = Some(answer.cursor.stream);
         self.workspace = Some(answer.workspace);
         if answer.title.is_some() {
             self.title = answer.title;
         }
         self.apply_options(answer.options);
-        // The replay ends with the session's activity, from a daemon that
-        // reports it.
-        self.activity = SessionActivity::Unknown;
+        self.usage = answer.usage.map(Usage::from_wire);
+        self.activity = answer.activity.unwrap_or(SessionActivity::Unknown);
+        self.browser = answer.browser;
+        self.suggestion = answer.suggestion;
+        self.at_attach = AtAttach {
+            entry: answer.entry,
+            ended: answer.turn.clone().zip(answer.outcome),
+        };
         // The attach's state is no turn starting or ending: the replay
         // after it marks its own, from the conversation's beginning or from
         // where the session left off.
@@ -1842,7 +1849,7 @@ impl Session {
         let held = std::mem::replace(&mut self.sync, replay);
         // The events held so far all came after the answer.
         if caught_up {
-            self.settle_remembered();
+            self.caught_up();
         }
         if let Sync::Attaching(early) = held {
             if early.options.is_some() {
@@ -1926,7 +1933,6 @@ impl Session {
         Mark {
             entries: self.entries.len(),
             turn: self.turn.clone(),
-            reply: self.reply.clone(),
             opening: self.opening.clone(),
             plan: self.plan.clone(),
             answered: self.answered.clone(),
@@ -1937,13 +1943,12 @@ impl Session {
     /// Takes the session's conversation back to `mark`, for a replay of
     /// what came after it, and returns the entries it had; what only this
     /// client knows, such as a held message or work seen ending, stays.
-    /// The replay starts with the state a replay starts with, such as the
-    /// questions open now, the browser and the suggested message.
+    /// The attach's answer has what is current, such as the questions open
+    /// now.
     fn rewind_to(&mut self, mark: Mark) -> Vec<Entry> {
         let Mark {
             entries: kept,
             turn,
-            reply,
             opening,
             plan,
             answered,
@@ -1955,7 +1960,7 @@ impl Session {
             self.mark_removed(kept);
         }
         self.turn = turn;
-        self.reply = reply;
+        self.messages = MessageText::default();
         self.opening = opening;
         self.plan = plan;
         self.answered = answered;
@@ -1976,10 +1981,6 @@ impl Session {
                 |entry| matches!(entry, Entry::Surface(shown) if shown.call == placed.shown.call),
             )
         });
-        self.browser = None;
-        self.suggestion = None;
-        // Both a reset and a resume after a saved entry omit a lost source.
-        self.started_source = None;
         self.seq = Seq(0);
         // The replay marks its entries again.
         self.saved = None;
@@ -2172,39 +2173,36 @@ impl Session {
     /// `default` for the default agent. A session opened as a named agent,
     /// as [`crate::Daemon::new_lead`] opens one, knows it from the start,
     /// and a saved one knows what [`Self::set_agent`] said. The daemon says
-    /// it at the start of every replay, and again when an `/agent:` first
-    /// prompt changes it; a daemon older than rho-protocol 1.4 never does.
+    /// it among the session's options, and again when an `/agent:` first
+    /// prompt changes it.
     pub fn agent(&self) -> Option<&str> {
         self.agent.as_deref()
     }
 
-    /// What runs the session, and what it can't do and why. The daemon
-    /// says it at the start of every replay; one before rho 3.10 never
-    /// does, and runs every session on rho's loop, which can do anything.
+    /// What runs the session, and what it can't do and why, as the daemon
+    /// says among the session's options.
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
 
     /// What a person chose for the sessions this one starts through session
     /// control, which [`crate::Daemon::set_started_session_default`]
-    /// changes. The daemon says it in every replay, after the agent, and
-    /// again whenever it changes; `None` until it has.
+    /// changes. `None` until the daemon says the session's options.
     pub fn started_session_defaults(&self) -> Option<&StartedSessionDefaults> {
         self.started_defaults.as_ref()
     }
 
     /// The source of the choice for child sessions, absent without a
-    /// starter on this machine or on daemons without live inheritance.
+    /// starter on this machine.
     pub fn started_sessions_source(&self) -> Option<&StartedSessionsSource> {
         self.started_source.as_ref()
     }
 
     /// The options the agent of a session on another runtime than rho's
     /// opens it with, such as Devin's `platform`, by id: every one, an
-    /// option left out keeping the agent's default. The daemon says them in
-    /// every replay, after its engine, and again when
-    /// [`crate::Daemon::set_runtime_options`] changes them; `None` until it
-    /// has, as for a session on rho's own loop, which has none.
+    /// option left out keeping the agent's default.
+    /// [`crate::Daemon::set_runtime_options`] changes them. `None` until the
+    /// daemon says them, and for a session on rho's own loop, which has none.
     pub fn runtime_options(&self) -> Option<&BTreeMap<String, String>> {
         self.runtime_options.as_ref()
     }
@@ -2562,10 +2560,7 @@ impl Session {
             seq,
             event,
             at,
-            notification,
             after_entry,
-            about,
-            origin,
         } = update;
         self.seq = self.seq.max(seq);
         // The entries so far show the saved conversation through it, but
@@ -2607,7 +2602,7 @@ impl Session {
             }
         }
         let shown = self.entries.len();
-        let changed = self.apply_change(event, arrival, notification, origin, about);
+        let changed = self.apply_change(event, arrival);
         if let Some(entry) = after {
             self.saved = Some(SavedPoint {
                 entry,
@@ -2617,10 +2612,31 @@ impl Session {
             self.include_turn_end(shown);
         }
         if caught_up {
-            self.settle_remembered();
+            self.caught_up();
             self.start.caught_up(&self.state);
         }
         changed
+    }
+
+    /// Takes in what the attach's answer said that holds once its replay is
+    /// over: how the last turn ended, unless the replay told that too, and
+    /// the saved entry the conversation shown goes through.
+    fn caught_up(&mut self) {
+        let AtAttach { entry, ended } = std::mem::take(&mut self.at_attach);
+        if let Some((turn, outcome)) = ended {
+            if self.answered != Some(TurnId::from_wire(&turn)) {
+                self.end_turn(&turn, outcome, /*at*/ None);
+            }
+        }
+        if let Some(entry) = entry {
+            if self.saved.as_ref().is_none_or(|saved| saved.entry != entry) {
+                self.saved = Some(SavedPoint {
+                    entry,
+                    mark: self.mark(),
+                });
+            }
+        }
+        self.settle_remembered();
     }
 
     /// Moves the saved point past the turn end just applied, when no entry
@@ -2706,28 +2722,23 @@ impl Session {
     }
 
     /// [`Self::apply_event`] once the attachment's place in the replay is
-    /// counted, with how it arrived and what the daemon sent beside it:
-    /// what a notification card is about, and who wrote a user message the
-    /// person did not.
-    fn apply_change(
-        &mut self,
-        event: SessionEvent,
-        arrival: Arrival,
-        notification: Option<Box<NotificationInfo>>,
-        origin: Option<Origin>,
-        about: Option<Box<crate::chat::PromptAbout>>,
-    ) -> Option<usize> {
+    /// counted, with how it arrived.
+    fn apply_change(&mut self, event: SessionEvent, arrival: Arrival) -> Option<usize> {
         let arrived = arrival.time();
         self.open_turn(&event, arrived);
-        let missing = self.reply.observe(&event);
         if matches!(self.turn.delay, Some(Delay::Retrying { .. })) && ends_retry(&event) {
             self.turn.delay = None;
+        }
+        if let Some(added) = self.messages.read(&event) {
+            return self.add_text(added, arrived);
         }
         match event {
             SessionEvent::UserMessage {
                 message,
                 content,
                 steer,
+                origin,
+                about,
             } => {
                 let is_steer = steer.is_some();
                 if let Some(steer) = steer {
@@ -2740,16 +2751,9 @@ impl Session {
                     prompt,
                     steer: is_steer,
                     arrived,
-                    origin,
+                    origin: origin.map(|origin| Origin::from_wire(*origin)),
                     end: None,
                 }))
-            }
-            SessionEvent::AgentMessageChunk { .. } if self.turn.compacts => None,
-            SessionEvent::AgentMessageChunk { message, text } => {
-                Some(self.append_message(message.as_str(), &text, Entry::Agent, arrived))
-            }
-            SessionEvent::ThoughtChunk { message, text } => {
-                Some(self.append_message(message.as_str(), &text, Entry::Thought, arrived))
             }
             SessionEvent::ToolCall(update) => Some(self.update_tool(*update, arrived)),
             SessionEvent::Notice { text } => Some(self.push_notice(Notice::text(&text, arrived))),
@@ -2760,8 +2764,8 @@ impl Session {
                 tone,
                 display,
             } => {
-                let (texts, shown) = ([markdown, plain], display.as_deref());
-                let mut card = Notice::card(title, texts, shown, tone, notification, arrived);
+                let texts = [markdown, plain];
+                let mut card = Notice::card(title, texts, display.as_deref(), tone, arrived);
                 // rho gives a card the same id wherever it sends it again,
                 // as a catch-up after a reattach may.
                 if self.has_card(&card) {
@@ -2783,22 +2787,17 @@ impl Session {
                 None
             }
             SessionEvent::TurnEnded { turn, outcome } => {
-                self.end_turn(&turn, outcome, missing, arrival.live())
+                self.end_turn(&turn, outcome, arrival.live())
             }
             event @ SessionEvent::PastTurnEnd { .. } => self.close_told(event, arrived),
             event @ (SessionEvent::Plan { .. }
             | SessionEvent::OptionsChanged { .. }
             | SessionEvent::TitleChanged { .. }
-            | SessionEvent::Agent { .. }
             | SessionEvent::Activity { .. }
-            | SessionEvent::StartedSessionDefaults(_)
-            | SessionEvent::StartedSessionsSource(_)
-            | SessionEvent::Engine { .. }
-            | SessionEvent::RuntimeOptions { .. }
             | SessionEvent::Browser { .. }
             | SessionEvent::Suggestion { .. }
             | SessionEvent::Queue(_)
-            | SessionEvent::Usage { .. }) => {
+            | SessionEvent::Usage(_)) => {
                 self.track_settings(event);
                 None
             }
@@ -2812,23 +2811,31 @@ impl Session {
                 None
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
-            SessionEvent::Compaction { id, status } => self.track_compaction(&id, &status),
-            event @ SessionEvent::Handoff { .. } => self.track_handoff(event, arrival),
+            SessionEvent::Compaction { id, status } => self.track_compaction(&id, &status, arrival),
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
-            | SessionEvent::ProviderRetry { .. }) => {
-                self.track_provider(&event, arrival);
-                None
-            }
+            | SessionEvent::ProviderRetry { .. }) => self.track_provider(&event, arrival),
             // Cache warming, and what a newer daemon adds, is not shown.
             _ => None,
         }
     }
 
+    /// Adds to a message the text an event brought. The reply of a turn that
+    /// only compacts says again what it did, so is left out.
+    fn add_text(&mut self, added: AddedText<'_>, arrived: Option<DateTime<Utc>>) -> Option<usize> {
+        let make = match added.kind {
+            MessageKind::Agent if self.turn.compacts => return None,
+            MessageKind::Agent => Entry::Agent,
+            MessageKind::Thought => Entry::Thought,
+            // A kind a newer daemon sends.
+            _ => return None,
+        };
+        Some(self.append_message(added.message.as_str(), added.text, make, arrived))
+    }
+
     /// Keeps what the session says of itself beside its transcript: its
-    /// plan, options, title, agent, activity, the choice for the sessions
-    /// it starts, what runs it and its agent's options, its browser, the
-    /// message it suggests, the messages that wait, and its usage.
+    /// plan, options, title, activity, its browser, the message it
+    /// suggests, the messages that wait, and its usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -2836,39 +2843,14 @@ impl Session {
             }
             SessionEvent::OptionsChanged { options } => self.apply_options(*options),
             SessionEvent::TitleChanged { title } => self.title = Some(title),
-            SessionEvent::Agent { id } => self.agent = Some(id),
             SessionEvent::Activity { state } => self.activity = state,
             SessionEvent::Suggestion { text } => self.suggestion = text,
             SessionEvent::Queue(queue) => {
                 self.queue = MessageQueue::from_wire(*queue);
                 self.settle_queue();
             }
-            SessionEvent::StartedSessionsSource(source) => {
-                self.started_source = source.session.map(|session| StartedSessionsSource {
-                    session: session.into(),
-                    overridden: source.overridden,
-                });
-            }
-            SessionEvent::StartedSessionDefaults(defaults) => {
-                self.started_defaults = Some(StartedSessionDefaults::from_wire(&defaults));
-            }
-            SessionEvent::Engine {
-                engine,
-                capabilities,
-            } => self.engine = Engine::from_wire(engine, &capabilities),
-            SessionEvent::RuntimeOptions { options } => self.runtime_options = Some(options),
             SessionEvent::Browser { browser } => self.browser = Some(*browser),
-            SessionEvent::Usage {
-                used_tokens,
-                window_tokens,
-                cost_usd_micros,
-            } => {
-                self.usage = Some(Usage {
-                    used: used_tokens,
-                    size: window_tokens,
-                    cost_usd: cost_usd_micros.map(usd),
-                });
-            }
+            SessionEvent::Usage(usage) => self.usage = Some(Usage::from_wire(usage)),
             _ => {}
         }
     }
@@ -2876,23 +2858,28 @@ impl Session {
     /// Follows the turn's requests to the provider: where each response
     /// begins, a response the provider discarded, and a retry that holds
     /// the turn up. A replayed retry holds the turn up too, unless a later
-    /// event of the replay ends it; its wait runs from when it was sent.
-    fn track_provider(&mut self, event: &SessionEvent, sent: Arrival) {
+    /// event of the replay ends it; its wait runs from when it was sent. A
+    /// long wait also leaves a notice, the entry this returns.
+    fn track_provider(&mut self, event: &SessionEvent, sent: Arrival) -> Option<usize> {
         match *event {
             SessionEvent::ProviderRequest => self.turn.attempt = Some(self.entries.len()),
             SessionEvent::ResponseDiscarded => self.discard_attempt(),
             SessionEvent::ProviderRetry {
                 reason,
                 retry_after_ms,
+                ..
             } => {
                 let until = retry_after_ms.and_then(|ms| retry_at(sent, ms));
                 self.turn.delay = Some(Delay::Retrying {
                     reason: retry_reason(reason),
                     until,
                 });
+                let line = rho_protocol::long_wait_line(event)?;
+                return Some(self.push_notice(Notice::text(&line, sent.time())));
             }
             _ => {}
         }
+        None
     }
 
     /// Follows compaction `id`: it holds the turn up from its start to its
@@ -2900,18 +2887,31 @@ impl Session {
     /// `/compact` or `/handoff` turn's reply only says again what it did,
     /// so is left out.
     /// A handoff's end ends its entry instead, whatever the end.
-    fn track_compaction(&mut self, id: &CompactionId, status: &CompactionStatus) -> Option<usize> {
+    fn track_compaction(
+        &mut self,
+        id: &CompactionId,
+        status: &CompactionStatus,
+        arrival: Arrival,
+    ) -> Option<usize> {
         self.turn.delay = None;
-        if let CompactionStatus::Started { trigger } = status {
+        if let CompactionStatus::Started { trigger, handoff } = status {
             self.turn.delay = Some(Delay::Compacting);
             self.turn.compacts |= *trigger == Some(CompactionTrigger::Command);
-            return None;
+            let handoff = handoff.as_deref()?;
+            return Some(self.track_handoff(id, handoff, arrival));
+        }
+        if let CompactionStatus::Completed {
+            handoff: Some(handoff),
+            ..
+        } = status
+        {
+            self.track_handoff(id, handoff, arrival);
         }
         if let Some(ix) = self.handoff_of(id) {
             return self.end_handoff(ix, status);
         }
         match status {
-            CompactionStatus::Completed { counts } => {
+            CompactionStatus::Completed { counts, .. } => {
                 self.entries
                     .push(Entry::Compaction(Compaction::from_wire(counts)));
                 Some(self.entries.len() - 1)
@@ -3020,7 +3020,17 @@ impl Session {
         let Some(opening) = opening(event) else {
             return;
         };
-        if matches!(event, SessionEvent::Compaction { id, .. } if self.handoff_of(id).is_some()) {
+        let is_handoff = matches!(
+            event,
+            SessionEvent::Compaction {
+                status: CompactionStatus::Completed {
+                    handoff: Some(_),
+                    ..
+                },
+                ..
+            }
+        );
+        if is_handoff {
             return;
         }
         if opening == Opening::Compaction && self.compacts_between_turns() {
@@ -3129,6 +3139,16 @@ impl Session {
 
     fn apply_options(&mut self, options: WireOptions) {
         self.options = Some(SessionOptions::from_wire(&options));
+        self.engine = Engine::from_wire(options.engine, &options.capabilities);
+        self.agent = Some(options.agent);
+        self.runtime_options =
+            (options.engine != AgentRuntime::Rho).then_some(options.runtime_options);
+        let started = options.started_session_defaults;
+        self.started_defaults = Some(StartedSessionDefaults::from_wire(&started));
+        self.started_source = started.source.map(|source| StartedSessionsSource {
+            session: source.session.into(),
+            overridden: source.overridden,
+        });
         self.commands = Commands::from_wire(options.commands);
         self.added_dirs = options.added_dirs;
     }
@@ -3195,61 +3215,17 @@ impl Session {
         }
     }
 
-    /// Turn `turn` ended, its answer saying `missing` that its chunks
-    /// didn't: shows that ([`Self::show_missing`]), unless a resume after
-    /// the turn's saved entry ends it again, as the entries showed it all.
-    /// Returns the first entry that changed.
-    fn answer(
-        &mut self,
-        turn: &rho_protocol::TurnId,
-        missing: Option<MissingReply>,
-        arrived: Option<DateTime<Utc>>,
-    ) -> Option<usize> {
-        let ended = TurnId::from_wire(turn);
-        self.ended_turn = Some(ended.clone());
-        let again = self.answered.as_ref() == Some(&ended);
-        self.answered = Some(ended);
-        missing
-            .filter(|_| !again)
-            .map(|missing| self.show_missing(turn, &missing, arrived))
-    }
-
-    /// Shows `missing`, what turn `turn`'s answer said that its chunks
-    /// didn't: the rest of the message it finishes, or a message of its
-    /// own. A turn the daemon began itself opens with it, as with any of
-    /// its model output. Returns the first entry that changed.
-    fn show_missing(
-        &mut self,
-        turn: &rho_protocol::TurnId,
-        missing: &MissingReply,
-        arrived: Option<DateTime<Utc>>,
-    ) -> usize {
-        let woke = self.open(Opening::Wake, arrived).map(|wake| {
-            self.entries.push(Entry::Wake(wake));
-            self.entries.len() - 1
-        });
-        let id = match &missing.continues {
-            Some(message) => message.as_str().to_owned(),
-            None => format!("{turn}-answer"),
-        };
-        let shown = self.append_message(&id, &missing.text, Entry::Agent, arrived);
-        woke.unwrap_or(shown)
-    }
-
-    /// Turn `turn` ended with `outcome`, `at` if this client saw it, its
-    /// answer saying `missing` that its chunks didn't. Returns the first
-    /// entry that changed.
+    /// Turn `turn` ended with `outcome`, `at` if this client saw it. Returns
+    /// the first entry that changed.
     fn end_turn(
         &mut self,
         turn: &rho_protocol::TurnId,
         outcome: TurnOutcome,
-        missing: Option<MissingReply>,
         at: Option<DateTime<Utc>>,
     ) -> Option<usize> {
-        let again = self.answered.as_ref() == Some(&TurnId::from_wire(turn));
-        // A saved turn's answer is in the saved conversation.
-        let missing = missing.filter(|_| !self.start.is_told());
-        let shown = self.answer(turn, missing, at);
+        let ended = TurnId::from_wire(turn);
+        self.ended_turn = Some(ended.clone());
+        let again = self.answered.replace(ended.clone()).as_ref() == Some(&ended);
         let end = ending::TurnEnd {
             cut: CutShort::from_outcome(&outcome),
             answered: matches!(&outcome, TurnOutcome::Answered { stop, .. } if *stop != AnswerStop::Command),
@@ -3258,10 +3234,7 @@ impl Session {
         self.cut.clone_from(&end.cut);
         self.settle_outcome(outcome);
         // Ended again, it is marked already.
-        let cut = (!again)
-            .then(|| self.close_turn(&TurnId::from_wire(turn), end))
-            .flatten();
-        shown.or(cut)
+        (!again).then(|| self.close_turn(&ended, end)).flatten()
     }
 
     /// Settles the session at rest, as a turn that ended with `outcome`
@@ -3407,7 +3380,7 @@ impl Session {
     }
 
     fn update_tool(&mut self, update: ToolCallUpdate, arrived: Option<DateTime<Utc>>) -> usize {
-        use rho_protocol::ToolStatus as Status;
+        use rho_protocol::{ToolContent as Wire, ToolStatus as Status};
 
         let moved_to = moved_to(&update, self.workspace.as_deref());
         if update.title.is_none() {
@@ -3454,27 +3427,25 @@ impl Session {
         if let Some(content) = update.content {
             let mut kept = Vec::new();
             let mut link = None;
-            let (mut browser_tab, mut element) = (None, None);
+            let mut acted_in = None;
             for content in content {
                 match content {
-                    rho_protocol::ToolContent::Surface {
+                    Wire::Surface {
                         surface: id,
                         messages,
                     } => surface = Some((id, messages)),
-                    rho_protocol::ToolContent::Session(named) => {
+                    Wire::Session(named) => {
                         shown_as = None;
                         let session = named.session.into();
                         link = Some(match named.call {
                             Some(SessionCall::Started) => CallLink::Started(session),
-                            // A kind a newer rho sends, or none from one
-                            // before 3.10, starts no child as far as rho-ui
-                            // knows.
+                            // A kind a newer rho sends starts no child as
+                            // far as rho-ui knows.
                             _ => CallLink::Named(session),
                         });
                     }
-                    rho_protocol::ToolContent::Browser { tab } => browser_tab = Some(tab),
-                    rho_protocol::ToolContent::BrowserElement(acted_on) => element = Some(acted_on),
-                    rho_protocol::ToolContent::Subagent(child) => {
+                    Wire::Browser { tab, element } => acted_in = Some((tab, element)),
+                    Wire::Subagent(child) => {
                         shown_as = child.title;
                         link = Some(CallLink::Subagent {
                             run: child.run,
@@ -3488,7 +3459,7 @@ impl Session {
             // Content replaces the call's whole content, its link included.
             tool.link = link;
             if let Some(step) = &mut tool.browser {
-                step.finished(browser_tab, element);
+                step.finished(acted_in);
             }
         }
         if let Some(display) = update.display {
@@ -3599,8 +3570,9 @@ enum Opening {
 fn opening(event: &SessionEvent) -> Option<Opening> {
     match event {
         SessionEvent::UserMessage { .. } => Some(Opening::Prompt),
-        SessionEvent::AgentMessageChunk { .. }
-        | SessionEvent::ThoughtChunk { .. }
+        SessionEvent::MessageStarted { .. }
+        | SessionEvent::MessageChunk { .. }
+        | SessionEvent::MessageEnded { .. }
         | SessionEvent::ToolCall(_) => Some(Opening::Wake),
         SessionEvent::Compaction {
             status: CompactionStatus::Completed { .. },
@@ -3638,8 +3610,9 @@ fn ends_retry(event: &SessionEvent) -> bool {
     matches!(
         event,
         SessionEvent::ProviderRequest
-            | SessionEvent::AgentMessageChunk { .. }
-            | SessionEvent::ThoughtChunk { .. }
+            | SessionEvent::MessageStarted { .. }
+            | SessionEvent::MessageChunk { .. }
+            | SessionEvent::MessageEnded { .. }
             | SessionEvent::ToolCall(_)
             | SessionEvent::State { .. }
             | SessionEvent::TurnEnded { .. }

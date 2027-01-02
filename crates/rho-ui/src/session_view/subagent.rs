@@ -27,8 +27,7 @@ pub(super) struct Subagent {
     /// Whether the user's follow-up waits in the box, hidden, for a run
     /// another started to end: the daemon refused it as busy.
     kept: bool,
-    /// What runs its turns, as its row in the sidebar says. rho sends an
-    /// observer no `engine` event, so the job list is all that says it.
+    /// What runs its turns, as its row in the sidebar says.
     runtime: Option<Runtime>,
 }
 

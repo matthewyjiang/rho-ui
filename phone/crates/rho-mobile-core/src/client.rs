@@ -3699,7 +3699,7 @@ impl MachineLink {
                 let generation = self.state().generation;
                 let mut machines = lock(&inner.machines);
                 if machines.on_connection(self, generation)
-                    && machines.bots.changed(&self.id, generation, state)
+                    && machines.bots.changed(&self.id, generation, *state)
                 {
                     machines.emit_bots();
                 }
