@@ -467,7 +467,7 @@ fn a_sessions_message_cannot_be_edited() {
     // It is read again as a turn ends.
     told(&mut ui, &id, &[from(MENU, "Done too.")], "Good.");
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "History");
+    open_surface(&mut ui, "History");
     let row: &'static str = format!("history-row-{sent}").leak();
     ui.wait_until("the message's row", |window, _, _| is_visible(window, row));
     ui.click(row);

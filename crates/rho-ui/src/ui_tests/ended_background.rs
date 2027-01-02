@@ -9,8 +9,8 @@ use super::*;
 /// followed nothing shows that work once it attaches, newest first: a
 /// process that ran as the daemon stopped as ended, how unknown. A daemon
 /// that no longer keeps older ended work says so under the list, in the
-/// panel's Background tab, which the ⋯ menu
-/// offers while the session has ended work, nothing running.
+/// panel's Background tab, which the command palette opens while the session
+/// has ended work, nothing running. The panel itself doesn't list it.
 #[test]
 fn work_that_ended_while_away_shows_once_the_session_attaches() {
     let mut ui = Harness::start("ended-away", Script::default());
@@ -40,19 +40,12 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
     );
     assert_eq!(session.ended_background_dropped(), 3);
 
-    // With nothing running, the ⋯ menu still offers Background work, with
-    // no count, and it opens the ended work in the panel.
     ui.toggle_panel_key();
-    ui.click("session-menu");
-    ui.wait_until("the ⋯ menu", |window, _, _| {
-        !menu_labels(window).is_empty()
+    ui.wait_until("the panel's list", |window, _, _| {
+        is_visible(window, "open-surface-files")
     });
-    ui.shot("menu");
-    ui.act(|window, _| {
-        let labels = menu_labels(window);
-        assert!(labels.contains(&"Background work".to_owned()), "{labels:?}");
-    });
-    click_menu_item(&mut ui, "Background work");
+    ui.act(|window, _| assert!(!is_visible(window, "open-surface-background")));
+    run_command(&mut ui, "Background work");
     ui.wait_until("finished work", |window, _, _| {
         is_visible(window, "panel-finished")
     });

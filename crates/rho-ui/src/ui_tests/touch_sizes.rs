@@ -275,59 +275,45 @@ fn a_phones_title_stays_beside_a_triggers_button() {
     }
 }
 
-/// What ended in the background of [`open_full_row`]'s session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Ended {
-    Processes,
-    Subagent,
-    /// One whose run rho no longer lists, so that Agents has none.
-    UnlistedSubagent,
-}
-
-/// The top row at its fullest keeps its buttons on the page.
+/// The top row at its fullest keeps its buttons on the page, and its ⋯ menu
+/// opens by touch. A subagent whose run rho no longer lists, which Agents
+/// has none of, opens from Background work.
 #[test]
 fn a_phones_fullest_top_row_stays_on_the_page() {
-    for (ended, listed_in) in [
-        (Ended::Processes, "Background work"),
-        (Ended::Subagent, "Agents"),
-        (Ended::UnlistedSubagent, "Background work"),
-    ] {
-        let mut ui = open_full_row(ended);
-        let row = [
-            "toggle-sidebar",
-            "title-back",
-            "title-triggers",
-            "session-menu",
-            "toggle-right-panel",
-        ];
-        for width in [360., 390.] {
-            scale_window(&mut ui, 100, (width, 731.));
-            // The bar gives up a part a frame.
-            for _ in 0..4 {
-                ui.settle();
-            }
-            a_finger_hits_each(&mut ui, &format!("{ended:?} {width}"), &row);
-            ui.click("session-menu");
-            ui.wait_until(listed_in, |window, _, _| {
-                menu_labels(window).iter().any(|label| label == listed_in)
-            });
-            ui.shot(&format!("{ended:?} {width} menu"));
-            ui.act(|window, cx| window.press("escape", cx));
+    let mut ui = open_full_row();
+    let row = [
+        "toggle-sidebar",
+        "title-back",
+        "title-triggers",
+        "session-menu",
+        "toggle-right-panel",
+    ];
+    for width in [360., 390.] {
+        scale_window(&mut ui, 100, (width, 731.));
+        // The bar gives up a part a frame.
+        for _ in 0..4 {
+            ui.settle();
         }
-        if ended == Ended::UnlistedSubagent {
-            open_from_menu(&mut ui, listed_in);
-            ui.wait_for_panel();
-            ui.click("panel-finished");
-            ui.wait_for_label("panel-ended-0", &format!("{SUBAGENT_TASK}: Done"));
-            ui.shot("its list");
-            ui.click("panel-ended-0");
-            ui.wait_for_session("the subagent", |session| session.id().as_str() == "sub-1");
-        }
+        a_finger_hits_each(&mut ui, &format!("{width}"), &row);
+        ui.click("session-menu");
+        ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
+        ui.shot(&format!("{width} menu"));
+        ui.act(|window, cx| window.press("escape", cx));
     }
+    // A phone's closed sidebar has no button for the palette.
+    scale_window(&mut ui, 100, (1200., 800.));
+    run_command(&mut ui, "Background work");
+    ui.wait_for_panel();
+    ui.click("panel-finished");
+    ui.wait_for_label("panel-ended-0", &format!("{SUBAGENT_TASK}: Done"));
+    ui.shot("its list");
+    ui.click("panel-ended-0");
+    ui.wait_for_session("the subagent", |session| session.id().as_str() == "sub-1");
 }
 
-/// A session another started, with a trigger and `ended` work.
-fn open_full_row(ended: Ended) -> Harness {
+/// A session another started, with a trigger and a subagent whose ended run
+/// rho no longer lists.
+fn open_full_row() -> Harness {
     let daemon = FakeDaemon::start(Script::default());
     daemon.save_session("top", Path::new("/srv/tally"), "Fix the parser");
     keep(&daemon, &["top"]);
@@ -335,9 +321,6 @@ fn open_full_row(ended: Ended) -> Harness {
     let worker = SessionId::from("worker");
     let trigger = triggers::hourly("count-words", "worker", JobState::Completed);
     daemon.put_trigger(trigger);
-    if ended == Ended::Processes {
-        daemon.ended_while_away(&worker, 0);
-    }
     let (name, target) = ("touch-full-row", daemon.target());
     let mut ui = Harness::open(name, target, Some(daemon), Projects::default());
     ui.wait_until("the sessions", |window, _, _| {
@@ -349,23 +332,19 @@ fn open_full_row(ended: Ended) -> Harness {
     });
     ui.click("session-local-worker");
     ui.wait_for_session("the worker", |session| session.id() == &worker);
-    if ended != Ended::Processes {
-        ui.send("subagent");
-        ui.wait_for_session("its subagent alone at work", |session| {
-            session.state() == &RunState::Idle && !session.background().is_empty()
-        });
-        ui.fake().finish_subagent(&worker);
-    }
-    if ended == Ended::UnlistedSubagent {
-        let second = Duration::from_secs(1);
-        let has_agents = |ui: &mut Harness| {
-            let labels = agents_tab::header_menu(ui);
-            labels.iter().any(|label| label == "Agents")
-        };
-        advance_until(&mut ui, second, "the subagent in Agents", has_agents);
-        ui.fake().unlist_subagent("sub-1");
-        advance_until(&mut ui, second, "it to leave", |ui| !has_agents(ui));
-    }
+    ui.send("subagent");
+    ui.wait_for_session("its subagent alone at work", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    ui.fake().finish_subagent(&worker);
+    let second = Duration::from_secs(1);
+    advance_until(&mut ui, second, "the subagent in Agents", |ui| {
+        has_command(ui, "Agents")
+    });
+    ui.fake().unlist_subagent("sub-1");
+    advance_until(&mut ui, second, "it to leave", |ui| {
+        !has_command(ui, "Agents")
+    });
     ui.wait_until("the row", |window, _, _| {
         ["title-back", "title-triggers"]
             .iter()

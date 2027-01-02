@@ -85,7 +85,7 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
         return menu;
     };
     let binding = Rc::new(binding);
-    menu.separator().item(
+    menu.item(
         crate::menus::action("Export conversation…", IconName::Download).on_click(
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 if !binding.current(cx) || window.has_active_dialog(cx) {

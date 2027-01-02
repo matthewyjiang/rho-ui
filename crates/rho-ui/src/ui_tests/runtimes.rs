@@ -352,31 +352,17 @@ fn antigravity_models_appear_after_its_first_turn() {
             .is_some_and(|options| options.model().current() == &flash)
     });
 
-    // Surfaces the runtime can't serve aren't offered in the panel or the
-    // ⋯ menu.
+    // Surfaces the runtime can't serve aren't offered in the panel.
     ui.toggle_panel_key();
     ui.wait_until("the panel's surface list", |window, _, _| {
         is_visible(window, "open-surface-files")
     });
     ui.act(|window, _| {
-        assert!(
-            !is_visible(window, "open-surface-side-chat"),
-            "Side chat should be hidden"
-        );
+        for hidden in ["open-surface-side-chat", "open-surface-history"] {
+            assert!(!is_visible(window, hidden), "{hidden} should be hidden");
+        }
     });
     ui.shot("panel");
-    ui.click("session-menu");
-    ui.wait_until("the ⋯ menu", |window, _, _| {
-        !menu_labels(window).is_empty()
-    });
-    ui.act(|window, _| {
-        let labels = menu_labels(window);
-        assert!(
-            !labels.contains(&"History".to_owned()),
-            "History should be hidden"
-        );
-    });
-    ui.act(|window, cx| window.press("escape", cx));
 }
 
 /// A Claude Code session whose own copy of the conversation is gone takes

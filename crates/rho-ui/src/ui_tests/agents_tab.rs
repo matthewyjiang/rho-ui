@@ -15,25 +15,6 @@ fn agent_row(id: &str) -> String {
     format!("agents-item-local-{id}")
 }
 
-/// The labels of the session's ⋯ menu, which it opens and closes.
-pub(super) fn header_menu(ui: &mut Harness) -> Vec<String> {
-    ui.click("session-menu");
-    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
-    let labels = ui
-        .cx
-        .update_window(ui.window, |_, window, _| menu_labels(window))
-        .expect("window is open");
-    ui.act(|window, cx| window.press("escape", cx));
-    labels
-}
-
-/// Whether `labels` offer Background work, counted or not.
-fn offers_background(labels: &[String]) -> bool {
-    labels
-        .iter()
-        .any(|label| label.starts_with("Background work"))
-}
-
 /// Waits until each of `ids` shows, advancing the app's clock a second at a
 /// time, as the daemon's jobs are polled each second.
 fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
@@ -48,7 +29,7 @@ fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
 
 /// A session that isn't a lead opens Agents by itself with its first agent,
 /// showing a subagent and a session it started on Claude
-/// Code, each with what it runs in, and its ⋯ menu offers Agents, but not
+/// Code, each with what it runs in, and the palette offers Agents, but not
 /// Background work for a subagent. A subagent whose run ends folds away
 /// behind "Finished · 1", and stays out of the panel's Background tab,
 /// until rho no longer lists its run. Once the user closes Agents, it stays
@@ -83,11 +64,10 @@ fn a_sessions_agents_open_with_its_first_agent() {
     let runtime = format!("{}-runtime", agent_row(AGENTS_SESSION));
     ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's mark"));
     ui.shot("working");
-    // Its ⋯ menu offers Agents now, and its running subagent isn't
+    // The palette offers Agents now, and its running subagent isn't
     // background work there.
-    let labels = header_menu(&mut ui);
-    assert!(labels.iter().any(|label| label == "Agents"), "{labels:?}");
-    assert!(!offers_background(&labels), "{labels:?}");
+    assert!(has_command(&mut ui, "Agents"));
+    assert!(!has_command(&mut ui, "Background work"));
 
     ui.fake().finish_subagent(&parent);
     ui.wait_for_label("agents-finished", "Finished · 1");
@@ -96,16 +76,15 @@ fn a_sessions_agents_open_with_its_first_agent() {
     });
     ui.shot("finished");
     // Nor is it once ended.
-    let labels = header_menu(&mut ui);
-    assert!(!offers_background(&labels), "{labels:?}");
+    assert!(!has_command(&mut ui, "Background work"));
 
-    // A workflow brings Background work to the menu; the ended subagent
+    // A workflow brings Background work to the palette; the ended subagent
     // stays out of its tab.
     ui.fake().start_workflow(&parent);
     ui.wait_until("the workflow", |window, _, _| {
         is_visible(window, "background-0")
     });
-    open_from_menu(&mut ui, "Background work · 1 running");
+    run_command(&mut ui, "Background work");
     let ended = ui.session().ended_background().to_vec();
     assert!(
         ended
@@ -146,6 +125,13 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.act(|_, cx| {
         assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Background]);
     });
+    // With no tab left, the panel's list has Agents.
+    ui.act(|window, cx| window.hover("panel-tab-background", cx));
+    ui.click("close-panel-tab-background");
+    ui.wait_until("Agents in the list", |window, _, _| {
+        is_visible(window, "open-surface-agents")
+    });
+    ui.shot("list");
 }
 
 /// Every row of a lead's Agents tab is one line of [`design::LIST_ROW`],

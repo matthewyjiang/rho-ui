@@ -459,7 +459,7 @@ fn side_chat_waits(name: &'static str) -> (Harness, usize) {
         app.side_chat(cx)
             .is_some_and(|view| view.read(cx).session().state().is_busy())
     });
-    open_from_menu(&mut ui, "History");
+    open_surface(&mut ui, "History");
     ui.wait_until("History selected", |_, cx, app| app.side_chat(cx).is_none());
     ui.toggle_pane("toggle-right-panel");
     let before = ui.fake().attaches("fork-1");

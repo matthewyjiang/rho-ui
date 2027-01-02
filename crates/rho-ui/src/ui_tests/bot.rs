@@ -1190,7 +1190,7 @@ fn what_a_bot_runs_shows_and_stops_in_the_panel_alone() {
             ui.act(|window, _| assert!(!is_visible(window, "background-0"), "{step}"));
             show_details(&mut ui);
         }
-        open_from_menu(&mut ui, "Background work · 1 running");
+        open_surface(&mut ui, "Background work");
         ui.settle();
         ui.act(|window, _| {
             assert!(is_visible(window, "panel-background-0"), "{step}");
@@ -1257,12 +1257,13 @@ fn the_private_chat_shows_only_what_was_said() {
         !menu_labels(window).is_empty()
     });
     ui.act(|window, _| {
-        let labels = menu_labels(window);
-        let offered = |name: &str| labels.iter().any(|label| label == name);
-        assert!(offered("Context") && offered("Files"));
-        // It is the bot's only conversation, and its folder no repository.
-        assert!(!offered("Side chat") && !offered("Changes"));
+        // It is the bot's only conversation, its folder is no repository,
+        // nothing ran in the background, and Shared has a tab from the
+        // start.
+        let offered = ["Files", "Terminal", "Browser"];
+        assert_eq!(menu_labels(window), offered);
     });
+    ui.shot("plus");
 }
 
 /// What the bot posts on Discord from its private chat is a line there, one
@@ -2361,9 +2362,6 @@ fn a_bot_has_agents_beside_memory() {
     click_menu_item(&mut ui, "Agents");
     ui.wait_for_label("agents-channels", "Channels");
     ui.toggle_pane("toggle-right-panel");
-    assert!(!agents_tab::header_menu(&mut ui)
-        .iter()
-        .any(|label| label == "Agents"));
     scale_window(&mut ui, 100, (390., 844.));
     ui.toggle_pane("toggle-right-panel");
     ui.wait_for_label("agents-channels", "Channels");
@@ -2596,7 +2594,7 @@ fn a_new_session_from_a_bots_session_starts_outside_its_folder() {
     ui.wait_for_session("its subagent running", |session| {
         session.state() == &RunState::Idle && !session.background().is_empty()
     });
-    open_from_menu(&mut ui, "Background work · 1 running");
+    open_surface(&mut ui, "Background work");
     ui.settle();
     ui.click("panel-background-0");
     ui.wait_for_session("the subagent's session", |session| {
