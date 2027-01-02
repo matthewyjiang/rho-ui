@@ -310,18 +310,20 @@ fn declaration(
         )
         .children(checks.map(|row| row.row(width, cx).id("extension-checks").test_support()));
     let enabled = preview.update.as_ref().is_some_and(|u| u.enabled);
-    if enabled {
-        body = body.children(
-            warnings(d)
+    let warnings = if enabled { warnings(d) } else { Vec::new() };
+    v_flex()
+        .gap(space::GROUP)
+        .child(body)
+        .children(
+            warnings
                 .into_iter()
                 .map(|text| div().text_color(cx.theme().warning).child(text)),
-        );
-    }
-    body.child(div().text_color(cx.theme().foreground).child(if enabled {
-        "Stays on with these permissions."
-    } else {
-        OFF
-    }))
+        )
+        .child(div().text_color(cx.theme().foreground).child(if enabled {
+            "Stays on with these permissions."
+        } else {
+            OFF
+        }))
 }
 
 fn transition(previous: Option<&str>, now: &str) -> String {
