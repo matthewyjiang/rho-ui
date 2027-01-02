@@ -318,7 +318,9 @@ fn the_turn_line_takes_over_the_running_fold() {
             matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text() == answer)
         });
         ui.settle();
-        super::surfaces::scroll(&mut ui, |list, cx| list.scroll_to_item(0, cx));
+        super::surfaces::scroll(&mut ui, |list, cx| {
+            list.scroll_to_item(0, cx);
+        });
         ui.settle();
         ui.click("work-summary");
         ui.settle();
