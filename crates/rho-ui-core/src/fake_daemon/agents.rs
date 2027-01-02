@@ -398,12 +398,8 @@ fn rhos_agents(daemon: RuntimeMethods) -> [Agent; 7] {
             "Leads a goal to merged pull requests.",
         )
         .with_runtimes(match daemon {
-            RuntimeMethods::ClaudeDelegates | RuntimeMethods::SwitchesLeads => {
-                vec![AgentRuntime::Rho, AgentRuntime::ClaudeCli]
-            }
-            RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch | RuntimeMethods::Absent => {
-                Vec::new()
-            }
+            RuntimeMethods::ClaudeDelegates => vec![AgentRuntime::Rho, AgentRuntime::ClaudeCli],
+            RuntimeMethods::Listed => Vec::new(),
         }),
         text: Some(definition(
             "Leads a goal to merged pull requests.",

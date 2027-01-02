@@ -2719,17 +2719,9 @@ fn composer_settings_change_the_session() {
 /// starts: a switch over the model list points it at them, its tab naming
 /// their model. A mode the daemon reports as unknown warns, and leaves the
 /// model open to change: one the daemon refuses goes back, with its reason.
-/// A change made while a turn runs says it waits for the turn, and applies
-/// as the turn ends. The panel opens on the session's own model again.
 #[test]
 fn the_settings_panel_chooses_for_the_sessions_it_starts() {
-    let mut ui = Harness::start(
-        "started-sessions",
-        Script {
-            started_inheritance: rho_ui_core::fake_daemon::StartedInheritance::Before,
-            ..Script::default()
-        },
-    );
+    let mut ui = Harness::start("started-sessions", Script::default());
     let old = SessionId::from("old");
     ui.fake().save_unreadable_started_choice(&old);
     ui.wait_until("saved sessions", |window, _, _| {
@@ -2792,41 +2784,6 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         label_of(window, "config-started-mode").as_deref() == Some("Plan")
     });
     shoot_settled(&mut ui, "chosen");
-
-    // While a turn runs, the daemon holds a change until the turn ends.
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.wait_until("the panel to close", |window, _, _| {
-        !is_visible(window, "config-started-mode")
-    });
-    ui.send("flaky");
-    ui.wait_for_session("the turn under way", |session| session.state().is_busy());
-    ui.click("config-panel");
-    ui.wait_until("the panel, on the session's own model", |window, _, _| {
-        is_visible(window, "config-scope-started") && !is_visible(window, "config-started-mode")
-    });
-    ui.click("config-scope-started");
-    ui.wait_until("the sessions it starts", |window, _, _| {
-        is_usable(window, "config-started-mode")
-    });
-    ui.click("config-started-mode");
-    click_menu_item(&mut ui, "Supervised");
-    ui.wait_until("the change waiting for the turn", |window, _, _| {
-        is_visible(window, "config-started-waiting")
-    });
-    assert_eq!(
-        started(&ui.session()),
-        Some(StartedSessionDefaults::new(plan, large.clone()))
-    );
-    ui.act(|window, _| assert!(!is_visible(window, "config-started-applies")));
-    shoot_settled(&mut ui, "waiting");
-    ui.fake().finish_retry(&old);
-    let supervised = StartedMode::Chosen(PermissionMode::Supervised);
-    ui.wait_for_session("supervised once the turn ended", |session| {
-        started(session) == Some(StartedSessionDefaults::new(supervised, large.clone()))
-    });
-    ui.wait_until("no change waiting", |window, _, _| {
-        !is_visible(window, "config-started-waiting")
-    });
 }
 
 /// A socket that takes the app's connection but passes it on to `daemon`
