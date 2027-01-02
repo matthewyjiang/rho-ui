@@ -94,7 +94,10 @@ fn a_plain_sessions_panel_lists_its_surfaces_in_groups() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(menu_labels(window), ["Add directories", "Share session…"]);
+        assert_eq!(
+            menu_labels(window),
+            ["Add directories", "Export conversation…", "Share session…"]
+        );
     });
     ui.shot("menu");
     ui.act(|window, cx| window.press("escape", cx));
@@ -184,7 +187,10 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(menu_labels(window), ["2 projects", "Share session…"]);
+        assert_eq!(
+            menu_labels(window),
+            ["2 projects", "Export conversation…", "Share session…"]
+        );
     });
     ui.shot("menu");
 }

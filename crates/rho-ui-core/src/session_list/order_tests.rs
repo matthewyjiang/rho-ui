@@ -388,7 +388,7 @@ fn a_step_goes_one_place() {
     }
 }
 
-/// Bots of two machines, one of them from before places, go in any order;
+/// Bots of two machines, some without a place, go in any order;
 /// each move changes that bot's place alone. A lone bot stays put.
 #[test]
 fn bots_go_in_any_order() {
@@ -399,7 +399,7 @@ fn bots_go_in_any_order() {
     ];
     let bot = |name: &str, ix: usize, place| {
         let bot = Bot::new(name, BotFace::Cat, None, None).at_place(place);
-        (Some(BotId::new(IDS[ix])), bot)
+        (BotId::new(IDS[ix]), bot)
     };
     let added = RowPlace::since(NOW, IDS[0]);
     let mut near = BTreeMap::from([bot("new", 0, Some(added)), bot("one", 1, None)]);
@@ -432,7 +432,7 @@ fn bots_go_in_any_order() {
         let Some(Landing::Bot(place)) = list.let_go(NOW) else {
             panic!("{name} moves");
         };
-        let key = Some(BotId::new(IDS[ix]));
+        let key = BotId::new(IDS[ix]);
         near.get_mut(&key).expect("a bot here").place = Some(place);
         list.set_bots(&here(), near.clone());
         rebuild(&mut list, NOW_ROW);

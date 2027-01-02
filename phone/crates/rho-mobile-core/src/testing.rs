@@ -9,8 +9,8 @@ use std::{path::PathBuf, sync::Mutex};
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{
-        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, MeshMethods, NextHandoff, Pose,
-        Recording, RuntimeMethods, Script, SessionLists, Started, StreamPart, LEAD_CARDS,
+        Answers, BotMethods, Delivered, DeviceMethods, FakeDaemon, NextHandoff, Pose, Recording,
+        RuntimeMethods, Script, Started, StreamPart, LEAD_CARDS,
     },
     AwayReason, LinkState, Origin, SessionId, VouchSetting,
 };
@@ -51,19 +51,6 @@ impl FakeMachine {
     #[uniffi::constructor]
     pub fn start() -> Self {
         Self::with(Script::default())
-    }
-
-    /// Starts one with bot support enabled (`BotMethods::Served`).
-    ///
-    /// # Panics
-    ///
-    /// If the OS refuses a temporary directory, a socket or a thread.
-    #[uniffi::constructor]
-    pub fn start_with_bot() -> Self {
-        Self::with(Script {
-            bot: BotMethods::Served,
-            ..Script::default()
-        })
     }
 
     /// Starts one as rho 3.43, where a lead that switches runtime stays a
@@ -132,16 +119,16 @@ impl FakeMachine {
         self.daemon.release(Answers::HistoryPages);
     }
 
-    /// Starts one as a daemon from before session marks, which refuses
-    /// them.
+    /// Starts one that refuses every session mark, as when it can't save
+    /// one.
     ///
     /// # Panics
     ///
     /// If the OS refuses a temporary directory, a socket or a thread.
     #[uniffi::constructor]
-    pub fn start_before_marks() -> Self {
+    pub fn start_refusing_marks() -> Self {
         Self::with(Script {
-            session_lists: SessionLists::Plain,
+            refuses_marks: true,
             ..Script::default()
         })
     }
@@ -167,10 +154,7 @@ impl FakeMachine {
     /// If the OS refuses a temporary directory, a socket or a thread.
     #[uniffi::constructor]
     pub fn start_join_once(name: &str) -> Self {
-        let machine = Self::with(Script {
-            mesh: MeshMethods::JoinOnce,
-            ..Script::default()
-        });
+        let machine = Self::with(Script::default());
         machine.daemon.name_machine(name);
         machine
     }
@@ -468,10 +452,7 @@ impl FakeMachine {
     /// Two unopened private chats and a channel of the second bot.
     pub fn two_bots() -> Self {
         use rho_ui_core::{Bot, BotChannel, BotDiscord, BotFace, BotServer};
-        let machine = Self::with(Script {
-            bot: BotMethods::Multiple,
-            ..Script::default()
-        });
+        let machine = Self::start();
         machine
             .daemon
             .add_bot(Bot::new("Willow", BotFace::Cat, None, None));
@@ -708,13 +689,6 @@ pub fn recorded_timeline(text: &str) -> (String, Vec<u8>) {
 mod settings;
 
 impl FakeMachine {
-    /// A bridge with scripted kept shells rather than real processes.
-    pub fn start_kept() -> Self {
-        let machine = Self::start();
-        machine.daemon.enable_kept_shells();
-        machine
-    }
-
     /// Script terminal output and inspect input on the other side of the bridge.
     pub fn shells(&self) -> &FakeDaemon {
         &self.daemon
@@ -724,7 +698,7 @@ impl FakeMachine {
 impl FakeMachine {
     /// A private bot whose posts can include a session picture.
     pub fn picture_chat() -> Self {
-        let machine = Self::start_with_bot();
+        let machine = Self::start();
         machine.save_pictures_session("atlas", "Chart");
         machine.daemon.edit_bot(|b| {
             *b = Some(rho_ui_core::Bot::new(

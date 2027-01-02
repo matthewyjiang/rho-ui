@@ -9,7 +9,7 @@ use std::{
 
 use rho_protocol::PullRequestCustomAction;
 #[cfg(unix)]
-use rho_ui_core::{fake_daemon::HostMethods, MAX_SHELLS};
+use rho_ui_core::MAX_SHELLS;
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Script, WIDGETS_HEAD},
     Daemon, DaemonError, DaemonEvents, ForgeActParams, ForgeFetchError, ForgeKind,
@@ -34,10 +34,7 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Host) {
     let (daemon, events) = Daemon::connect(fake.target())
         .await
         .expect("the fake daemon answers the handshake");
-    let host = daemon
-        .host()
-        .cloned()
-        .expect("the fake daemon serves host calls");
+    let host = daemon.host().clone();
     (daemon, events, host)
 }
 
@@ -45,10 +42,7 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Host) {
 /// and its terminals.
 async fn connect_shells(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Shells) {
     let (daemon, events, _) = connect(fake).await;
-    let shells = daemon
-        .shells()
-        .cloned()
-        .expect("the fake daemon runs shells");
+    let shells = daemon.shells().clone();
     (daemon, events, shells)
 }
 
@@ -113,8 +107,7 @@ fn a_text_too_long_to_send_is_refused_here() {
     let folder = tempfile::tempdir().unwrap();
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
-        let (daemon, _events, host) = connect(&fake).await;
-        assert!(daemon.info().writes_files());
+        let (_daemon, _events, host) = connect(&fake).await;
         let write = |text: String| host.write(folder.path(), "new", text, FsWriteOver::Nothing);
         // Each quote travels as two characters.
         let refused = write("\"".repeat(9 << 20)).await;
@@ -330,56 +323,47 @@ async fn running(fake: &FakeDaemon, shells: usize) {
 /// variables given, at the size it was last given, in order with what is
 /// typed; all it prints comes, however much, though the daemon holds only
 /// 64 KiB of it unread; the daemon names the program in its foreground;
-/// and its exit ends it. So it does, but for the name, through a daemon
-/// that neither queues reads nor names that program.
+/// and its exit ends it.
 #[cfg(unix)]
 #[test]
 fn a_shell_runs_through_the_daemon() {
-    for host in [HostMethods::Served, HostMethods::ShellAlone] {
-        let work = tempfile::tempdir().unwrap();
-        let fake = FakeDaemon::start(Script {
-            host,
-            ..Script::default()
-        });
-        block_on(async {
-            let (_daemon, _events, shells) = connect_shells(&fake).await;
-            // A `TERM` here, as in the environment of a rho-ui started from a
-            // terminal, doesn't outdo the terminal's own.
-            let variables = vec![
-                ("RHO_UI_GIVEN".to_owned(), "given".to_owned()),
-                ("TERM".to_owned(), "dumb".to_owned()),
-            ];
-            let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), variables);
-            shell.control.resize(100, 30);
-            // 3 MiB of `#` (`\043`, which the echoed command and a temporary
-            // folder's name lack).
-            shell.input.write(
-                b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; echo \"given=$RHO_UI_GIVEN\"; echo \"term=$TERM\"; \
-              head -c 3145728 /dev/zero | tr '\\0' '\\043'; echo DONE-$((6*7))\n",
-            );
-            let printed = read_until(&mut shell, "DONE-42").await;
-            let foreground = shell.control.foreground().await;
-            match host {
-                // `sh`, which macOS runs as bash.
-                HostMethods::Served => assert!(foreground.is_some_and(|name| !name.is_empty())),
-                _ => assert_eq!(foreground, None),
-            }
-            shell.input.write(b"exit\n");
-            within(SHELL_WAIT, "the shell's end", shell.ended.wait())
-                .await
-                .expect("the shell exits");
-            // Each answer is labelled: the terminal echoes the typed line.
-            assert!(printed.contains("size=30 100\r\n"), "{printed:?}");
-            let work = rho_ui_core::platform::canonicalize(work.path()).unwrap();
-            assert!(
-                printed.contains(&format!("pwd={}\r\n", work.display())),
-                "{printed:?}"
-            );
-            assert!(printed.contains("given=given\r\n"), "{printed:?}");
-            assert!(printed.contains("term=xterm-256color\r\n"), "{printed:?}");
-            assert_eq!(printed.matches('#').count(), 3 << 20);
-        });
-    }
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        // A `TERM` here, as in the environment of a rho-ui started from a
+        // terminal, doesn't outdo the terminal's own.
+        let variables = vec![
+            ("RHO_UI_GIVEN".to_owned(), "given".to_owned()),
+            ("TERM".to_owned(), "dumb".to_owned()),
+        ];
+        let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), variables);
+        shell.control.resize(100, 30);
+        // 3 MiB of `#` (`\043`, which the echoed command and a temporary
+        // folder's name lack).
+        shell.input.write(
+            b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; echo \"given=$RHO_UI_GIVEN\"; echo \"term=$TERM\"; \
+          head -c 3145728 /dev/zero | tr '\\0' '\\043'; echo DONE-$((6*7))\n",
+        );
+        let printed = read_until(&mut shell, "DONE-42").await;
+        let foreground = shell.control.foreground().await;
+        // `sh`, which macOS runs as bash.
+        assert!(foreground.is_some_and(|name| !name.is_empty()));
+        shell.input.write(b"exit\n");
+        within(SHELL_WAIT, "the shell's end", shell.ended.wait())
+            .await
+            .expect("the shell exits");
+        // Each answer is labelled: the terminal echoes the typed line.
+        assert!(printed.contains("size=30 100\r\n"), "{printed:?}");
+        let work = rho_ui_core::platform::canonicalize(work.path()).unwrap();
+        assert!(
+            printed.contains(&format!("pwd={}\r\n", work.display())),
+            "{printed:?}"
+        );
+        assert!(printed.contains("given=given\r\n"), "{printed:?}");
+        assert!(printed.contains("term=xterm-256color\r\n"), "{printed:?}");
+        assert_eq!(printed.matches('#').count(), 3 << 20);
+    });
 }
 
 /// A shell's last words come before its end, though the daemon took none
@@ -455,14 +439,13 @@ fn input_refused_as_full_goes_again_in_order() {
 fn a_kept_shell_resumes_at_the_screen_not_the_reader() {
     let work = tempfile::tempdir().unwrap();
     let fake = FakeDaemon::start(Script::default());
-    fake.enable_kept_shells();
     block_on(within(SHELL_WAIT, "resume a kept shell", async {
         let (_daemon, _events, shells) = connect_shells(&fake).await;
         let (mut shell, window) = shells
             .open_kept(work.path(), "xterm", (80, 24), Vec::new())
             .await
             .unwrap();
-        let id = window.unwrap().id;
+        let id = window.id;
         fake.print_shell(&id, b"first");
         assert_eq!(shell.output.recv_at().await, Some((0, b"first".to_vec())));
         shell.input.write(b"k");
@@ -510,7 +493,6 @@ fn a_kept_shell_resumes_at_the_screen_not_the_reader() {
 fn a_kept_shell_exposes_gaps_in_absolute_offsets() {
     let work = tempfile::tempdir().unwrap();
     let fake = FakeDaemon::start(Script::default());
-    fake.enable_kept_shells();
     block_on(within(SHELL_WAIT, "read past a gap", async {
         let (_daemon, _events, shells) = connect_shells(&fake).await;
         let (shell, window) = shells
@@ -518,7 +500,7 @@ fn a_kept_shell_exposes_gaps_in_absolute_offsets() {
             .await
             .unwrap();
         drop(shell);
-        let id = window.unwrap().id;
+        let id = window.id;
         fake.skip_shell_output(&id, 100);
         fake.print_shell(&id, b"one");
         let (mut attached, window) = shells.attach(id.clone(), 0).await.unwrap();

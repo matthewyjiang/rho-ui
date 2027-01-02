@@ -22,10 +22,10 @@ use rho_protocol::{
         SharedOnlyHereParams, SharedSetParams, SharedSetup, SharedStartParams, SharedStatus,
         SharedStopParams, SharedWriter,
     },
-    ClientError, ConfigSchemaParams, DaemonFeature, ErrorCode, SettingKey,
+    ClientError, ConfigSchemaParams, ErrorCode, SettingKey,
 };
 
-use super::{Daemon, DaemonError, DaemonInfo};
+use super::{Daemon, DaemonError};
 use crate::shared_setup::{pending, Pending, Reading};
 
 /// Why a machine didn't take a shared value or one of its own. Nothing was
@@ -59,14 +59,6 @@ pub enum Stopped {
     Before,
     /// It refused, and didn't answer whether it had stopped before.
     Unknown,
-}
-
-impl DaemonInfo {
-    /// Whether it can keep settings the same as other machines'
-    /// (`shared_setup`), whether or not it does.
-    pub fn shares_settings(&self) -> bool {
-        self.features.contains(&DaemonFeature::SharedSetup)
-    }
 }
 
 /// How long an answer is waited for, and whether one took longer.

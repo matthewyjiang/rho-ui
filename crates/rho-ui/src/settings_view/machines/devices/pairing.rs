@@ -214,7 +214,7 @@ impl Pairing {
                 let id = SharedString::from(format!("pairing-problem-{machine}"));
                 return v_flex()
                     .gap_2()
-                    .child(problem_line(id, machine, problem, &words, cx))
+                    .child(problem_line(id, problem, &words, cx))
                     .child(h_flex().gap_2().child(again("Retry")).child(close()))
                     .into_any_element();
             }
@@ -351,7 +351,7 @@ fn bridge_off(
     let id = SharedString::from(format!("pairing-problem-{machine}"));
     v_flex()
         .gap_2()
-        .child(problem_line(id, machine, &off.problem, &words, cx))
+        .child(problem_line(id, &off.problem, &words, cx))
         .child(h_flex().gap_2().child(turn_on).child(close))
         .into_any_element()
 }
@@ -407,7 +407,7 @@ pub(in super::super) fn turn_on_for_join(
 /// Why `daemon` minted nothing: its bridge is off and it can turn it on
 /// where [`WouldListen`] allows, or else `problem`.
 async fn refused(daemon: &Daemon, problem: Problem) -> Minted {
-    if matches!(problem, Problem::NoBridge(_)) && daemon.info().links_machines() {
+    if matches!(problem, Problem::NoBridge(_)) {
         // Asked now, so the question names the address the bridge will have.
         if let Some(would) = would_listen(daemon).await {
             return Minted::BridgeOff(BridgeOff { problem, would });

@@ -7,10 +7,7 @@
 
 use rho_protocol::{methods, ClientEnvironment, HooksTrustSetParams};
 
-use super::{reports::at_least, Daemon, DaemonError};
-
-/// The first rho, as major and minor, that keeps the setting.
-const SETTING_SINCE: (u64, u64) = (3, 33);
+use super::{Daemon, DaemonError};
 
 /// Why a prompt to a session whose trust an earlier client gave is refused.
 pub(super) const OTHER_TRUST: &str =
@@ -54,24 +51,6 @@ impl From<bool> for HookTrust {
     }
 }
 
-/// What carries requests to the daemon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
-    /// Its bridge, which runs in an environment of its own.
-    Bridge,
-    /// A socket, or ssh to one.
-    Direct,
-}
-
-impl Reach {
-    fn of(daemon: &Daemon) -> Self {
-        match daemon.wire {
-            Some(_) => Self::Bridge,
-            None => Self::Direct,
-        }
-    }
-}
-
 impl Daemon {
     /// Saves whether sessions on the daemon's machine trust their projects'
     /// hooks, whoever opens them from now on. The settings' changes say when
@@ -79,8 +58,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon can't save it, is too old to keep it, or the
-    /// connection is gone.
+    /// Fails if the daemon can't save it, or the connection is gone.
     pub async fn set_hook_trust(&self, trust: HookTrust) -> Result<(), DaemonError> {
         let params = HooksTrustSetParams::new(trust == HookTrust::Trusted);
         self.client
@@ -96,88 +74,12 @@ impl Daemon {
         HookTrust::of(&self.environment)
     }
 
-    /// The environment of a request that opens a session, or asks what one
-    /// would load.
-    pub(super) fn session_environment(&self) -> ClientEnvironment {
-        opening_environment(&self.environment, self.info.version(), Reach::of(self))
-    }
-
-    /// The environment of a prompt.
+    /// The environment of a prompt. It makes no claim about the trust its
+    /// session opened with, which another client may have opened.
     pub(super) fn prompt_environment(&self) -> ClientEnvironment {
-        prompt_environment(&self.environment, self.info.version(), Reach::of(self))
-    }
-}
-
-/// `environment` for a request to rho `version` that opens a session or asks
-/// what one would load. A bridge from before the setting fills in what a
-/// client leaves out from its own process's environment, which may trust
-/// where nobody chose to: there, silence is said as no trust.
-fn opening_environment(
-    environment: &ClientEnvironment,
-    version: &str,
-    reach: Reach,
-) -> ClientEnvironment {
-    let environment = environment.clone();
-    if reach == Reach::Direct
-        || at_least(version, SETTING_SINCE)
-        || HookTrust::of(&environment).is_some()
-    {
-        return environment;
-    }
-    let untrusted = (TRUST_PROJECT_HOOKS.to_owned(), "0".to_owned());
-    environment.into_iter().chain([untrusted]).collect()
-}
-
-/// `environment` for a prompt to rho `version`. It makes no claim about the
-/// trust its session opened with, which another client may have opened, except
-/// to a rho from before the setting: that one takes silence for no trust.
-fn prompt_environment(
-    environment: &ClientEnvironment,
-    version: &str,
-    reach: Reach,
-) -> ClientEnvironment {
-    if !at_least(version, SETTING_SINCE) {
-        return opening_environment(environment, version, reach);
-    }
-    environment
-        .clone()
-        .into_iter()
-        .filter(|(name, _)| name != TRUST_PROJECT_HOOKS)
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use rho_protocol::ClientEnvironment;
-
-    use super::{opening_environment, prompt_environment, HookTrust, Reach, TRUST_PROJECT_HOOKS};
-
-    /// Only a rho with the setting is sent prompts that leave out the trust,
-    /// as an older one refuses them in a session that opened with it; and
-    /// silence goes unsaid only where no older bridge would fill it in.
-    #[test]
-    fn a_rho_from_before_the_setting_is_told_the_trust() {
-        const OLD: &str = "3.32.4";
-        const NEW: &str = "3.33.0";
-        let trusts = [(TRUST_PROJECT_HOOKS.to_owned(), "1".to_owned())];
-        let trusting = trusts.into_iter().collect();
-        let silent = ClientEnvironment::default();
-        let prompt = |environment, version, reach| {
-            HookTrust::of(&prompt_environment(environment, version, reach))
-        };
-        assert_eq!(
-            prompt(&trusting, OLD, Reach::Direct),
-            Some(HookTrust::Trusted)
-        );
-        assert_eq!(prompt(&trusting, NEW, Reach::Direct), None);
-        for (version, reach, said) in [
-            (OLD, Reach::Direct, None),
-            (OLD, Reach::Bridge, Some(HookTrust::Untrusted)),
-            (NEW, Reach::Bridge, None),
-        ] {
-            assert_eq!(prompt(&silent, version, reach), said);
-            let opening = opening_environment(&silent, version, reach);
-            assert_eq!(HookTrust::of(&opening), said);
-        }
+        let environment = ClientEnvironment::clone(&self.environment).into_iter();
+        environment
+            .filter(|(name, _)| name != TRUST_PROJECT_HOOKS)
+            .collect()
     }
 }

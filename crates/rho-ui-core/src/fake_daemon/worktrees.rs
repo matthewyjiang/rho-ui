@@ -11,11 +11,10 @@ use std::{
 };
 
 use rho_protocol::{
-    methods::JobId, ErrorCode, RpcError, SessionId, SessionWorktree, WorktreeContents,
-    WorktreeDeleteOutcome, WorktreeDeleteParams, WorktreeDeleteResponse, WorktreeDeleteResult,
-    WorktreeDeletion, WorktreeFolder, WorktreeHead, WorktreeListParams, WorktreeListResponse,
-    WorktreeLoss, WorktreeRefusal, WorktreeReport, WorktreeService, WorktreeToDelete,
-    WorktreeVerdict,
+    methods::JobId, RpcError, SessionId, SessionWorktree, WorktreeContents, WorktreeDeleteOutcome,
+    WorktreeDeleteParams, WorktreeDeleteResponse, WorktreeDeleteResult, WorktreeDeletion,
+    WorktreeFolder, WorktreeHead, WorktreeListParams, WorktreeListResponse, WorktreeLoss,
+    WorktreeRefusal, WorktreeReport, WorktreeService, WorktreeToDelete, WorktreeVerdict,
 };
 
 use super::{
@@ -24,20 +23,9 @@ use super::{
     FakeDaemon,
 };
 
-/// Whether the fake daemon lists and deletes worktree folders.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WorktreeMethods {
-    /// It lists every folder and deletes those a client names.
-    #[default]
-    Served,
-    /// As a daemon from before them: it only prunes.
-    PruneOnly,
-}
-
 /// The daemon's worktree directory.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Directory {
-    pub(super) methods: WorktreeMethods,
     folders: BTreeMap<String, WorktreeFolder>,
     /// Why deleting a folder fails, by its name.
     failures: BTreeMap<String, String>,
@@ -48,50 +36,22 @@ pub(super) struct Directory {
 }
 
 impl Directory {
-    pub(super) fn new(methods: WorktreeMethods) -> Self {
-        Self {
-            methods,
-            folders: BTreeMap::new(),
-            failures: BTreeMap::new(),
-            occupied: BTreeSet::new(),
-            deletes: Vec::new(),
-        }
-    }
-
-    fn served(&self) -> Result<(), RpcError> {
-        match self.methods {
-            WorktreeMethods::Served => Ok(()),
-            WorktreeMethods::PruneOnly => Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this daemon only prunes worktrees",
-            )),
-        }
-    }
-
-    pub(super) fn list(
-        &self,
-        params: &WorktreeListParams,
-    ) -> Result<WorktreeListResponse, RpcError> {
-        self.served()?;
+    pub(super) fn list(&self, params: &WorktreeListParams) -> WorktreeListResponse {
         let folders = self.folders.values().cloned().map(|mut folder| {
             folder.bytes = folder.bytes.filter(|_| params.measure);
             folder
         });
-        Ok(WorktreeListResponse::new(folders.collect()))
+        WorktreeListResponse::new(folders.collect())
     }
 
-    pub(super) fn delete(
-        &mut self,
-        params: WorktreeDeleteParams,
-    ) -> Result<WorktreeDeleteResponse, RpcError> {
-        self.served()?;
+    pub(super) fn delete(&mut self, params: WorktreeDeleteParams) -> WorktreeDeleteResponse {
         let results = params.worktrees.iter().map(|asked| {
             let outcome = self.delete_one(asked);
             WorktreeDeleteResult::new(asked.name.clone(), outcome)
         });
         let results = results.collect();
         self.deletes.push(params.worktrees);
-        Ok(WorktreeDeleteResponse::new(results))
+        WorktreeDeleteResponse::new(results)
     }
 
     fn delete_one(&mut self, asked: &WorktreeToDelete) -> WorktreeDeleteOutcome {
@@ -224,7 +184,7 @@ impl WorktreeService for Fake {
             (listed, state.answer_holds.of(kind).arrive())
         };
         hold::released(wait).await?;
-        listed
+        Ok(listed)
     }
 
     async fn delete(
@@ -237,7 +197,7 @@ impl WorktreeService for Fake {
             .of(Answers::WorktreeDeletes)
             .arrive();
         hold::released(wait).await?;
-        self.lock().worktree_dir.delete(params)
+        Ok(self.lock().worktree_dir.delete(params))
     }
 }
 

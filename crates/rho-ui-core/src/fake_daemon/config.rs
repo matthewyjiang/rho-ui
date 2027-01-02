@@ -13,7 +13,7 @@ use rho_protocol::{
 };
 use tokio::sync::watch;
 
-use super::{ConversationModel, Script, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
+use super::{ConversationModel, Script, COMPACT_TARGET, COMPACT_THRESHOLD};
 use crate::HookTrust;
 
 /// The setting that caps how many agents run at once.
@@ -194,8 +194,7 @@ fn permission_classifier() -> SettingSpec {
     )
 }
 
-/// The settings a daemon with [`SharedSettings::Served`] has besides: two
-/// more kinds of value.
+/// Two settings of other kinds of value.
 fn shared_specs() -> [SettingSpec; 2] {
     let agent = ("agent", None);
     [
@@ -380,9 +379,7 @@ impl FakeConfig {
                 Some(SettingValue::Text(mode.to_owned()));
         }
         schema.settings.extend(script.compaction.specs());
-        if script.shared_settings == SharedSettings::Served {
-            schema.settings.extend(shared_specs());
-        }
+        schema.settings.extend(shared_specs());
         let mut schema = ConfigSchemaAnswer::new(schema, unlimited);
         if script.compaction == Compaction::Automatic {
             schema.automatic = [COMPACT_THRESHOLD, COMPACT_TARGET]

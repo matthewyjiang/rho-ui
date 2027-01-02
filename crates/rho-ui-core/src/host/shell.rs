@@ -1,6 +1,6 @@
-//! A terminal's shell on a machine, through its daemon (`rho/host/shell/*`,
-//! rho 3.12 on): the user's login shell under a pseudo-terminal there,
-//! whichever way rho-ui reaches the daemon, this machine's included.
+//! A terminal's shell on a machine, through its daemon (`rho/host/shell/*`):
+//! the user's login shell under a pseudo-terminal there, whichever way
+//! rho-ui reaches the daemon, this machine's included.
 //!
 //! [`Shells::open`] starts it: a task on the I/O runtime opens it, then
 //! reads what it prints off its host stream into [`ShellOutput`], and sends
@@ -12,9 +12,8 @@
 //! answered, so it never holds the connection for longer than one.
 //!
 //! What it prints comes on reads that wait on the daemon for it: three at
-//! once on a daemon that queues them (`host_stream_queued_reads`), so an
-//! echo finds a read waiting there rather than one crossing the link,
-//! else one.
+//! once, so an echo finds a read waiting there rather than one crossing the
+//! link, or one for a kept shell.
 //!
 //! The output stream is the shell's life: [`ShellControl`] or
 //! [`ShellOutput`] going closes it. For a kept shell this detaches the
@@ -24,7 +23,7 @@
 //! that stops reading holds up nothing else.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     convert::Infallible,
     future::Future,
     num::NonZeroU16,
@@ -43,10 +42,10 @@ use futures::{
     FutureExt as _, StreamExt as _,
 };
 use rho_protocol::{
-    methods, Client, ClientEnvironment, DaemonFeature, ErrorCode, HostShellAttachParams,
-    HostShellEndParams, HostShellForegroundParams, HostShellInputParams, HostShellListParams,
-    HostShellOpenParams, HostShellResizeParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
-    KeptShell, ListedShell,
+    methods, Client, ClientEnvironment, ErrorCode, HostShellAttachParams, HostShellEndParams,
+    HostShellForegroundParams, HostShellInputParams, HostShellListParams, HostShellOpenParams,
+    HostShellResizeParams, HostStreamEnd, HostStreamId, HostStreamReadParams, KeptShell,
+    ListedShell,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -133,8 +132,8 @@ impl ShellInput {
 #[derive(Debug)]
 pub struct ShellControl {
     requests: mpsc::UnboundedSender<Request>,
-    /// Where [`Self::foreground`] asks, for a daemon that names it.
-    foreground: Option<mpsc::UnboundedSender<oneshot::Sender<Option<String>>>>,
+    /// Where [`Self::foreground`] asks.
+    foreground: mpsc::UnboundedSender<oneshot::Sender<Option<String>>>,
     /// Never sent: the shell's task hangs up when it is dropped.
     _owner: oneshot::Sender<Infallible>,
     /// Its machine's room for it, freed as it is dropped, on the thread
@@ -154,25 +153,16 @@ impl ShellControl {
         });
     }
 
-    /// The name of the program in the foreground of the shell's terminal,
-    /// such as `vim`, or the shell's own at its prompt, as the machine
-    /// names it, without control characters. `None` when the machine
-    /// doesn't say: its rho is before 3.12's `host_shell_foreground`, it
+    /// The name of the program in the foreground of the shell's terminal, such
+    /// as `vim`, or the shell's own at its prompt, as the machine names it,
+    /// without control characters. `None` when the machine doesn't say: it
     /// runs Windows, a job runs whose leader exited, or the shell is gone.
     /// Each call is a request to the daemon: ask every few seconds, not on
     /// every key.
     pub fn foreground(&self) -> impl Future<Output = Option<String>> + Send + 'static {
         let (answer, answered) = oneshot::channel();
-        let asked = self
-            .foreground
-            .as_ref()
-            .is_some_and(|asks| asks.send(answer).is_ok());
-        async move {
-            if !asked {
-                return None;
-            }
-            answered.await.ok().flatten()
-        }
+        let _ = self.foreground.send(answer);
+        async move { answered.await.ok().flatten() }
     }
 }
 
@@ -241,10 +231,9 @@ impl Request {
 /// limit sshd's default `MaxSessions` set on terminals over ssh before.
 pub const MAX_SHELLS: usize = 10;
 
-/// A machine's terminals, through a daemon that runs them (`host_shell`,
-/// rho 3.12 on): [`crate::Daemon::shells`]. Cheap to clone: it shares the
-/// daemon's connection, and goes with it, and its clones count the same
-/// running shells.
+/// A machine's terminals, through its daemon: [`crate::Daemon::shells`]. Cheap
+/// to clone: it shares the daemon's connection, and goes with it, and its
+/// clones count the same running shells.
 #[derive(Clone, Debug)]
 pub struct Shells {
     host: Host,
@@ -255,19 +244,12 @@ pub struct Shells {
     /// machine this process's, its PATH the login shell's folders first
     /// ([`crate::host::local_environment`]), the login one elsewhere.
     environment: Arc<ClientEnvironment>,
-    /// How a shell's output is read.
-    reads: Reads,
-    /// Whether the daemon names a shell's foreground program
-    /// (`host_shell_foreground`).
-    names_foreground: bool,
-    keeps: bool,
 }
 
-/// How a shell's output is read: one read waiting on the daemon at a time,
-/// or several queued behind one another (`host_stream_queued_reads`).
+/// How a shell's output is read: several reads queued behind one another on
+/// the daemon, or for a kept shell, one at a time from this offset on.
 #[derive(Clone, Copy, Debug)]
 enum Reads {
-    One,
     Queued,
     // A forward jump is a gap, never an earlier read still in flight.
     Kept(u64),
@@ -280,34 +262,21 @@ impl Reads {
     /// where ssh takes 67 (rho-protocol's `HOST_STREAM_READS_WAITING`).
     fn waiting(self) -> usize {
         match self {
-            Self::One | Self::Kept(_) => 1,
+            Self::Kept(_) => 1,
             Self::Queued => usize::try_from(methods::HOST_STREAM_READS_WAITING).unwrap_or(1),
         }
     }
 }
 
 impl Shells {
-    /// The terminals of `host`, whose daemon names `features`, sharing
-    /// `environment` with the daemon's sessions: `None` if it runs none
-    /// (`host_shell`).
-    pub(crate) fn new(
-        host: Host,
-        environment: Arc<ClientEnvironment>,
-        features: &BTreeSet<DaemonFeature>,
-    ) -> Option<Self> {
-        let reads = if features.contains(&DaemonFeature::HostStreamQueuedReads) {
-            Reads::Queued
-        } else {
-            Reads::One
-        };
-        features.contains(&DaemonFeature::HostShell).then(|| Self {
+    /// The terminals of `host`, sharing `environment` with the daemon's
+    /// sessions.
+    pub(crate) fn new(host: Host, environment: Arc<ClientEnvironment>) -> Self {
+        Self {
             host,
             running: Arc::default(),
             environment,
-            reads,
-            keeps: features.contains(&DaemonFeature::HostKeptShells),
-            names_foreground: features.contains(&DaemonFeature::HostShellForeground),
-        })
+        }
     }
 
     /// Starts the user's login shell in `dir` on the machine, under a
@@ -358,13 +327,8 @@ impl Shells {
         })
     }
 
-    /// Whether this daemon advertises shells that survive disconnects.
-    pub fn keeps_shells(&self) -> bool {
-        self.keeps
-    }
-
-    /// As [`Self::open`], asking a capable daemon to keep the shell. Only a
-    /// returned window proves the machine will keep it.
+    /// As [`Self::open`], asking the daemon to keep the shell, which then
+    /// survives a disconnect.
     /// # Errors
     /// Returns the machine's refusal if the shell could not start.
     pub async fn open_kept(
@@ -373,11 +337,11 @@ impl Shells {
         term: &str,
         grid: (u16, u16),
         variables: Vec<(String, String)>,
-    ) -> Result<(HostShell, Option<KeptShell>), ShellError> {
+    ) -> Result<(HostShell, KeptShell), ShellError> {
         let mut params = self
             .params(dir, term, grid, variables)
             .map_err(|e| ShellError::NotStarted(e.to_string()))?;
-        params.keep = self.keeps;
+        params.keep = true;
         self.connect(Start::Open(Ok(params))).await
     }
 
@@ -385,9 +349,6 @@ impl Shells {
     /// # Errors
     /// Returns the machine's refusal or the connection error.
     pub async fn list(&self) -> Result<Vec<ListedShell>, HostError> {
-        if !self.keeps {
-            return Ok(Vec::new());
-        }
         Ok(self
             .host
             .client
@@ -404,27 +365,14 @@ impl Shells {
         id: String,
         offset: u64,
     ) -> Result<(HostShell, KeptShell), ShellError> {
-        if !self.keeps {
-            return Err(ShellError::NotStarted("Shell ended".into()));
-        }
-        let (shell, window) = self
-            .connect(Start::Attach(HostShellAttachParams::new(id, offset)))
-            .await?;
-        Ok((
-            shell,
-            window.ok_or_else(|| ShellError::NotStarted("Shell ended".into()))?,
-        ))
+        self.connect(Start::Attach(HostShellAttachParams::new(id, offset)))
+            .await
     }
 
     /// Stop the shell, even if detached, and discard its retained output.
     /// # Errors
     /// Returns the machine's refusal or the connection error.
     pub async fn end(&self, id: String) -> Result<(), HostError> {
-        if !self.keeps {
-            return Err(
-                DaemonError::Refused("This version of Rho cannot keep shells".into()).into(),
-            );
-        }
         self.host
             .client
             .request::<methods::HostShellEnd>(&HostShellEndParams::new(id))
@@ -432,7 +380,7 @@ impl Shells {
         Ok(())
     }
 
-    async fn connect(&self, start: Start) -> Result<(HostShell, Option<KeptShell>), ShellError> {
+    async fn connect(&self, start: Start) -> Result<(HostShell, KeptShell), ShellError> {
         let (tx, rx) = oneshot::channel();
         let shell = self.spawn(start, Some(tx));
         let Ok(window) = rx.await else {
@@ -442,11 +390,7 @@ impl Shells {
         Ok((shell, window))
     }
 
-    fn spawn(
-        &self,
-        start: Start,
-        started: Option<oneshot::Sender<Option<KeptShell>>>,
-    ) -> HostShell {
+    fn spawn(&self, start: Start, started: Option<oneshot::Sender<KeptShell>>) -> HostShell {
         let (printed, output) = mpsc::channel(OUTPUT_QUEUE);
         let (input, mut requests) = mpsc::unbounded_channel();
         let (owner, disowned) = oneshot::channel();
@@ -459,20 +403,19 @@ impl Shells {
             input: ShellInput(input.clone()),
             control: ShellControl {
                 requests: input,
-                foreground: self.names_foreground.then_some(foreground),
+                foreground,
                 _owner: owner,
                 _slot: slot,
             },
             ended: ShellEnded(ended),
         };
         let host = self.host.clone();
-        let reads = self.reads;
         exec::spawn_io(async move {
             let ran = async {
                 if refused {
                     return Err(ShellError::NotStarted(at_limit()));
                 }
-                host.run_shell((start, started), reads, &printed, &mut requests, &mut asks)
+                host.run_shell((start, started), &printed, &mut requests, &mut asks)
                     .await
             };
             let ended = futures::select_biased! {
@@ -528,18 +471,16 @@ enum Start {
 
 impl Host {
     /// Opens the shell `params` asks for, then reads what it prints into
-    /// `printed`, as `reads` says, sends it `requests`, and answers `asks`
-    /// for its foreground program, until it ends or every request's
-    /// sender went, as the terminal did. Dropped, it closes the shell's
-    /// stream, detaching a kept shell.
+    /// `printed`, sends it `requests`, and answers `asks` for its foreground
+    /// program, until it ends or every request's sender went, as the terminal
+    /// did. Dropped, it closes the shell's stream, detaching a kept shell.
     ///
     /// # Errors
     ///
     /// As [`ShellEnded::wait`].
     async fn run_shell(
         &self,
-        (start, started): (Start, Option<oneshot::Sender<Option<KeptShell>>>),
-        reads: Reads,
+        (start, started): (Start, Option<oneshot::Sender<KeptShell>>),
         printed: &mpsc::Sender<(u64, Vec<u8>)>,
         requests: &mut mpsc::UnboundedReceiver<Request>,
         asks: &mut mpsc::UnboundedReceiver<oneshot::Sender<Option<String>>>,
@@ -564,18 +505,20 @@ impl Host {
         .map_err(|error| ShellError::NotStarted(DaemonError::from(error).to_string()))?;
         let reads = match &opened.kept {
             Some(window) => Reads::Kept(offset.max(window.first)),
-            None => reads,
+            None => Reads::Queued,
         };
-        if let Some(started) = started {
-            let _ = started.send(opened.kept);
-        }
         let mut open = OpenStream {
             client: Arc::clone(&self.client),
             stream: Some(opened.shell.clone()),
         };
+        if let Some(started) = started {
+            let Some(kept) = opened.kept else {
+                return Err(ShellError::NotStarted(HostError::Unknown.to_string()));
+            };
+            let _ = started.send(kept);
+        }
         // Only the shell's stream says it ended: the senders and askers go
-        // with the terminal, which `open_shell`'s task sees itself, and a
-        // daemon that names no foreground program has no askers at all.
+        // with the terminal, which `spawn`'s task sees itself.
         let serve = async {
             futures::join!(
                 send(&self.client, &opened.shell, requests),
@@ -618,26 +561,19 @@ impl Host {
             while waiting.len() < reads.waiting() {
                 let params = HostStreamReadParams::new(shell.clone(), taken, READ_BYTES);
                 let params = match reads {
-                    Reads::One | Reads::Kept(_) => params,
+                    Reads::Kept(_) => params,
                     Reads::Queued => params.queued(),
                 };
                 let client = Arc::clone(&self.client);
-                waiting.push(async move {
-                    let read = client.request::<methods::HostStreamRead>(&params).await;
-                    (params.offset, read)
-                });
+                waiting
+                    .push(async move { client.request::<methods::HostStreamRead>(&params).await });
             }
-            let (asked, read) = waiting.select_next_some().await;
+            let read = waiting.select_next_some().await;
             let read =
                 read.map_err(|error| ShellError::Stopped(DaemonError::from(error).to_string()))?;
-            let at = match (read.offset, reads) {
-                (Some(at), _) => at,
-                // A daemon that queues no reads answers where it was asked.
-                (None, Reads::One | Reads::Kept(_)) => asked,
-                // A queued read that found the stream gone after another
-                // answered its end, which that answer carries.
-                (None, Reads::Queued) => continue,
-            };
+            // A queued read that found the stream gone after another answered
+            // its end, which that answer carries.
+            let Some(at) = read.offset else { continue };
             let bytes =
                 decode(&read.data).map_err(|error| ShellError::Stopped(error.to_string()))?;
             if bytes.is_empty() && read.end.is_none() {

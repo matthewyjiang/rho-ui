@@ -917,8 +917,8 @@ impl SidebarView {
                 .live(machine)
                 .map(|(id, bot)| {
                     let mut bot = bot.clone();
-                    bot.name = bots.label(machine, id.as_ref(), &bot.name);
-                    if let Some(place) = bots.placing(machine, id.as_ref()) {
+                    bot.name = bots.label(machine, id, &bot.name);
+                    if let Some(place) = bots.placing(machine, id) {
                         bot.place = Some(place.clone());
                     }
                     (id.clone(), bot)
@@ -3428,7 +3428,7 @@ fn row_menu(
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
-    if row.is_bot || row.is_channels {
+    if row.bot_id.is_some() || row.is_channels {
         return bot_menu(menu, view, row, cx);
     }
     let id = row.id.clone();
@@ -3484,21 +3484,17 @@ fn row_menu(
 /// The menu of a bot's row, which never moves and is deleted in Settings, as
 /// are its channels: the session one has now takes that one's name.
 fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: &App) -> PopupMenu {
-    let machine = BotKey {
-        machine: row.id.machine.clone(),
-        id: row.bot_id.clone(),
-    };
-    let edit = view.upgrade().filter(|_| row.is_bot).map(|sidebar| {
-        let bots = sidebar.read(cx).bots.read(cx);
-        let revision = bots.revision(&machine);
-        crate::menus::action(bots.edit_label(&machine), Lucide::Pencil).on_click(on_view(
-            view,
-            move |_, _, cx| {
-                if revision.upgrade().is_some() {
-                    cx.emit(SidebarEvent::EditBot(machine.clone()));
-                }
-            },
-        ))
+    let edit = view.upgrade().zip(row.bot_id.clone()).map(|(sidebar, id)| {
+        let bot = BotKey {
+            machine: row.id.machine.clone(),
+            id,
+        };
+        let revision = sidebar.read(cx).bots.read(cx).revision(&bot);
+        crate::menus::action("Edit…", Lucide::Pencil).on_click(on_view(view, move |_, _, cx| {
+            if revision.upgrade().is_some() {
+                cx.emit(SidebarEvent::EditBot(bot.clone()));
+            }
+        }))
     });
     let menu = edit.into_iter().fold(menu, PopupMenu::item).item(
         crate::menus::bot_settings()
@@ -3686,7 +3682,7 @@ struct MenuRow {
     /// Busy sessions can't be deleted, nor a starter while any of its
     /// family is busy: as with moves, it waits for them.
     busy: bool,
-    is_bot: bool,
+    /// The bot whose private chat it is.
     bot_id: Option<rho_ui_core::BotId>,
     is_channels: bool,
 }
@@ -3705,7 +3701,6 @@ impl MenuRow {
                 (Family::Top(_), None) => row.can_pin().then_some(Pin::Pin),
             },
             busy: row.busy(),
-            is_bot: row.bot.is_some(),
             bot_id: row.bot_id.clone(),
             is_channels: row.is_channels(),
         }

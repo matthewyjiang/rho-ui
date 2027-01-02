@@ -106,7 +106,7 @@ pub(super) async fn read(daemon: &Daemon, icons: &Icons) -> Result<StartChoices,
         Ok::<_, ClientError>((choices, mode))
     };
     let (saved, (runtimes, mode)) = futures::future::try_join(saved, runtimes).await?;
-    let (host, style) = host_of(daemon)?;
+    let (host, style) = host_of(daemon);
     let info = host.info().await.map_err(host_error)?;
     let rho_home = Path::new(info.rho_home.as_str());
     Ok(StartChoices {

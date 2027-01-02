@@ -29,9 +29,6 @@ use crate::{
 /// Why a change to an MCP server didn't land.
 #[derive(Debug, thiserror::Error)]
 pub enum McpEditError {
-    /// The daemon predates writing MCP servers (`rho/mcp/config/*`).
-    #[error("Rho there is too old to change MCP servers")]
-    TooOld,
     /// The server isn't in `config.toml` any more, as a hand edit or
     /// another client left it.
     #[error("{0} isn't in config.toml any more")]
@@ -173,7 +170,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon predates writing MCP servers, the server is
+    /// Fails if the server is
     /// gone, `config.toml` changed meanwhile ([`DaemonError::Conflict`]),
     /// the daemon refuses the entry, or the connection is gone.
     pub async fn set_mcp_server_enabled(
@@ -260,7 +257,7 @@ impl Daemon {
         save: McpSave,
     ) -> Result<Vec<LeftSecret>, McpEditError> {
         let identity = draft.identity.trim();
-        let read = self.mcp_config().await?.ok_or(McpEditError::TooOld)?;
+        let read = self.mcp_config().await?;
         let before = read.servers.iter().find(|entry| entry.identity == identity);
         let write = draft.write().map_err(McpEditError::Draft)?;
         let stays = before.is_some_and(|entry| same(entry, &write.entry(identity)));
@@ -330,8 +327,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon can't reach its credential store, predates
-    /// stored secrets (`MethodNotFound`), or the connection is gone.
+    /// Fails if the daemon can't reach its credential store, or the connection is gone.
     async fn delete_mcp_secret(&self, server: &str, name: &str) -> Result<bool, DaemonError> {
         let params = McpSecretDeleteParams::new(server, name);
         let answer = self
@@ -346,7 +342,7 @@ impl Daemon {
         &self,
         identity: &str,
     ) -> Result<(ConfigRevision, McpServerEntry), McpEditError> {
-        let read = self.mcp_config().await?.ok_or(McpEditError::TooOld)?;
+        let read = self.mcp_config().await?;
         let entry = read
             .servers
             .into_iter()

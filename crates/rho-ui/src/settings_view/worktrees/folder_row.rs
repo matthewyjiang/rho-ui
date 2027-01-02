@@ -1,6 +1,5 @@
-//! One folder's row, where Rho deletes worktrees one by one: a checkbox, its
-//! age and size, its status, and Delete…. One that can't be deleted
-//! has neither control, and its status says why.
+//! One folder's row: a checkbox, its age and size, its status, and Delete….
+//! One that can't be deleted has neither control, and its status says why.
 
 use std::path::Path;
 
@@ -22,7 +21,7 @@ use rho_ui_core::{
     WorktreeVerdict,
 };
 
-use super::{describe, words};
+use super::words;
 use crate::{
     design::space,
     machines::{MachineId, SessionKey},
@@ -72,31 +71,38 @@ impl Status {
         match (&folder.deletion, deletable, &folder.contents) {
             (WorktreeDeletion::Refused { why }, ..) => Self::refused(why),
             (_, None, _) => Self::off("Kept"),
-            // Only a prune keeps it, and the user can still delete it: not
-            // a failure, as it would be of a daemon that only prunes.
-            (
-                _,
-                Some(_),
-                WorktreeContents::Worktree {
-                    verdict: WorktreeVerdict::Failed { error },
-                    ..
-                },
-            ) => Self {
-                detail: Some(error.clone()),
-                ..Self::off("Kept")
-            },
-            (_, Some(_), WorktreeContents::Worktree { verdict, .. }) => {
-                let (concern, text, detail) = describe(verdict);
-                Self {
-                    mark: concern.mark(),
-                    text,
-                    detail,
-                }
-            }
+            (_, Some(_), WorktreeContents::Worktree { verdict, .. }) => Self::found(verdict),
             (_, Some(folder), _) if folder.loss == Loss::Leftover { files: 0 } => {
                 Self::off("Empty")
             }
             (_, Some(_), _) => Self::off("Leftover"),
+        }
+    }
+
+    /// What a prune finds a worktree that can be deleted to be.
+    fn found(verdict: &WorktreeVerdict) -> Self {
+        let (mark, text) = match verdict {
+            // Only a prune keeps it, and the user can still delete it: not
+            // a failure.
+            WorktreeVerdict::Failed { error } => {
+                return Self {
+                    detail: Some(error.clone()),
+                    ..Self::off("Kept")
+                }
+            }
+            WorktreeVerdict::Dirty => (Mark::Warn, "Uncommitted changes".to_owned()),
+            WorktreeVerdict::Unmerged { base } => (Mark::On, format!("Not merged into {base}")),
+            WorktreeVerdict::Merged { base } => (Mark::Off, format!("Merged into {base}")),
+            WorktreeVerdict::InUse => return Self::off("In use"),
+            WorktreeVerdict::Occupied => return Self::off("In use by a process"),
+            WorktreeVerdict::Recent => return Self::off("Used in the last day"),
+            WorktreeVerdict::Locked => return Self::off("Locked"),
+            _ => return Self::off("Kept"),
+        };
+        Self {
+            mark,
+            text,
+            detail: None,
         }
     }
 

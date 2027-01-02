@@ -19,9 +19,7 @@
 //! 3.15 reads one, name it only by its file, with no `name` field, else it
 //! is refused as `AgentInvalid`; its description is the row's then. A
 //! user's agent hides a built-in one of its name, as Rho's `reviewer`,
-//! which a delete brings back. With [`Script::agents`]
-//! [`AgentMethods::Missing`] it is a daemon from before agents, which
-//! answers `MethodNotFound`.
+//! which a delete brings back.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,16 +41,6 @@ use super::{
 };
 use crate::{platform, LEAD_AGENT};
 
-/// Whether the fake daemon serves `rho/agents/*`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AgentMethods {
-    /// It serves them.
-    #[default]
-    Served,
-    /// As a daemon from before them: each answers `MethodNotFound`.
-    Missing,
-}
-
 /// One agent and, for one with a file, its text.
 #[derive(Clone, Debug)]
 struct Agent {
@@ -63,7 +51,6 @@ struct Agent {
 /// The fake daemon's agents.
 #[derive(Debug)]
 pub(super) struct FakeAgents {
-    methods: AgentMethods,
     /// The user's and rho's, highest precedence first.
     user: Vec<Agent>,
     /// Each project's own, by its workspace: its `deployer` until a save
@@ -77,22 +64,10 @@ pub(super) struct FakeAgents {
 impl FakeAgents {
     pub(super) fn new(script: &Script) -> Self {
         Self {
-            methods: script.agents,
             user: user_agents(script.runtimes),
             projects: BTreeMap::new(),
             overrides: BTreeMap::new(),
         }
-    }
-
-    /// Refuses `method` as a daemon from before agents would.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        if self.methods == AgentMethods::Missing {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            ));
-        }
-        Ok(())
     }
 
     /// Every agent a session in `workspace` would load, overrides applied:
@@ -485,13 +460,9 @@ fn not_editable(id: &str, why: &str) -> RpcError {
 
 impl State {
     /// Answers `rho/agents/list`.
-    pub(super) fn agents_list(
-        &mut self,
-        params: &AgentsListParams,
-    ) -> Result<AgentsListResponse, RpcError> {
-        self.agents.served(rho_protocol::AGENTS_LIST)?;
+    pub(super) fn agents_list(&mut self, params: &AgentsListParams) -> AgentsListResponse {
         let agents = self.agents.list(params.workspace.as_deref());
-        Ok(AgentsListResponse::new(agents, skipped()))
+        AgentsListResponse::new(agents, skipped())
     }
 
     /// Handles `rho/agents/model/set`.
@@ -499,7 +470,6 @@ impl State {
         &mut self,
         params: &AgentsModelSetParams,
     ) -> Result<AgentsModelSetResponse, RpcError> {
-        self.agents.served(rho_protocol::AGENTS_MODEL_SET)?;
         self.agents
             .set_model(params)
             .map(AgentsModelSetResponse::new)
@@ -510,7 +480,6 @@ impl State {
         &mut self,
         params: &AgentsFileGetParams,
     ) -> Result<AgentsFileGetResponse, RpcError> {
-        self.agents.served(rho_protocol::AGENTS_FILE_GET)?;
         self.agents.get_file(params)
     }
 
@@ -519,7 +488,6 @@ impl State {
         &mut self,
         params: &AgentsFileSetParams,
     ) -> Result<AgentsFileSetResponse, RpcError> {
-        self.agents.served(rho_protocol::AGENTS_FILE_SET)?;
         self.agents.set_file(params)
     }
 
@@ -528,7 +496,6 @@ impl State {
         &mut self,
         params: &AgentsFileDeleteParams,
     ) -> Result<AgentsFileDeleteResponse, RpcError> {
-        self.agents.served(rho_protocol::AGENTS_FILE_DELETE)?;
         self.agents.delete_file(params)
     }
 }

@@ -2,9 +2,7 @@
 //! list when a credential for it is saved, and again when a client asks,
 //! as for a model released since.
 
-use rho_protocol::{
-    methods, ClientEnvironment, ErrorCode, ModelRefreshParams, ModelRefreshResponse,
-};
+use rho_protocol::{methods, ClientEnvironment, ModelRefreshParams, ModelRefreshResponse};
 
 use super::{Daemon, DaemonError};
 
@@ -17,8 +15,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects the request, as a rho too old to
-    /// refresh the lists, or the connection is gone.
+    /// Fails if the daemon rejects the request, or the connection is gone.
     /// A fetch that failed is no error: the answer says why, and the list
     /// the daemon had stays.
     pub async fn refresh_models(&self) -> Result<ModelRefreshResponse, DaemonError> {
@@ -26,14 +23,9 @@ impl Daemon {
             environment: ClientEnvironment::clone(&self.environment),
             only: None,
         };
-        self.client
+        Ok(self
+            .client
             .request::<methods::ModelRefresh>(&params)
-            .await
-            .map_err(|error| match error.error_code() {
-                Some(ErrorCode::MethodNotFound) => {
-                    DaemonError::Refused("Rho there is too old to refresh model lists.".to_owned())
-                }
-                _ => error.into(),
-            })
+            .await?)
     }
 }

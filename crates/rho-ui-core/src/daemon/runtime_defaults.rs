@@ -81,10 +81,7 @@ impl Daemon {
             .into_iter()
             .find(|info| info.runtime() == runtime && info.defaults && info.unavailable().is_none())
             .ok_or_else(unavailable)?;
-        let table = self
-            .config_table(ConfigTable::RuntimeDefaults)
-            .await?
-            .ok_or_else(unavailable)?;
+        let table = self.config_table(ConfigTable::RuntimeDefaults).await?;
         let entry = table.entries.into_iter()
             .find(|entry| entry.key == runtime.session_agent())
             .map(|entry| serde_json::from_value(entry.value))

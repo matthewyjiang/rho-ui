@@ -12,9 +12,6 @@ pub use rho_protocol::UsageProvider;
 /// Failures have no usable history, including on a previously working route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum UsageError {
-    /// Predates history reads.
-    #[error("Usage not supported")]
-    Unsupported,
     /// This connection does not have access.
     #[error("Access denied")]
     Denied,

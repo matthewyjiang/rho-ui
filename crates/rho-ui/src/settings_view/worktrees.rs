@@ -5,10 +5,9 @@
 //! or picking a machine, checks them afresh; the refresh beside the title
 //! checks again.
 //!
-//! Where Rho deletes worktrees one by one, each row that can be deleted has
-//! a checkbox and Delete…, whose dialog says what that would lose
-//! ([`words`]). Folders that are no longer worktrees have a section of
-//! their own.
+//! Each row that can be deleted has a checkbox and Delete…, whose dialog says
+//! what that would lose ([`words`]). Folders that are no longer worktrees have
+//! a section of their own.
 //!
 //! Every machine's Rho keeps its own worktrees: the page shows those of
 //! the machine picked for all of Settings.
@@ -27,21 +26,21 @@ use gpui_kit::{
     App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, Subscription,
     WeakEntity, Window,
 };
-use rho_ui_core::{ReportedWorktree, WorktreeContents, WorktreeFolder, WorktreeVerdict};
+use rho_ui_core::{WorktreeContents, WorktreeFolder, WorktreeVerdict};
 
 use super::{
-    described, narrow::Front, navigation::refresh_button, nothing, status_field,
-    unreachable_section, Mark, SettingsView, Tab,
+    described, narrow::Front, navigation::refresh_button, nothing, unreachable_section,
+    SettingsView, Tab,
 };
 use crate::{
     confirm,
     design::{problem_line, space, TOOL},
-    machines::{MachineId, Machines, SessionKey},
+    machines::{MachineId, Machines},
     repo::folder_name,
     sidebar::SidebarView,
     time,
     words::counted,
-    worktrees::{ChangedSince, Confirmed, Deletable, Listing, Pass, Rows, Worktrees},
+    worktrees::{ChangedSince, Confirmed, Deletable, Listing, Pass, Worktrees},
 };
 use folder_row::{folder_title, Controls, FolderRow};
 use words::{Asked, Asking};
@@ -150,19 +149,11 @@ impl SettingsView {
                 Some(why.to_string()),
             )),
             Some(Listing::Listed {
-                rows,
+                folders,
                 pruned: removed,
             }) => {
-                (sections, merged) = match rows {
-                    Rows::Reports(reports) => (
-                        self.report_sections(&machine, reports, cx),
-                        count_merged(reports.iter().map(|worktree| &worktree.verdict)),
-                    ),
-                    Rows::Folders(folders) => (
-                        self.folder_sections(&machine, folders, running, cx),
-                        count_merged(folders.iter().filter_map(verdict)),
-                    ),
-                };
+                sections = self.folder_sections(&machine, folders, running, cx);
+                merged = count_merged(folders);
                 let none = sections.is_empty().then(|| nothing("No worktrees"));
                 removed.map(pruned).or(none)
             }
@@ -193,35 +184,6 @@ impl SettingsView {
             &["prune", "remove merged", "clean up", "delete"],
             move |_, _| action.buttons(),
         )
-    }
-
-    /// `reports` by project, those that need the user first.
-    fn report_sections(
-        &self,
-        machine: &MachineId,
-        reports: &[ReportedWorktree],
-        cx: &App,
-    ) -> Vec<Section> {
-        let sidebar = self.worktrees.sidebar.read(cx);
-        let title = |worktree: &ReportedWorktree| {
-            let key = SessionKey::new(machine.clone(), worktree.session.clone()?);
-            sidebar.session_title(&key)
-        };
-        let mut projects = Vec::new();
-        for report in reports {
-            add_to_project(&mut projects, &report.worktree.origin, report);
-        }
-        projects
-            .into_iter()
-            .map(|(project, mut worktrees)| {
-                worktrees.sort_by_key(|worktree| describe(&worktree.verdict).0);
-                Section::named(folder_name(project)).items(
-                    worktrees
-                        .into_iter()
-                        .map(|worktree| worktree_item(worktree, title(worktree))),
-                )
-            })
-            .collect()
     }
 
     /// `folders` by project, then those that are no longer worktrees, then
@@ -370,19 +332,18 @@ impl SettingsView {
     }
 }
 
-/// How many of `verdicts` have a prune remove their worktree.
-fn count_merged<'a>(verdicts: impl Iterator<Item = &'a WorktreeVerdict>) -> usize {
-    verdicts
-        .filter(|verdict| matches!(verdict, WorktreeVerdict::Merged { .. }))
-        .count()
-}
-
-/// What a prune would do with `folder`, if it is a worktree.
-fn verdict(folder: &WorktreeFolder) -> Option<&WorktreeVerdict> {
-    match &folder.contents {
-        WorktreeContents::Worktree { verdict, .. } => Some(verdict),
-        _ => None,
-    }
+/// How many of `folders` a prune removes.
+fn count_merged(folders: &[WorktreeFolder]) -> usize {
+    let is_merged = |folder: &&WorktreeFolder| {
+        matches!(
+            &folder.contents,
+            WorktreeContents::Worktree {
+                verdict: WorktreeVerdict::Merged { .. },
+                ..
+            }
+        )
+    };
+    folders.iter().filter(is_merged).count()
 }
 
 /// What a prune that removed `removed` worktrees did.
@@ -474,86 +435,4 @@ fn add_to_project<'a, T>(
         Some((_, of)) => of.push(worktree),
         None => projects.push((origin, vec![worktree])),
     }
-}
-
-/// How much a worktree's verdict asks of the user, most first: a project
-/// lists those that need them at its top.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Concern {
-    /// Rho could not check or remove it.
-    Failed,
-    /// It holds work no commit has.
-    Dirty,
-    /// Its branch has work to merge.
-    Unmerged,
-    /// Its session is using it.
-    InUse,
-    /// Kept for a reason this version of rho-ui doesn't know.
-    Other,
-    /// A prune removes it.
-    Removable,
-}
-
-impl Concern {
-    fn mark(self) -> Mark {
-        match self {
-            Self::Failed => Mark::Bad,
-            Self::Dirty => Mark::Warn,
-            Self::Unmerged => Mark::On,
-            Self::InUse | Self::Other | Self::Removable => Mark::Off,
-        }
-    }
-}
-
-/// What `verdict` asks of the user, how the page says it, and the error
-/// if it failed.
-fn describe(verdict: &WorktreeVerdict) -> (Concern, String, Option<String>) {
-    match verdict {
-        WorktreeVerdict::Failed { error } => (
-            Concern::Failed,
-            "Check failed".to_owned(),
-            Some(error.clone()),
-        ),
-        WorktreeVerdict::Dirty => (Concern::Dirty, "Uncommitted changes".to_owned(), None),
-        WorktreeVerdict::Unmerged { base } => {
-            (Concern::Unmerged, format!("Not merged into {base}"), None)
-        }
-        WorktreeVerdict::InUse => (Concern::InUse, "In use".to_owned(), None),
-        WorktreeVerdict::Occupied => (Concern::InUse, "In use by a process".to_owned(), None),
-        WorktreeVerdict::Recent => (Concern::InUse, "Used in the last day".to_owned(), None),
-        WorktreeVerdict::Locked => (Concern::Other, "Locked".to_owned(), None),
-        WorktreeVerdict::Merged { base } => {
-            (Concern::Removable, format!("Merged into {base}"), None)
-        }
-        _ => (Concern::Other, "Kept".to_owned(), None),
-    }
-}
-
-/// One worktree, named by its session's `title` when it has one, else its
-/// branch, with what a prune does with it. No dialog says more of it, so the
-/// row says all there is. Its branch and path find it in the page's search.
-fn worktree_item(worktree: &ReportedWorktree, title: Option<SharedString>) -> SettingItem {
-    let branch = &worktree.worktree.branch;
-    let (concern, verdict, error) = describe(&worktree.verdict);
-    let facts: Vec<&str> = (title.is_some().then_some(branch.as_str()).into_iter())
-        .chain(worktree.stale.then_some("Untouched for 14 days"))
-        .collect();
-    let facts = (!facts.is_empty()).then(|| facts.join(" · "));
-    let lines: Vec<String> = error.into_iter().chain(facts).collect();
-    let description = (!lines.is_empty()).then(|| lines.join("\n"));
-    let title = title.unwrap_or_else(|| branch.clone().into());
-    // A worktree's path is unique on its machine; its branch need not be.
-    let id = SharedString::from(format!("worktree-{}", worktree.worktree.path.display()));
-    let label = format!("{title}: {verdict}");
-
-    let keywords = [
-        SharedString::from(branch.clone()),
-        SharedString::from(verdict.clone()),
-        SharedString::from(worktree.worktree.path.display().to_string()),
-    ];
-    let field = status_field(id, label, concern.mark(), verdict);
-    described(
-        SettingItem::new(title, field).keywords(keywords),
-        description,
-    )
 }

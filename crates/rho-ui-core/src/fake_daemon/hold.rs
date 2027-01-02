@@ -82,10 +82,9 @@ pub enum Answers {
     /// released, as by a daemon slow to get to them: a list read meanwhile
     /// says what was saved before.
     SessionChanges,
-    /// The pages of `rho/session/list` and `rho/session/list_detailed`,
-    /// read as they are asked but answered once released, as a busy
-    /// daemon's list comes late: it says what was saved when it was asked.
-    /// A daemon from before `list_detailed` refuses that at once.
+    /// The pages of `rho/session/list_detailed`, read as they are asked but
+    /// answered once released, as a busy daemon's list comes late: it says
+    /// what was saved when it was asked.
     SessionLists,
     /// `rho/job/list`, answered once released with the jobs of then, as by
     /// a busy daemon. The changes it pushes after go out at once.

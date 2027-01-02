@@ -22,7 +22,7 @@ const APP_BETA: &str = "0.99.0-beta.1";
 fn daemon(version: &str, method: UpdateMethod, newest: &str) -> FakeDaemon {
     let daemon = FakeDaemon::start(Script::default());
     daemon.run_version(version);
-    daemon.know_releases(method);
+    daemon.install_by(method);
     daemon.answer_update_checks(FakeCheck::Latest(newest.to_owned()));
     daemon.answer_updates(FakeUpdate::installs(newest, &[]));
     daemon
@@ -145,8 +145,8 @@ fn a_switch_takes_what_is_ticked_and_can() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let workstation = daemon("3.46.0", UpdateMethod::Script, BETA);
     let laptop = daemon("3.46.0", UpdateMethod::Pacman, BETA);
-    let server = FakeDaemon::start(Script::default());
-    server.run_version("3.45.0");
+    let server = daemon("3.46.0", UpdateMethod::Script, BETA);
+    server.answer_update_checks(FakeCheck::Fails("GitHub is out of reach".to_owned()));
     let machines = [
         ("workstation", &workstation),
         ("laptop", &laptop),
@@ -186,7 +186,7 @@ fn a_switch_takes_what_is_ticked_and_can() {
     ui.act(|window, _| {
         assert!(is_visible(window, "updates-note"), "some stay behind");
         assert!(is_visible(window, "update-how-laptop"), "how to switch");
-        assert!(is_visible(window, "update-why-server"), "too old");
+        assert!(is_visible(window, "update-why-server"), "can't check");
         assert!(!is_visible(window, "update-check-laptop"));
         assert!(!is_visible(window, "update-check-server"));
         assert!(!is_visible(window, "update-why-workstation"), "its choice");
@@ -521,7 +521,7 @@ echo '{"current":"3.2.0","latest":"4.0.0-beta.1","update_available":true,"method
 fn opening_updates_checks_then_and_shows_what_is_new() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = super::updates::write_updatable_rho(dir.path());
-    let daemon = super::updates::older_daemon();
+    let daemon = super::updates::daemon_with(FakeUpdate::installs("3.2.0", &[]));
     let machines = Machines {
         rho: Some(rho.clone()),
         ..Machines::default()
@@ -553,6 +553,8 @@ fn opening_updates_checks_then_and_shows_what_is_new() {
 
     // Since then a beta of each came out, which the checks find once told.
     write_rho_with_a_beta_out(&rho);
+    ui.fake()
+        .answer_update_checks(FakeCheck::Latest("4.0.0-beta.1".to_owned()));
     let before = checked.get();
     show_about(&mut ui);
     for _ in 0..2 {
@@ -705,7 +707,7 @@ fn adding_a_machine_on_stable_updates_it_to_the_beta() {
         if knows_beta {
             std::fs::write(home.join("knows"), "").expect("its version");
         }
-        let remote = super::updates::older_daemon();
+        let remote = FakeDaemon::start(Script::default());
         let cost = RestartCost {
             in_progress: 0,
             clients: 0,
@@ -719,7 +721,9 @@ case "$*" in
     [ -e "$HOME/beta" ] && exit
     echo '{}'
     exit 1 ;;
-  'daemon status --json') printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
+  'daemon status --json')
+    [ -e "$HOME/beta" ] || exit 1
+    printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
   'update --help') [ ! -e "$HOME/knows" ] || echo '      --beta' ;;
   update) echo "$*" >> "$HOME/updates"; touch "$HOME/knows" ;;
   'update --beta')

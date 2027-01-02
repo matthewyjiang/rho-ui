@@ -100,8 +100,7 @@ pub enum Update {
     /// rho couldn't tell, as when GitHub is out of reach. Why, in rho's
     /// words.
     Unknown(String),
-    /// rho can't look: it is from before `update --check`, or, through its
-    /// daemon, before `rho/daemon/update/check`. It may be the newest.
+    /// rho can't look: it is from before `update --check`. It may be the newest.
     CantCheck,
 }
 
@@ -309,7 +308,7 @@ impl RhoInstall {
     /// and moves onto the new rho once nothing would be cut short; else
     /// with `rho update`, which says nothing more, and whose daemon
     /// upgrades in place as that one would. `rho update` runs only when no
-    /// daemon answers there, or it is from before rho 3.11, or, in a
+    /// daemon answers there, or, in a
     /// browser, when the daemon refuses rho-ui for being older. Of a `switch`
     /// to other releases, it makes only one to the beta, on another machine.
     ///

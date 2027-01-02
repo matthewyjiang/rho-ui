@@ -1,4 +1,4 @@
-//! Removing a machine from every machine at once (rho 3.19), from the
+//! Removing a machine from every machine at once, from the
 //! overflow menu of its head: a connected machine linked with it unlinks
 //! it and tells each machine it is linked with to, and a machine asleep
 //! unlinks it as it wakes. Until each has, the machine that sent it says
@@ -36,7 +36,7 @@ pub(super) struct Removal {
 
 impl SettingsView {
     /// Removing `machine` everywhere, through the first connected machine
-    /// whose Rho does it and is linked with it; `None` without one.
+    /// linked with it; `None` without one.
     pub(super) fn removal(&self, machine: &MachineId, cx: &App) -> Option<Removal> {
         let daemon = KnownDaemons::of(machine, cx)?;
         let links = &self.machines.links;
@@ -52,7 +52,7 @@ impl SettingsView {
                     .into_iter()
                     .partition(|link| link.machine == daemon);
                 let linked = others.into_iter().map(|link| SharedString::from(link.name));
-                (via_daemon.info().joins_once() && !it.is_empty()).then(|| Removal {
+                (!it.is_empty()).then(|| Removal {
                     machine: machine.clone(),
                     daemon: daemon.clone(),
                     linked: std::iter::once(list::label(&via, cx))

@@ -7,7 +7,7 @@
 //! rename a machine.
 //!
 //! A daemon says nothing when a link comes up, drops or changes, so while
-//! Settings is open each connected machine that links machines is read at
+//! Settings is open each connected machine is read at
 //! once, then every [`IDLE`], and again after each change the page makes.
 
 use std::collections::{HashMap, HashSet};
@@ -62,9 +62,6 @@ pub(super) struct Linked {
 pub(super) struct Half {
     pub(super) keeper: MachineId,
     pub(super) link: MachineLink,
-    /// Whether the keeper's Rho changes only the parts of a grant a change
-    /// names ([`rho_ui_core::DaemonInfo::updates_grants`]).
-    pub(super) updates_grants: bool,
 }
 
 /// A grant as the page knows it: from the machine that keeps it, or as
@@ -78,11 +75,6 @@ pub(super) enum Kept {
         peer: DaemonId,
         grant: Grant,
     },
-    /// Read from its keeper, whose Rho sets only whole grants, but with a
-    /// mode a newer Rho names, which Rho UI can't send back: it can't be
-    /// changed here. A Rho that changes only the parts named keeps it
-    /// [`Self::Here`], with the mode alone read-only.
-    Newer(Grant),
     /// As the keeper last reported it; `None` before it has.
     Reported(Option<Grant>),
 }
@@ -92,9 +84,7 @@ impl Kept {
     /// reported one.
     pub(super) fn grant(self) -> Option<Grant> {
         match self {
-            Self::Here { grant, .. } | Self::Newer(grant) | Self::Reported(Some(grant)) => {
-                Some(grant)
-            }
+            Self::Here { grant, .. } | Self::Reported(Some(grant)) => Some(grant),
             Self::Reported(None) => None,
         }
     }
@@ -133,14 +123,10 @@ impl Linked {
     /// there.
     pub(super) fn kept(&self, index: usize) -> Kept {
         if let Some(half) = &self.halves[index] {
-            let grant = half.link.may_here.clone();
-            if grant.up_to.is_none() && !half.updates_grants {
-                return Kept::Newer(grant);
-            }
             return Kept::Here {
                 keeper: half.keeper.clone(),
                 peer: half.link.machine.clone(),
-                grant,
+                grant: half.link.may_here.clone(),
             };
         }
         let other = &self.halves[1 - index];
@@ -333,19 +319,14 @@ impl LinkFields {
         self.rho_settings.read(cx).daemon(machine)
     }
 
-    /// Whether `machine` is connected and its Rho links machines.
-    pub(super) fn links_machines(&self, machine: &MachineId, cx: &App) -> bool {
-        self.daemon(machine, cx)
-            .is_some_and(|daemon| daemon.info().links_machines())
+    /// Whether `machine` is connected, so can be linked.
+    pub(super) fn connected(&self, machine: &MachineId, cx: &App) -> bool {
+        self.daemon(machine, cx).is_some()
     }
 
-    /// Whether any connected machine's Rho links machines.
-    pub(super) fn any_links_machines(&self, cx: &App) -> bool {
-        let rho_settings = self.rho_settings.read(cx);
-        rho_settings
-            .machines()
-            .filter_map(|machine| rho_settings.daemon(machine))
-            .any(|daemon| daemon.info().links_machines())
+    /// Whether any machine is connected.
+    pub(super) fn any_connected(&self, cx: &App) -> bool {
+        self.rho_settings.read(cx).machines().next().is_some()
     }
 
     /// The name `machine`'s daemon gave itself as it connected.
@@ -395,19 +376,16 @@ impl LinkFields {
         };
         let record = self.machine_list.read(cx);
         let mut listed = HashSet::new();
-        let lists: Vec<(&MachineId, Item, bool, Vec<MachineLink>)> = daemons
+        let lists: Vec<(&MachineId, Item, Vec<MachineLink>)> = daemons
             .iter()
-            .filter(|(id, _)| self.links_machines(id, cx))
+            .filter(|(id, _)| self.connected(id, cx))
             .filter_map(|(id, daemon)| {
                 let this = match daemon {
                     Some(daemon) if !listed.insert(daemon.clone()) => return None,
                     Some(daemon) => item_of(daemon),
                     None => Item::Machine((*id).clone()),
                 };
-                let updates_grants = self
-                    .daemon(id, cx)
-                    .is_some_and(|daemon| daemon.info().updates_grants());
-                Some((*id, this, updates_grants, record.links_of(id)?))
+                Some((*id, this, record.links_of(id)?))
             })
             .collect();
         let mut mesh = Mesh {
@@ -420,7 +398,7 @@ impl LinkFields {
                 .collect(),
             ..Mesh::default()
         };
-        for (keeper, this, updates_grants, list) in lists {
+        for (keeper, this, list) in lists {
             for link in list {
                 let other = item_of(&link.machine);
                 if let Item::Peer(id) = &other {
@@ -431,7 +409,6 @@ impl LinkFields {
                 let half = Half {
                     keeper: keeper.clone(),
                     link,
-                    updates_grants,
                 };
                 if let Some(known) = mesh
                     .links
@@ -453,8 +430,8 @@ impl LinkFields {
 }
 
 impl SettingsView {
-    /// Reads every connected machine's links that Rho links machines, as
-    /// after a change, and each one's MCP server. One read runs on each
+    /// Reads every connected machine's links, as after a change, and each
+    /// one's MCP server. One read runs on each
     /// machine at a time.
     pub(super) fn read_all_links(&mut self, cx: &mut Context<'_, Self>) {
         let links = &self.machines.links;
@@ -463,7 +440,6 @@ impl SettingsView {
             .read(cx)
             .machines()
             .filter_map(|machine| Some((machine.clone(), links.daemon(machine, cx)?)))
-            .filter(|(_, daemon)| daemon.info().links_machines())
             .collect();
         links.machine_list.update(cx, |machines, cx| {
             for (machine, daemon) in &due {

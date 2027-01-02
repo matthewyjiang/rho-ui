@@ -10,7 +10,7 @@ use gpui_kit::{App, Context, SharedString, Window};
 use rho_ui_core::{session_list::Row, PermissionMode, SessionId};
 
 use super::super::short_id;
-use super::{Runs, Takes, TriggersFields};
+use super::{Runs, TriggersFields};
 use crate::{machines::MachineId, workspaces::tilde};
 
 /// One choice of a select.
@@ -55,8 +55,8 @@ pub(super) fn choices<T: Clone + PartialEq + 'static>(
     SelectState::new(SearchableVec::new(items), at, window, cx)
 }
 
-/// When a trigger can run, as far as its machine's rho `takes` it.
-pub(super) fn run_choices(takes: Takes) -> Vec<Choice<Runs>> {
+/// When a trigger can run.
+pub(super) fn run_choices() -> Vec<Choice<Runs>> {
     [
         Runs::Daily,
         Runs::Every,
@@ -65,7 +65,6 @@ pub(super) fn run_choices(takes: Takes) -> Vec<Choice<Runs>> {
         Runs::ByHand,
     ]
     .into_iter()
-    .filter(|runs| takes.once || !runs.is_once())
     .map(|runs| Choice::new(runs, runs.label()))
     .collect()
 }

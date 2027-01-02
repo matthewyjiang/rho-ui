@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use super::secrets::{self, Held, Secrets};
 use super::{
-    journal, Action, Change, Copy, GroupKind, LeftBecause, LeftSecrets, McpServer, Part, Planned,
-    Row, RowKey, Side, Store,
+    journal, Action, Change, Copy, GroupKind, LeftSecrets, McpServer, Part, Planned, Row, RowKey,
+    Side, Store,
 };
 use crate::{mcp_draft::stored_names, Daemon, DaemonError};
 
@@ -44,7 +44,6 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
                 why,
             )];
         }
-        Part::Lacks => return Vec::new(),
     };
     let to = target.take(&target.mcp);
     let theirs = |identity: &str| {
@@ -125,23 +124,19 @@ fn copy(
     let names = secrets::stored(identity, &entry.value);
     let (mut stored, mut left) = (Vec::new(), Vec::new());
     let mut stored_same = true;
-    if secrets.too_old().is_empty() {
-        for name in names {
-            match secrets.held(&SecretItem::mcp_stored(identity, &name)) {
-                // Sent all the same: the target may store another value for
-                // it before the sync, which must not go to this server.
-                Ok(Held::Same) => stored.push(name),
-                Ok(Held::Differs | Held::Absent) => {
-                    stored_same = false;
-                    stored.push(name);
-                }
-                Ok(Held::Missing) => left.push(name),
-                Ok(Held::Unknown) => return Some(uncompared(&name)),
-                Err(why) => return Some(Copy::Cannot(why.to_owned())),
+    for name in names {
+        match secrets.held(&SecretItem::mcp_stored(identity, &name)) {
+            // Sent all the same: the target may store another value for
+            // it before the sync, which must not go to this server.
+            Ok(Held::Same) => stored.push(name),
+            Ok(Held::Differs | Held::Absent) => {
+                stored_same = false;
+                stored.push(name);
             }
+            Ok(Held::Missing) => left.push(name),
+            Ok(Held::Unknown) => return Some(uncompared(&name)),
+            Err(why) => return Some(Copy::Cannot(why.to_owned())),
         }
-    } else {
-        left.extend(names);
     }
     if same && stored_same {
         return None;
@@ -150,10 +145,7 @@ fn copy(
         Box::new(LeftSecrets {
             server: identity.clone(),
             names: left,
-            because: match secrets.too_old() {
-                [] => LeftBecause::NoValue(source.label.clone()),
-                machines => LeftBecause::TooOld(machines.to_vec()),
-            },
+            unset_on: source.label.clone(),
             goes_to: there
                 .is_none_or(|there| !(stored_same && runs_the_same(ours, there, &keep)))
                 .then(|| address(ours)),
@@ -257,14 +249,13 @@ pub(super) fn value(side: &Side, identity: &str) -> Result<Option<McpServer>, St
         .map(McpServer::of))
 }
 
-/// Writes the servers `items` change to `target`, the machine `label`, in
+/// Writes the servers `items` change to `target` in
 /// one request against `revision`, journaled under `sync`; the secrets it
 /// doesn't keep, and the stored ones it copies, are sealed from `source`,
 /// while its servers are as they were read if any reads a stored one.
 pub(super) async fn write(
     source: Option<&Daemon>,
     target: &Daemon,
-    label: &str,
     revision: ConfigRevision,
     items: &[Planned],
     sync: &SyncId,
@@ -322,7 +313,7 @@ pub(super) async fn write(
         let source = source.ok_or_else(|| {
             DaemonError::Refused("Its secrets come from the source, which isn't here".to_owned())
         })?;
-        let export = match secrets::seal(source, target, sealed, read_at, label).await {
+        let export = match secrets::seal(source, target, sealed, read_at).await {
             // The source's servers, where a conflict here is the target's.
             Err(DaemonError::Conflict(_)) => {
                 let why =

@@ -22,7 +22,6 @@ use super::{
     *,
 };
 use crate::{
-    machines::MachineId,
     menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
     pull_requests::link_trouble,
@@ -376,7 +375,6 @@ impl PullRequestSurface {
                     why,
                     set,
                     &reading,
-                    &self.session.machine,
                     (is_empty && links).then(|| link_button(cx)),
                     cx,
                 ))
@@ -911,16 +909,13 @@ fn empty(
     why: Nothing,
     set: Option<&SessionPullRequests>,
     reading: &crate::pull_requests::Reading<'_>,
-    machine: &MachineId,
     link: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let unlinked = why == Nothing::Unlinked;
-    let update = (unlinked && matches!(reading.seen, Seen::Unserved(_)))
-        .then(|| UpdateRho::new("pull-request", machine));
     let (id, text): (_, SharedString) = if unlinked {
         match &reading.seen {
-            Seen::Disconnected(why) | Seen::Unserved(why) => ("pull-request-unserved", why.clone()),
+            Seen::Disconnected(why) => ("pr-disconnected", why.clone()),
             _ if reading.trouble.is_some() => {
                 ("pr-unavailable", "Pull requests unavailable".into())
             }
@@ -949,7 +944,6 @@ fn empty(
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)
-        .children(update)
         .children(link)
         .into_any_element()
 }

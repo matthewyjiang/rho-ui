@@ -1,32 +1,30 @@
 use gpui_kit::{test::TestWindowExt as _, ClipboardItem};
 use rho_ui_core::{
-    fake_bridge::FakeBridge,
-    fake_daemon::{Answers, FakeDaemon, GuestInstalls, MeshMethods, Script},
+    fake_daemon::{Answers, FakeDaemon, GuestInstalls, Script},
     GuestAccess,
 };
 
-use super::{is_visible, open_from_menu, scale_window, shots, Harness, Machines, TestKeychain};
-use crate::{
-    keys::AsPage,
-    machines::{MachineId, RemoteMachine},
-    settings::Settings,
-};
+use super::{is_visible, open_from_menu, scale_window, shots, Harness};
+use crate::keys::AsPage;
 
 const ORIGIN: &str = "https://guests.example.com";
 
-fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness {
-    let daemon = FakeDaemon::start(Script {
-        guest,
-        mesh: MeshMethods::Served,
-        ..Script::default()
-    });
+/// The app with Share open on session "old".
+fn open(name: &'static str) -> Harness {
+    let mut ui = start(name, Script::default());
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    ui
+}
+
+/// The app on session "old" of a daemon that holds `script`.
+fn start(name: &'static str, script: Script) -> Harness {
+    let daemon = FakeDaemon::start(script);
     daemon.save_session("another", std::path::Path::new("/w/b"), "Map the coast");
     let mut ui = Harness::start_on(name, daemon, &["s1", "old", "another"]);
     wait(&mut ui, "session-local-old");
     ui.click("session-local-old");
     ui.wait_for_session("attached", |s| !s.is_replaying() && !s.entries().is_empty());
-    open_from_menu(&mut ui, "Share session…");
-    ui.settle();
     ui
 }
 
@@ -46,7 +44,7 @@ fn share_sizes(ui: &mut Harness, step: &str) {
 /// The dialog forgets the secret, not the daemon's grant or this host's origin.
 #[test]
 fn guest_sharing_survives_closing_the_dialog() {
-    let mut ui = open("guest-share", Some(Ok(())));
+    let mut ui = open("guest-share");
     wait(&mut ui, "share-create");
     ui.act(|window, cx| window.input(ORIGIN, cx));
     ui.shot("setup");
@@ -107,7 +105,7 @@ fn tab_to(ui: &mut Harness, id: &'static str) {
 #[test]
 fn guest_dialog_keys_act_on_the_focused_control() {
     for (name, key) in [("guest-enter", "enter"), ("guest-space", "space")] {
-        let mut ui = open(name, Some(Ok(())));
+        let mut ui = open(name);
         let press = |ui: &mut Harness| {
             ui.act(|window, cx| window.press(key, cx));
             ui.settle();
@@ -170,7 +168,7 @@ fn guest_dialog_keys_act_on_the_focused_control() {
 /// The owner of a stale dialog must not copy an invalid link or revoke a successor.
 #[test]
 fn guest_copy_checks_the_current_grant() {
-    let mut ui = open("guest-replaced", Some(Ok(())));
+    let mut ui = open("guest-replaced");
     wait(&mut ui, "share-create");
     ui.act(|window, cx| window.input(ORIGIN, cx));
     ui.click("share-create");
@@ -210,7 +208,7 @@ fn guest_copy_checks_the_current_grant() {
 /// link ends.
 #[test]
 fn a_page_copies_during_the_click_and_keeps_the_link() {
-    let mut ui = open("guest-page", Some(Ok(())));
+    let mut ui = open("guest-page");
     ui.cx.update(|cx| cx.set_global(AsPage));
     let copy = |ui: &mut Harness| {
         ui.act(|window, cx| {
@@ -237,169 +235,32 @@ fn a_page_copies_during_the_click_and_keeps_the_link() {
     ui.act(|window, _| assert!(!is_visible(window, "share-link")));
 }
 
-/// An old daemon should not offer desktop hosting.
-#[test]
-fn guest_setup_requires_daemon_support() {
-    let mut ui = open("guest-old", None);
-    wait(&mut ui, "share-refresh");
-    ui.act(|window, _| assert!(!is_visible(window, "share-create")));
-    ui.shot("unavailable");
-}
-
 /// Opening Share on a machine without the page guests open downloads it
 /// there and goes on to the setup with no click. A failed download says so,
 /// and Retry gets there.
-#[cfg(unix)]
 #[test]
 fn guest_setup_downloads_the_missing_page() {
-    let (dir, _remote, _sshd, mut ui) = super::reconnect::open_old_on_box(
+    let home = tempfile::tempdir().unwrap();
+    let mut ui = start(
         "guest-pack",
         Script {
-            guest: Some(Err("no pack")),
+            no_guest_pack: Some("no pack"),
+            guest_installs: GuestInstalls::Fails(
+                "could not install the guest page: could not reach github.com: connection timed out",
+            ),
             ..Script::default()
         },
     );
-    let home = dir.path().join("home");
-    std::fs::create_dir(home.join("bin")).unwrap();
-    // Answers once the test writes to `gate`: with the files in `release`,
-    // or as a release that isn't there.
-    rho_ui_core::fake_daemon::write_program(
-        &home.join("bin/curl"),
-        r#"#!/bin/sh
-for arg; do [ "$last" = -o ] && out=$arg; last=$arg; done
-case $last in
-  */latest) printf '%s' 'https://github.com/matthewyjiang/rho-ui/releases/tag/v0.27.0'; exit ;;
-  */SHA256SUMS) read -r _ <"$HOME/gate" ;;
-esac
-cp "$HOME/release/${last##*/}" "$out" || { printf 404; exit 22; }
-"#,
-    );
-    let gate = home.join("gate");
-    assert!(std::process::Command::new("mkfifo")
-        .arg(&gate)
-        .status()
-        .unwrap()
-        .success());
-    // Opening the pipe waits for curl, which needs the window to go on.
-    let answer = || {
-        let gate = gate.clone();
-        std::thread::spawn(move || std::fs::write(gate, "go\n").unwrap());
-    };
-
+    ui.fake().set_rho_home(home.path());
+    ui.fake().hold(Answers::GuestInstalls);
     open_from_menu(&mut ui, "Share session…");
     ui.settle();
     wait(&mut ui, "share-downloading");
-    super::shots(&mut ui, "downloading");
-    answer();
+    shots(&mut ui, "downloading");
+    ui.fake().release(Answers::GuestInstalls);
     wait(&mut ui, "share-retry");
-    super::shots(&mut ui, "failed");
-
-    let release = home.join("release");
-    std::fs::create_dir(&release).unwrap();
-    std::fs::write(release.join("rho-ui-guest-v1.zip"), "pack").unwrap();
-    let sum = "4862f447f2c7f272fa2f4aaf89dadb3b1ac09105bd5864f8d1a0c9452bb0a226";
-    std::fs::write(
-        release.join("SHA256SUMS"),
-        format!("{sum}  rho-ui-guest-v1.zip\n"),
-    )
-    .unwrap();
-    ui.click("share-retry");
-    wait(&mut ui, "share-downloading");
-    answer();
-    wait(&mut ui, "share-create");
-}
-
-/// The app on session "old" of box, reached over a bridge, whose rho has no
-/// pack and does `installs`, on a machine of system `os`: its rho home and
-/// the bridge must outlast the test.
-fn open_over_bridge(
-    name: &'static str,
-    installs: GuestInstalls,
-    os: &str,
-) -> (tempfile::TempDir, FakeDaemon, FakeBridge, Harness) {
-    const TOKEN: &str =
-        "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let home = tempfile::tempdir().unwrap();
-    let remote = FakeDaemon::start(Script {
-        guest: Some(Err("no pack")),
-        guest_installs: installs,
-        ..Script::default()
-    });
-    remote.set_rho_home(home.path());
-    // The app learns it as it connects.
-    remote.set_os(os);
-    let bridge = FakeBridge::start(remote.socket(), TOKEN);
-    let id = MachineId::remote("box");
-    let keychain = TestKeychain::default();
-    let account = id.token_account(&bridge.address());
-    keychain.0.keep_token(&account, TOKEN).unwrap();
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine {
-        label: "box".to_owned(),
-        ..RemoteMachine::bridge(id, bridge.address(), Vec::new())
-    }];
-    let local = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
-        name,
-        local.target(),
-        Some(local),
-        Machines {
-            settings,
-            keychain,
-            ..Machines::default()
-        },
-    );
-    wait(&mut ui, "toggle-settled");
-    ui.click("toggle-settled");
-    wait(&mut ui, "session-box-old");
-    ui.click("session-box-old");
-    ui.wait_for_session("the replayed history", |session| !session.is_replaying());
-    (home, remote, bridge, ui)
-}
-
-/// Over a bridge, rho downloads the missing page itself, and sharing goes
-/// on with no click. A failed download says so, and Retry gets there.
-#[test]
-fn guest_setup_downloads_the_missing_page_over_a_bridge() {
-    const OFFLINE: GuestInstalls = GuestInstalls::Fails(
-        "could not install the guest page: could not reach github.com: connection timed out",
-    );
-    let (_home, remote, _bridge, mut ui) = open_over_bridge("guest-pack-bridge", OFFLINE, "linux");
-    remote.hold(Answers::GuestInstalls);
-    open_from_menu(&mut ui, "Share session…");
-    ui.settle();
-    wait(&mut ui, "share-downloading");
-    super::shots(&mut ui, "downloading");
-    remote.release(Answers::GuestInstalls);
-    wait(&mut ui, "share-retry");
-    super::shots(&mut ui, "failed");
-    remote.set_guest_installs(GuestInstalls::Works);
-    ui.click("share-retry");
-    wait(&mut ui, "share-create");
-}
-
-/// Where nothing can download the page, the dialog has the line to run
-/// there, and Retry goes on once it was run.
-#[test]
-fn guest_setup_over_a_bridge_to_an_older_rho_gives_the_line_to_run() {
-    let (home, _remote, _bridge, mut ui) =
-        open_over_bridge("guest-pack-by-hand", GuestInstalls::Missing, "windows");
-    open_from_menu(&mut ui, "Share session…");
-    ui.settle();
-    wait(&mut ui, "share-copy-command");
-    super::shots(&mut ui, "windows");
-    super::scale_window(&mut ui, 100, (390., 844.));
-    super::shots(&mut ui, "windows-narrow");
-    ui.click("share-copy-command");
-    let copied = ui
-        .cx
-        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
-    assert_eq!(
-        copied.as_deref(),
-        Some("irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex")
-    );
-    std::fs::create_dir(home.path().join("guest")).unwrap();
-    std::fs::write(home.path().join("guest/rho-ui-guest-v1.zip"), "pack").unwrap();
+    shots(&mut ui, "failed");
+    ui.fake().set_guest_installs(GuestInstalls::Works);
     ui.click("share-retry");
     wait(&mut ui, "share-create");
 }
@@ -410,13 +271,8 @@ fn guest_setup_over_a_bridge_to_an_older_rho_gives_the_line_to_run() {
 fn guest_status_after_ssh_stall() {
     use super::reconnect::is_down;
 
-    let (_home, remote, sshd, mut ui) = super::reconnect::open_old_on_box(
-        "guest-stall",
-        Script {
-            guest: Some(Ok(())),
-            ..Script::default()
-        },
-    );
+    let (_home, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("guest-stall", Script::default());
     open_from_menu(&mut ui, "Share session…");
     ui.settle();
     wait(&mut ui, "share-create");

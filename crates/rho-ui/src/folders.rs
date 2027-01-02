@@ -1,18 +1,17 @@
 //! A machine's folders, as the folder chooser reads them: subfolders with
-//! their git checkouts ([`list`]), and the project a chosen folder belongs
-//! to ([`resolve`]), both read as [`rho_ui_core::folders`] does. Every
-//! machine's folders are read through its daemon's host calls, one call
-//! per lookup; a machine whose rho is from before them (3.11) can't be
-//! read ([`NoHost`]), and [`ReadError`] says why a read failed. Also the
-//! file read that the Files surface, the Brief and pictures share
-//! ([`read_file`]).
+//! their git checkouts ([`list`]), and the project a chosen folder belongs to
+//! ([`resolve`]), both read as [`rho_ui_core::folders`] does. Every machine's
+//! folders are read through its daemon's host calls, one call per lookup; a
+//! machine that isn't connected can't be read ([`NoHost`]), and [`ReadError`]
+//! says why a read failed. Also the file read that the Files surface, the
+//! Brief and pictures share ([`read_file`]).
 
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use gpui_kit::{BackgroundExecutor, SharedString};
+use gpui_kit::BackgroundExecutor;
 use rho_ui_core::{
     folders::{is_hidden, listing, real, Listing, PathStyle, Resolved, Unlisted},
     Host, HostError, HostFile,
@@ -40,47 +39,14 @@ pub(crate) fn matches_name(name: &str, typed: &str) -> bool {
     name.to_lowercase() == typed.to_lowercase()
 }
 
-/// Why a machine that isn't connected can't be read.
-const UNREAD: &str = "The machine isn't connected.";
-
-/// The rho that first reads files, runs `gh` and fetches pictures for
-/// rho-ui through its daemon.
-pub(crate) const HOST_RHO: &str = "3.11";
-
-/// The rho that first runs a terminal's shell through its daemon.
-pub(crate) const SHELL_RHO: &str = "3.12";
-
-/// The rho that first chooses the forge a pull request is on by its host.
-pub(crate) const FORGES_RHO: &str = "3.29";
-
-/// The rho that first saves a text file for rho-ui.
-pub(crate) const WRITE_RHO: &str = "3.32";
-
-/// Why a machine's files and folders, or its terminals, can't be reached
-/// through its daemon.
+/// Why a machine's files and folders, or its terminals, can't be reached:
+/// its daemon isn't connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NoHost {
-    /// Its daemon isn't connected.
-    Unconnected,
-    /// Its rho is from before the rho the feature `needs`, [`HOST_RHO`],
-    /// [`SHELL_RHO`], [`FORGES_RHO`] or [`WRITE_RHO`]: the machine, by its label, and the version it runs.
-    Older {
-        machine: SharedString,
-        version: SharedString,
-        needs: &'static str,
-    },
-}
+pub(crate) struct NoHost;
 
 impl std::fmt::Display for NoHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unconnected => f.write_str(UNREAD),
-            Self::Older {
-                machine,
-                version,
-                needs,
-            } => write!(f, "Needs Rho {needs} · {machine} runs {version}"),
-        }
+        f.write_str("The machine isn't connected.")
     }
 }
 
@@ -97,7 +63,7 @@ impl ReadError {
     /// Whether the connection is what failed, not the file.
     pub(crate) fn is_away(&self) -> bool {
         match self {
-            Self::NoHost(why) => *why == NoHost::Unconnected,
+            Self::NoHost(NoHost) => true,
             Self::Host(why) => why.loses_answer(),
         }
     }

@@ -1,14 +1,13 @@
-//! Workspace directories, each on one machine, and what their git
-//! repositories say: one table shared by the sidebar rows and the session
-//! header, so both show the same workspace and branch. Each machine's
-//! daemon reads them (`rho/git/repos`) once it connects, then every
-//! [`REREAD`] to pick up branch switches; they show their folder's name
-//! until then, and with a rho too old to read them. A machine whose
-//! repositories can't be read says why at the foot of the sidebar until a
-//! read succeeds. The saved sessions say how recently each was used, which
-//! dates the projects in the new-session picker. Each read also finds the
-//! project's own icon ([`rho_ui_core::project_icon`]), whose bytes are read
-//! again only when it changed.
+//! Workspace directories, each on one machine, and what their git repositories
+//! say: one table shared by the sidebar rows and the session header, so both
+//! show the same workspace and branch. Each machine's daemon reads them
+//! (`rho/git/repos`) once it connects, then every [`REREAD`] to pick up branch
+//! switches; they show their folder's name until then. A machine whose
+//! repositories can't be read says why at the foot of the sidebar until a read
+//! succeeds. The saved sessions say how recently each was used, which dates
+//! the projects in the new-session picker. Each read also finds the project's
+//! own icon ([`rho_ui_core::project_icon`]), whose bytes are read again only
+//! when it changed.
 //!
 //! The repositories that a folder in none holds are here too, for the title
 //! bar's card, which names them as it does projects, with the same reads.
@@ -35,7 +34,7 @@ use rho_ui_core::{
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO, WRITE_RHO},
+    folders::NoHost,
     machines::{MachineId, Place},
     repo::{self, Head, Repo},
     sidebar::Extent,
@@ -249,20 +248,11 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
     machine.is_local() && cfg!(not(target_family = "wasm"))
 }
 
-/// A connected machine's host calls, or why it has none: its rho is older.
+/// A connected machine's daemon.
 struct Hosted {
     epoch: u64,
     machine: MachineId,
-    /// For its forges' entries in `config.toml`.
     daemon: Daemon,
-    /// For its files, folders, git and pictures.
-    host: Result<Host, NoHost>,
-    /// For its terminals, which a rho that serves the rest may not run.
-    shells: Result<Shells, NoHost>,
-    /// For its forges, which a rho that serves the rest may not choose.
-    forges: Result<Host, NoHost>,
-    /// To save files, which a rho that serves the rest may not do.
-    saves_files: Result<Host, NoHost>,
 }
 
 /// Whether a read of folders goes on to the repositories they hold.
@@ -280,7 +270,7 @@ pub(crate) struct Workspaces {
     /// Where each folder is in `list`.
     by_place: HashMap<Place, usize>,
     remotes: Vec<Remote>,
-    /// Each connected machine's host calls.
+    /// Each connected machine's daemon.
     hosts: Vec<Hosted>,
     /// Why each machine's repositories couldn't be read, until a read
     /// succeeds or its connection goes.
@@ -346,55 +336,26 @@ impl Workspaces {
         }
     }
 
-    /// How to read and make files and folders, and read git, on `machine`:
-    /// through its daemon's host calls, while it is connected and serves
-    /// them.
+    /// How to read and make files and folders, read git and run forges on
+    /// `machine`: through its daemon's host calls, while it is connected.
     ///
     /// # Errors
     ///
-    /// Why it can't be: its daemon isn't connected, or its rho is from
-    /// before host calls.
+    /// Says so if its daemon isn't connected.
     pub(crate) fn host(&self, machine: &MachineId) -> Result<Host, NoHost> {
-        self.hosted(machine)
-            .map_or(Err(NoHost::Unconnected), |hosted| hosted.host.clone())
+        let daemon = self.daemon(machine).ok_or(NoHost)?;
+        Ok(daemon.host().clone())
     }
 
     /// How to run a terminal's shell on `machine`: through its daemon,
-    /// while it is connected and runs them.
+    /// while it is connected.
     ///
     /// # Errors
     ///
-    /// Why it can't be: its daemon isn't connected, or its rho is from
-    /// before it ran a terminal's shell.
+    /// Says so if its daemon isn't connected.
     pub(crate) fn shells(&self, machine: &MachineId) -> Result<Shells, NoHost> {
-        self.hosted(machine)
-            .map_or(Err(NoHost::Unconnected), |hosted| hosted.shells.clone())
-    }
-
-    /// How to list `machine`'s forges and act on a pull request through
-    /// them: through its daemon, while it is connected and chooses them.
-    ///
-    /// # Errors
-    ///
-    /// Why it can't be: its daemon isn't connected, or its rho is from
-    /// before it chose the forge itself.
-    pub(crate) fn forges(&self, machine: &MachineId) -> Result<Host, NoHost> {
-        self.hosted(machine)
-            .map_or(Err(NoHost::Unconnected), |hosted| hosted.forges.clone())
-    }
-
-    /// How to save files on `machine`: through its daemon, while it is
-    /// connected and does that.
-    ///
-    /// # Errors
-    ///
-    /// Why it can't be: its daemon isn't connected, or its rho is from
-    /// before it saved files.
-    pub(crate) fn saves_files(&self, machine: &MachineId) -> Result<Host, NoHost> {
-        self.hosted(machine)
-            .map_or(Err(NoHost::Unconnected), |hosted| {
-                hosted.saves_files.clone()
-            })
+        let daemon = self.daemon(machine).ok_or(NoHost)?;
+        Ok(daemon.shells().clone())
     }
 
     /// `machine`'s daemon, while it is connected.
@@ -404,9 +365,9 @@ impl Workspaces {
 
     /// Why `machine` can't run another terminal now: it runs as many as
     /// rho-ui allows ([`Shells::refusal`]). `None` while it can, or while it
-    /// runs none at all, as the terminal's pane says itself.
+    /// isn't connected, as the terminal's pane says itself.
     pub(crate) fn terminal_refusal(&self, machine: &MachineId) -> Option<SharedString> {
-        let shells = self.shells(machine).ok()?;
+        let shells = self.daemon(machine)?.shells();
         shells.refusal().map(SharedString::from)
     }
 
@@ -418,35 +379,19 @@ impl Workspaces {
         self.hosts.iter().find(|hosted| hosted.machine == *machine)
     }
 
-    /// Takes `machine`'s newly connected `daemon`'s host calls, if it
-    /// serves them, and reads its workspaces' repositories through them;
-    /// `label` names the machine for a rho too old to serve them.
+    /// Takes `machine`'s newly connected `daemon`, and reads its workspaces'
+    /// repositories through it.
     pub(crate) fn set_host(
         &mut self,
         machine: &MachineId,
-        label: &SharedString,
         epoch: u64,
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
-        let version = SharedString::from(daemon.info().version().to_owned());
-        let older = |needs| NoHost::Older {
-            machine: label.clone(),
-            version: version.clone(),
-            needs,
-        };
-        let chooses_forges = daemon.info().chooses_forges();
-        let forges = daemon.host().filter(|_| chooses_forges);
-        let writes_files = daemon.info().writes_files();
-        let saves_files = daemon.host().filter(|_| writes_files);
         let hosted = Hosted {
             epoch,
             machine: machine.clone(),
             daemon: daemon.clone(),
-            host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
-            shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
-            forges: forges.cloned().ok_or_else(|| older(FORGES_RHO)),
-            saves_files: saves_files.cloned().ok_or_else(|| older(WRITE_RHO)),
         };
         self.hosts.retain(|known| known.machine != *machine);
         self.hosts.push(hosted);
@@ -748,21 +693,19 @@ impl Workspaces {
         }
     }
 
-    /// Reads the repositories of `indices` in the background, with one
-    /// call to each connected machine's daemon. A machine not connected
-    /// waits for [`Self::set_host`]; one whose rho is too old keeps its
-    /// folder names. With the folder of the session on screen, it reads the
-    /// repositories that holds.
+    /// Reads the repositories of `indices` in the background, with one call to
+    /// each connected machine's daemon. A machine not connected waits for
+    /// [`Self::set_host`]. With the folder of the session on screen, it reads
+    /// the repositories that holds.
     pub(crate) fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
         self.read_folders(indices, Held::OnScreen, cx);
     }
 
     fn read_folders(&self, indices: &[usize], held: Held, cx: &mut Context<'_, Self>) {
-        let by_machine = self
-            .hosts
-            .iter()
-            .filter_map(|Hosted { machine, host, .. }| {
-                let host = host.as_ref().ok()?;
+        let by_machine = self.hosts.iter().filter_map(
+            |Hosted {
+                 machine, daemon, ..
+             }| {
                 let theirs: Vec<usize> = indices
                     .iter()
                     .copied()
@@ -774,12 +717,12 @@ impl Workspaces {
                     // daemons report them and typed paths are refused
                     // otherwise, but a project saved on another system may
                     // not be: rho answers it with why
-                    // ([`Workspace::unread`]). A rho before 3.28 fails every
-                    // read of its machine for it, which the sidebar then says.
+                    // ([`Workspace::unread`]).
                     .filter(|&ix| self.list[ix].cwd().to_str().is_some())
                     .collect();
-                (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
-            });
+                (!theirs.is_empty()).then(|| (machine.clone(), daemon.host().clone(), theirs))
+            },
+        );
         let by_machine: Vec<_> = by_machine.collect();
         for (machine, host, indices) in by_machine {
             let dirs = self.dirs(&indices);

@@ -33,9 +33,7 @@ impl PullRequests {
         let Some(entry) = self.machines.get(machine) else {
             return;
         };
-        let Some(host) = entry.daemon.host().cloned() else {
-            return;
-        };
+        let host = entry.daemon.host().clone();
         let (machine, asked) = (machine.clone(), entry.asked());
         self.artifacts = cx.spawn(async move |this, cx| {
             let Ok(artifacts) = host.pull_request_artifacts(id.clone()).await else {

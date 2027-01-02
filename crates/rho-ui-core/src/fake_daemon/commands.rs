@@ -6,15 +6,12 @@
 //! `/prompt:<name>` after its other commands, and its attached clients get
 //! its options when the list changed, as rho sends them; the fake sends
 //! them before the answer.
-//! With [`Script::command_refresh`] [`CommandRefresh::Missing`] it is a
-//! daemon from before the method, which answers `MethodNotFound`; with
-//! [`CommandRefresh::Failing`] every read fails, as when a file can't be
+//! With [`Script::command_refresh`] [`CommandRefresh::Failing`] every read fails, as when a file can't be
 //! read.
 
 use rho_protocol::{
     CommandAudience, CommandKind, ErrorCode, RpcError, SessionCommand,
     SessionCommandsRefreshParams, SessionCommandsRefreshResponse, SessionEvent,
-    SESSION_COMMANDS_REFRESH,
 };
 
 use super::{FakeDaemon, Script, State};
@@ -28,8 +25,6 @@ pub enum CommandRefresh {
     /// It reads the files again.
     #[default]
     Served,
-    /// As a daemon from before rho 3.19: it answers `MethodNotFound`.
-    Missing,
     /// Every read fails with [`UNREAD_COMMANDS`].
     Failing,
 }
@@ -73,12 +68,6 @@ impl State {
         self.commands.reads += 1;
         match self.commands.refresh {
             CommandRefresh::Served => {}
-            CommandRefresh::Missing => {
-                return Err(RpcError::new(
-                    ErrorCode::MethodNotFound,
-                    format!("unknown method {SESSION_COMMANDS_REFRESH}"),
-                ))
-            }
             CommandRefresh::Failing => {
                 return Err(RpcError::new(ErrorCode::InternalError, UNREAD_COMMANDS))
             }

@@ -3,8 +3,7 @@
 //! failed: then why, and Retry. Update has the daemon update rho itself
 //! ([`Installs::update`]), as the machine has no ssh to run `rho update`
 //! over. The update's progress, failure and the daemon's restart into the
-//! new rho show in the row, in the Updates dialog's words. A daemon too old
-//! to update itself (before rho 3.11) says so, and offers nothing.
+//! new rho show in the row, in the Updates dialog's words.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -21,7 +20,7 @@ use super::rows::Row;
 use super::{list, CONTROL_REMS};
 use crate::{
     design::space,
-    machines::{MachineId, MachineStatus, Machines, Serves},
+    machines::{MachineId, MachineStatus, Machines},
     rho_install::{
         last_lines, render_by_hand, render_check_failed, render_said, Change, Installs, Offer,
         Progress,
@@ -33,11 +32,6 @@ use crate::{
 /// What a bridge machine's Rho row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shown {
-    /// A daemon before rho 3.11, `version`: its sessions alone, and no
-    /// update rho-ui can run.
-    SessionsOnly {
-        version: SharedString,
-    },
     /// Rho `version`, which the last check found the newest if
     /// `up_to_date`: Update, if `update`.
     Runs {
@@ -124,16 +118,6 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
                 Some(Offer::Update { latest }),
                 Some(MachineStatus::Ready { .. } | MachineStatus::OlderDaemon { .. }),
             ) if !updates => Shown::Available { latest },
-            (
-                _,
-                Some(MachineStatus::Ready {
-                    version,
-                    serves: Serves::SessionsOnly,
-                    ..
-                }),
-            ) if !updates => Shown::SessionsOnly {
-                version: version.clone(),
-            },
             (_, Some(MachineStatus::Ready { version, .. })) if updates => Shown::Runs {
                 version: version.clone(),
                 up_to_date: installs.newest(machine) == Some(version.as_ref()),
@@ -272,18 +256,6 @@ fn render(
             .into_any_element()
     };
     match shown {
-        // As it showed before rho-ui could update rho over a bridge.
-        Shown::SessionsOnly { version } => {
-            let icon = Icon::new(Lucide::TriangleAlert).small().text_color(muted);
-            let text = format!("{version}, sessions only").into();
-            line(
-                format!("{id}-sessions-only"),
-                Some(icon.into_any_element()),
-                text,
-                muted,
-            )
-            .into_any_element()
-        }
         Shown::Runs {
             version,
             up_to_date,

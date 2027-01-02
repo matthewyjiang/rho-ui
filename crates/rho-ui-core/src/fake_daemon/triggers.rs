@@ -15,16 +15,14 @@ use tokio::sync::watch;
 
 use super::{hold, service::Fake, Answers, FakeDaemon};
 
-/// Whether the fake daemon keeps triggers.
+/// Whether the fake daemon can read its triggers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TriggerMethods {
-    /// It names `triggers`, and serves them.
+    /// It serves them.
     #[default]
     Served,
-    /// It names them, but can't read them.
+    /// It can't read them.
     Refused,
-    /// As a daemon from before them.
-    Missing,
 }
 
 /// The machine's triggers.
@@ -40,10 +38,6 @@ impl FakeTriggers {
             methods,
             list: watch::Sender::default(),
         }
-    }
-
-    pub(super) fn served(&self) -> bool {
-        self.methods != TriggerMethods::Missing
     }
 
     /// Publishes the list as `change` leaves it.
@@ -85,12 +79,6 @@ fn no_trigger(name: &str) -> RpcError {
 impl TriggerService for Fake {
     async fn list(&self, _: TriggersListParams) -> Result<TriggerWatch, RpcError> {
         let state = self.lock();
-        if !state.triggers.served() {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this daemon keeps no triggers",
-            ));
-        }
         if state.triggers.methods == TriggerMethods::Refused {
             let message = "The triggers' file can't be read.";
             return Err(RpcError::new(ErrorCode::InternalError, message));

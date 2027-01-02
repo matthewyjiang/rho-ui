@@ -157,12 +157,12 @@ pub enum ListBotKind {
         face: BotFace,
         /// Custom portrait, when supplied.
         look: Option<crate::BotLook>,
-        /// The selected bot on a machine that supports several.
-        id: Option<String>,
+        /// The bot's id, to open its chat through.
+        id: String,
         /// The bot needs attention or left an unread message.
         unread: bool,
-        /// True when the chat has never been opened (`id == "bot:"`) and
-        /// opens through `Client::open_bot`.
+        /// True when the chat has never been opened (the row's ID starts
+        /// with `bot:`) and opens through `Client::open_bot`.
         stand_in: bool,
     },
     /// A Discord channel session folded under the bot's row.
@@ -170,7 +170,7 @@ pub enum ListBotKind {
         /// Channel id when the row stands in and opens through
         /// `Client::open_bot_channel`; `None` when the session opens directly.
         open_channel_id: Option<String>,
-        /// Bot to open the channel through on a multi-bot daemon.
+        /// The bot to open it through then.
         owner: Option<String>,
     },
 }
@@ -428,7 +428,7 @@ pub(super) fn listing<'a>(
     for row in list.rows() {
         index_row(list, row, &named, &mut index, &mut rows);
     }
-    // Stand-in bot rows (id "bot:") and bot channel rows not yet saved are
+    // Bot chats never opened and bot channel rows not yet saved are
     // filtered out of `list.rows()`; ensure every visible item and bot
     // channel child is indexed.
     for &item in list.items() {
@@ -581,11 +581,11 @@ pub(super) fn list_row<'a>(
 }
 
 fn bot_kind(list: &SessionList, row: &Row) -> Option<ListBotKind> {
-    if let Some(face) = row.bot {
+    if let Some((face, id)) = row.bot.zip(row.bot_id.as_ref()) {
         return Some(ListBotKind::Chat {
             face: face.into(),
             look: list.chat_bot(row).and_then(crate::BotLook::of),
-            id: row.bot_id.as_ref().map(|id| id.as_str().to_owned()),
+            id: id.as_str().to_owned(),
             unread: list.bot_calls(row).is_some(),
             stand_in: matches!(row.opens_through_bot(), Some(BotSeat { channel: None, .. })),
         });
@@ -594,9 +594,7 @@ fn bot_kind(list: &SessionList, row: &Row) -> Option<ListBotKind> {
         let seat = row.opens_through_bot();
         return Some(ListBotKind::Channel {
             open_channel_id: seat.and_then(|seat| seat.channel.clone()),
-            owner: seat
-                .and_then(|seat| seat.owner.as_ref())
-                .map(|id| id.as_str().to_owned()),
+            owner: seat.map(|seat| seat.owner.as_str().to_owned()),
         });
     }
     None

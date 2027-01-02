@@ -504,20 +504,6 @@ fn instructions_are_written_and_deleted() {
     });
 }
 
-/// A rho from before the page's methods says so in one quiet line.
-#[test]
-fn an_older_rho_is_too_old_for_prompts() {
-    let script = Script {
-        global_files: GlobalFiles::Unserved,
-        ..Script::default()
-    };
-    let mut ui = open_prompts("prompts-old", script);
-    ui.wait_until("the too-old line", |window, _, _| {
-        is_visible(window, "configured-too-old")
-    });
-    ui.shot("rho");
-}
-
 /// Searching Settings for what the page changes lists it.
 #[test]
 fn a_search_finds_the_prompts_page() {

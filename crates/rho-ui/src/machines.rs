@@ -23,7 +23,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
-    KeepsOrder, KeychainError, LocalNetwork, RestartCost, RhoInstall, ServiceState,
+    KeychainError, LocalNetwork, RestartCost, RhoInstall, ServiceState,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget, TokenAccount};
@@ -372,26 +372,6 @@ impl RemoteMachine {
     }
 }
 
-/// What a connected daemon serves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Serves {
-    /// Sessions, and the host calls a machine's files, folders, diffs and
-    /// pull requests are read through.
-    Host,
-    /// Sessions only: an older rho.
-    SessionsOnly,
-}
-
-impl Serves {
-    pub(crate) fn of(info: &rho_ui_core::DaemonInfo) -> Self {
-        if info.serves_host() {
-            Self::Host
-        } else {
-            Self::SessionsOnly
-        }
-    }
-}
-
 /// How a sentence names the machine whose daemon rho-ui follows, where it
 /// can't say its label: a page's is its server's, as another computer
 /// shows it.
@@ -468,12 +448,6 @@ pub(crate) enum MachineStatus {
         version: SharedString,
         /// How that Rho fits rho-ui.
         fit: Fit,
-        serves: Serves,
-        /// Whether it updates the rho it runs from, for rho-ui (rho 3.11
-        /// on).
-        updates_rho: bool,
-        /// Which rows it keeps in the user's order.
-        keeps_order: KeepsOrder,
     },
     /// Its daemon refused rho-ui for speaking an older protocol; restarting
     /// it into the rho installed there lets it connect, if that rho is new
@@ -1195,9 +1169,6 @@ impl Machines {
             entry.listed = false;
             entry.sessions_error = None;
             entry.jobs_error = None;
-            if matches!(entry.status, MachineStatus::Ready { .. }) {
-                self.resume_socket_join(id);
-            }
         }
         changed || outage_ended
     }
@@ -1549,9 +1520,6 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             fit: Fit::Fits,
-            serves: Serves::Host,
-            updates_rho: true,
-            keeps_order: KeepsOrder::Always,
         };
         assert!(machines.set_status(&id, ready()));
         let refused = |machines: &Machines| -> Vec<(Listing, String)> {
@@ -1606,9 +1574,6 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             fit: Fit::Fits,
-            serves: Serves::Host,
-            updates_rho: true,
-            keeps_order: KeepsOrder::Always,
         };
         assert_eq!(machines.listings(), Listings::Connecting);
         machines.set_status(&id, ready());

@@ -53,8 +53,7 @@ pub enum PluginError {
     #[error("{0}")]
     FetchFailed(String),
     /// Any other failure: a refusal such as a relative path or project
-    /// scope without a project, a daemon from before plugins, or the
-    /// connection is gone.
+    /// scope without a project, or the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
 }
@@ -124,25 +123,18 @@ impl Daemon {
     /// including those disabled, untrusted, shadowed by a nearer one of the
     /// same name, or rejected for a broken `plugin.json`. Without a
     /// workspace, as for a session in the daemon user's home, which leaves
-    /// the user's own. `None` from a daemon older than plugins, which will
-    /// never have one.
+    /// the user's own.
     ///
     /// # Errors
     ///
     /// Fails if the daemon refuses `workspace`, or the connection is gone.
-    pub async fn plugins(
-        &self,
-        workspace: Option<&Path>,
-    ) -> Result<Option<Vec<Plugin>>, DaemonError> {
+    pub async fn plugins(&self, workspace: Option<&Path>) -> Result<Vec<Plugin>, DaemonError> {
         let params = PluginsListParams::new(
             workspace.map(Path::to_path_buf),
             ClientEnvironment::clone(&self.environment),
         );
-        match self.client.request::<methods::PluginsList>(&params).await {
-            Ok(list) => Ok(Some(list.plugins)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let list = self.client.request::<methods::PluginsList>(&params).await?;
+        Ok(list.plugins)
     }
 
     /// Installs the package `source` names into `scope`'s plugins root,

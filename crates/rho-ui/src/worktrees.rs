@@ -1,7 +1,7 @@
 //! Each connected machine's session worktrees, the git worktrees its daemon
-//! added for sessions, for Settings → Worktrees: what a prune would do with
-//! each, the prune itself, as `rho worktrees prune` runs it, and, where the
-//! daemon deletes them one by one, every folder it keeps and that delete.
+//! added for sessions, for Settings → Worktrees: every folder it keeps with what
+//! a prune would do with each, the prune itself, as `rho worktrees prune` runs
+//! it, and deleting them one by one.
 //!
 //! Nothing pushes changes to the list. The page checks it when Settings
 //! opens, when another machine is picked, and on Refresh. A machine runs
@@ -19,9 +19,9 @@ use std::{
 
 use gpui_kit::{Context, EventEmitter, SharedString};
 use rho_ui_core::{
-    Daemon, DaemonError, FolderSizes, ReportedWorktree, WorktreeContents, WorktreeDeleteOutcome,
-    WorktreeDeleteResult, WorktreeDeletion, WorktreeFolder, WorktreeRefusal, WorktreeToDelete,
-    WorktreeVerdict,
+    Daemon, DaemonError, FolderSizes, WorktreeContents, WorktreeDeleteOutcome,
+    WorktreeDeleteResult, WorktreeDeletion, WorktreeFolder, WorktreeRefusal, WorktreeReport,
+    WorktreeToDelete, WorktreeVerdict,
 };
 
 use crate::machines::MachineId;
@@ -31,21 +31,14 @@ pub(crate) use deletable::{Deletable, Files, Loss};
 pub(crate) enum Listing {
     /// Not checked since the machine connected.
     Unchecked,
-    /// The pass failed, in the daemon's words, as from a rho too old to
-    /// prune worktrees.
+    /// The pass failed, in the daemon's words.
     Failed(SharedString),
-    /// What is on disk, and how many worktrees a prune just removed, if one
-    /// did.
-    Listed { rows: Rows, pruned: Option<usize> },
-}
-
-/// What a daemon says is on disk.
-pub(crate) enum Rows {
-    /// Each worktree and what a prune would do with it, all that a daemon
-    /// that only prunes says.
-    Reports(Vec<ReportedWorktree>),
-    /// Every folder, from a daemon that deletes them.
-    Folders(Vec<WorktreeFolder>),
+    /// Every folder on disk, and how many worktrees a prune just removed, if
+    /// one did.
+    Listed {
+        folders: Vec<WorktreeFolder>,
+        pruned: Option<usize>,
+    },
 }
 
 /// A pass over a machine's worktrees.
@@ -189,10 +182,7 @@ impl Worktrees {
     /// The folders `machine`'s daemon keeps, once it listed them.
     pub(crate) fn folders(&self, machine: &MachineId) -> &[WorktreeFolder] {
         match self.listing(machine) {
-            Some(Listing::Listed {
-                rows: Rows::Folders(folders),
-                ..
-            }) => folders,
+            Some(Listing::Listed { folders, .. }) => folders,
             _ => &[],
         }
     }
@@ -430,10 +420,9 @@ impl Worktrees {
             folder.bytes = folder.bytes.or_else(|| sizes.get(&folder.name).copied());
         }
         let listed: Option<HashSet<String>> = match &entry.listing {
-            Listing::Listed {
-                rows: Rows::Folders(folders),
-                ..
-            } => Some(folders.iter().map(|folder| folder.name.clone()).collect()),
+            Listing::Listed { folders, .. } => {
+                Some(folders.iter().map(|folder| folder.name.clone()).collect())
+            }
             _ => None,
         };
         let others_kept = kept.len() - changed.len();
@@ -513,10 +502,7 @@ impl Worktrees {
 impl Listing {
     fn folders_mut(&mut self) -> &mut [WorktreeFolder] {
         match self {
-            Self::Listed {
-                rows: Rows::Folders(folders),
-                ..
-            } => folders,
+            Self::Listed { folders, .. } => folders,
             _ => &mut [],
         }
     }
@@ -556,13 +542,12 @@ struct Deleted {
 }
 
 async fn check(daemon: Daemon) -> Answer {
-    let rows = if daemon.info().deletes_worktrees() {
-        folders(&daemon).await.map(Rows::Folders)
-    } else {
-        daemon.check_worktrees().await.map(Rows::Reports)
-    };
+    let folders = folders(&daemon).await;
     Answer {
-        listing: rows.map(|rows| Listing::Listed { rows, pruned: None }),
+        listing: folders.map(|folders| Listing::Listed {
+            folders,
+            pruned: None,
+        }),
         deleted: Deleted::default(),
     }
 }
@@ -594,17 +579,12 @@ async fn prune(daemon: Daemon, mut tried: HashMap<PathBuf, String>) -> Answer {
             .await?
             .into_iter()
             .partition(|report| matches!(report.verdict, WorktreeVerdict::Merged { .. }));
-        let rows = if daemon.info().deletes_worktrees() {
-            let folders = folders(&daemon).await;
-            let after = folders.as_deref().unwrap_or_default();
-            tried.extend(merged(after));
-            deleted.kept = not_removed(kept, &tried, after);
-            Rows::Folders(folders?)
-        } else {
-            Rows::Reports(kept)
-        };
+        let folders = folders(&daemon).await;
+        let after = folders.as_deref().unwrap_or_default();
+        tried.extend(merged(after));
+        deleted.kept = not_removed(kept, &tried, after);
         Ok(Listing::Listed {
-            rows,
+            folders: folders?,
             pruned: Some(removed.len()),
         })
     }
@@ -617,7 +597,7 @@ async fn prune(daemon: Daemon, mut tried: HashMap<PathBuf, String>) -> Answer {
 /// those it couldn't check, which it doesn't try to remove: they aren't in
 /// `tried`.
 fn not_removed(
-    kept: Vec<ReportedWorktree>,
+    kept: Vec<WorktreeReport>,
     tried: &HashMap<PathBuf, String>,
     folders: &[WorktreeFolder],
 ) -> Vec<Kept> {
@@ -687,7 +667,7 @@ async fn delete(daemon: Daemon, confirmed: Vec<Confirmed>, told: &IfLost) -> Ans
     }
     Answer {
         listing: folders.map(|folders| Listing::Listed {
-            rows: Rows::Folders(folders),
+            folders,
             pruned: None,
         }),
         deleted,

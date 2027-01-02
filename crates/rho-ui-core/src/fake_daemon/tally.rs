@@ -6,13 +6,11 @@ use std::{path::Path, time::Duration};
 use rho_protocol::{
     Bot, BotAccount, BotApprovalSetting, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel,
     BotServer, JobState, LeftOutFile, LeftOutWhy, ListedTrigger, PermissionMode, PullRequestId,
-    SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
+    SessionId, SessionSeen, Trigger, TriggerRun, TriggerTarget, TriggerTime, UpdateMethod,
+    WorktreeVerdict,
 };
 
-use super::{
-    export::Exports, git::git, BotMethods, Delivered, FakeChanges, FakeDaemon, McpConfigSeed,
-    MeshMethods, Pose, Script, SharedSettings,
-};
+use super::{git::git, Delivered, FakeChanges, FakeDaemon, McpConfigSeed, Pose, Script};
 
 impl FakeDaemon {
     /// Starts one with a session "tally" in `folder`, which it makes: a git
@@ -35,14 +33,8 @@ impl FakeDaemon {
         }
         std::fs::write(&file, "print(len(set(input().split())))\n").expect("change its file");
         let fake = Self::start(Script {
-            // So it has an identity, which a reloaded page knows it again by.
-            mesh: MeshMethods::Served,
-            // `share_settings` starts it.
-            shared_settings: SharedSettings::Served,
             // "old" is long enough to scroll.
             replay_turns: 20,
-            exports: Exports::Held,
-            bot: BotMethods::Multiple,
             // Its server "github" needs a sign-in.
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
@@ -53,6 +45,8 @@ impl FakeDaemon {
         );
         fake.claude_account("ada@example.test");
         fake.set_extensions(tally_extensions());
+        // Its Rho can't switch to the beta, and says why.
+        fake.install_by(UpdateMethod::Cargo);
         // Its picture has a menu.
         fake.save_session_with_picture("checks", folder, "Run the checks");
         fake.start_session(
@@ -105,7 +99,7 @@ impl FakeDaemon {
             rho_protocol::GuestAccess::View,
             u64::MAX,
         );
-        state.guest = Some(rho_protocol::GuestStatusResponse::new(Some(grant), None));
+        state.guest = rho_protocol::GuestStatusResponse::new(Some(grant), None);
         drop(state);
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
@@ -146,7 +140,7 @@ impl FakeDaemon {
         let bot = Bot::new("helper", BotFace::Cat, None, Some(discord));
         let id = self.add_bot(bot);
         assert_eq!(id.as_str(), "fake-1", "it had a bot");
-        let opened = self.service.lock().open_chat(Some(&id));
+        let opened = self.service.lock().open_chat(&id);
         let opened = opened.expect("it has a bot");
         let said = [
             Delivered::Prompt("Count the words."),

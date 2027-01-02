@@ -163,46 +163,6 @@ fn a_prs_images_dont_wait_for_the_forges() {
     assert_eq!(fetched(), 3);
 }
 
-/// A rho from before it chose forges is never asked for one: its PRs show
-/// with nothing to do to them but update rho, and Settings says so too.
-#[test]
-fn an_older_rho_reads_prs_and_does_nothing_to_them() {
-    let pictures = serve_pictures();
-    let script = Script {
-        host: HostMethods::NoForges,
-        ..Script::default()
-    };
-    let gh = StubGh::new();
-    let (mut ui, _) = open_pr_session_on(
-        "source-control-older-rho",
-        script,
-        Some(&gh),
-        |fake, session| fake.open_pull_request(session, &pictures),
-    );
-    show_branch_pr(&mut ui);
-    ui.wait_until("what to update", |window, _, _| {
-        is_visible(window, "pull-request-actions-outdated")
-    });
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "pull-request-merge"));
-        assert!(window.try_find("pull-request-comment-box").is_none());
-    });
-    shots(&mut ui, "pr");
-    pr_overview::resize(&mut ui, 2000.);
-    shots(&mut ui, "pr-narrow");
-
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Git");
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "source-control-github.com"));
-        assert!(!is_visible(window, "source-control-refresh"));
-    });
-    shots(&mut ui, "settings");
-    scale_window(&mut ui, 100, (360., 740.));
-    shots(&mut ui, "settings-narrow");
-    assert_eq!(ui.fake().forge_lists(), 0);
-}
-
 /// A linked PR on a host nothing serves says how to have it served: the
 /// command that signs `gh` in to that host, not to github.com.
 #[test]

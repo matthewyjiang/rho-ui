@@ -163,7 +163,7 @@ impl Step {
             } => {
                 let wrote = match store {
                     Store::Table(table) => tables::write(target, table, revision, &items).await,
-                    Store::Mcp => mcp::write(source, target, label, revision, &items, sync)
+                    Store::Mcp => mcp::write(source, target, revision, &items, sync)
                         .await
                         .map_err(|unwritten| {
                             written.unsettled.extend(unwritten.unsettled);

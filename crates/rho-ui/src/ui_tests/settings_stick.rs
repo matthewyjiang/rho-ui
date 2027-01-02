@@ -642,7 +642,7 @@ fn a_page_of_settings_stays_put_as_the_window_changes() {
         ui.act(|window, _| {
             let page = window.find("settings-view").bounds();
             at = window
-                .try_find_by_label("Shell timeout")
+                .try_find_by_label("Compact threshold")
                 .map(|element| element.bounds())
                 .map(|row| row.origin.y - page.origin.y);
         });
@@ -651,7 +651,7 @@ fn a_page_of_settings_stays_put_as_the_window_changes() {
     let before = place(&mut ui);
     let all_out = [height - 336., height];
     let still_in = [height - 60., height - 30., height];
-    for (used, heights) in [(None, &all_out[..]), (Some("Shell timeout"), &still_in)] {
+    for (used, heights) in [(None, &all_out[..]), (Some("Compact threshold"), &still_in)] {
         if let Some(label) = used {
             click_label(&mut ui, label);
         }

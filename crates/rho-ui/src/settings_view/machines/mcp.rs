@@ -146,11 +146,9 @@ impl McpFields {
         std::mem::replace(&mut self.labels, labels) != labels
     }
 
-    /// `machine`'s daemon, while it is connected and says what its
-    /// `rho mcp serve` is doing.
+    /// `machine`'s daemon, while it is connected.
     fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
-        let daemon = self.rho_settings.read(cx).daemon(machine)?;
-        daemon.info().reports_mcp_serve().then_some(daemon)
+        self.rho_settings.read(cx).daemon(machine)
     }
 
     /// What `machine`'s daemon last said of its `rho mcp serve`.
@@ -288,7 +286,7 @@ impl SettingsView {
         }
         read.reading = true;
         cx.spawn(async move |this, cx| {
-            let serve = daemon.mcp_serve().await.ok().flatten();
+            let serve = daemon.mcp_serve().await.ok();
             let _ = this.update(cx, |this, cx| {
                 let Some(read) = this.machines.mcp.machines.get_mut(&machine) else {
                     return;

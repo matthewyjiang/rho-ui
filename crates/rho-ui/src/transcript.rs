@@ -494,9 +494,6 @@ pub(crate) struct Transcript {
     details: Vec<Disclosure>,
     /// The lines of what the session was told, by the rows they depend on.
     scopes: RefCell<told::Scopes>,
-    /// Whether each turn says how it ended, once it did: a Rho from before
-    /// 3.33 says so only of those that end while this is open.
-    pub(crate) tells_ends: bool,
     /// Per child's card drawn since its result came: the result's gist,
     /// read once rather than each frame.
     excerpts: RefCell<HashMap<usize, Option<SharedString>>>,
@@ -626,7 +623,6 @@ impl Transcript {
             details: Vec::new(),
             names: Names::default(),
             scopes: RefCell::default(),
-            tells_ends: true,
             excerpts: RefCell::default(),
             worked: Vec::new(),
             boxed: None,

@@ -1,25 +1,24 @@
-//! Machine join (rho 3.19): linking a machine with no links yet with one
+//! Machine join: linking a machine with no links yet with one
 //! that has some offers to link it with each of those too, through the
-//! one (`rho/mesh/link_all`). Each machine is ticked but one on an older
-//! Rho or that takes no vouched machine, listed so it shows why. Once Link
+//! one (`rho/mesh/link_all`). Each machine is ticked but one that takes no
+//! vouched machine, listed so it shows why. Once Link
 //! is done, [`Setups::link_rest`] links the ticked ones, each in full or
 //! not at all, and says what came of each.
 
 use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{checkbox::Checkbox, h_flex, v_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{checkbox::Checkbox, v_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _,
 };
-use rho_ui_core::{Daemon, DaemonId, Grant, LinkState};
+use rho_ui_core::{DaemonId, Grant};
 
 use super::LinkDialog;
 use crate::machines::{KnownDaemons, MachineId, Peer, Setups, Via};
 use crate::settings_view::machines::link_inspector::grant_words;
 use crate::settings_view::machines::{list, SettingsView};
-use crate::updates::UpdateRho;
 use crate::words::{following, listed};
 
 /// What the person unticked of "Also link": all of it, or some machines.
@@ -34,8 +33,6 @@ struct Other {
     id: DaemonId,
     name: SharedString,
     can: Can,
-    /// Which machine of Rho UI's it is, if one.
-    machine: Option<MachineId>,
 }
 
 /// Whether a join can link the newcomer with a machine, as the machine
@@ -45,9 +42,6 @@ enum Can {
     /// It takes vouched machines, or hasn't said since the vouching
     /// machine started: it's asked once it is online.
     Link,
-    /// Online, and never said whether it takes vouches, as a Rho before
-    /// 3.19 never does.
-    OlderRho,
     /// A person there turned vouches off, or lowered what the vouching
     /// machine may do there.
     Refuses,
@@ -55,10 +49,9 @@ enum Can {
 
 impl Can {
     fn of(link: &rho_ui_core::MachineLink) -> Self {
-        match (link.vouch_accepted, &link.state) {
-            (Some(false), _) => Self::Refuses,
-            (None, LinkState::Online { .. }) => Self::OlderRho,
-            (Some(true) | None, _) => Self::Link,
+        match link.vouch_accepted {
+            Some(false) => Self::Refuses,
+            Some(true) | None => Self::Link,
         }
     }
 }
@@ -73,7 +66,7 @@ pub(super) struct Join {
 
 impl Join {
     /// Linking `from` with `to` as a join: one has no link yet, the other
-    /// has some, and both Rhos join once; `None` otherwise.
+    /// has some; `None` otherwise.
     pub(super) fn of(
         view: &SettingsView,
         from: &MachineId,
@@ -88,22 +81,13 @@ impl Join {
             _ => return None,
         };
         let links = &view.machines.links;
-        let newcomer_daemon = links.daemon(newcomer, cx)?;
-        let joins = |daemon: &Daemon| daemon.info().joins_once();
-        if !joins(&newcomer_daemon) || !links.daemon(via, cx).is_some_and(|via| joins(&via)) {
-            return None;
-        }
-        let newcomer_id = newcomer_daemon.info().identity()?.id.clone();
-        let known = KnownDaemons::all(cx);
+        links.daemon(via, cx)?;
+        let newcomer_id = links.daemon(newcomer, cx)?.info().identity()?.id.clone();
         let others: Vec<Other> = others
             .into_iter()
             .filter(|link| link.machine != newcomer_id)
             .map(|link| Other {
                 can: Can::of(&link),
-                machine: known
-                    .iter()
-                    .find(|(_, daemon)| *daemon == link.machine)
-                    .map(|(machine, _)| machine.clone()),
                 id: link.machine,
                 name: link.name.into(),
             })
@@ -165,18 +149,11 @@ impl Join {
                 let ticked = can && !unticked.all && !unticked.machines.contains(&other.id);
                 let under = match other.can {
                     Can::Link => access.clone(),
-                    Can::OlderRho if other.machine.is_none() => {
-                        format!("Run rho update on {} first", other.name)
-                    }
-                    Can::OlderRho => format!("Update Rho on {} first", other.name),
                     Can::Refuses => {
                         format!("Takes no vouched machine: link it with {newcomer} directly")
                     }
                 };
                 let id = other.id.clone();
-                let update = (other.machine.as_ref())
-                    .filter(|_| other.can == Can::OlderRho)
-                    .map(|machine| UpdateRho::new(&format!("link-also-{}", other.name), machine));
                 let checkbox =
                     Checkbox::new(SharedString::from(format!("link-also-{}", other.name)))
                         .label(other.name.clone())
@@ -191,12 +168,7 @@ impl Join {
                             }
                             cx.notify();
                         }));
-                h_flex()
-                    .justify_between()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(checkbox))
-                    .children(update)
-                    .into_any_element()
+                checkbox.into_any_element()
             })
             .collect();
         v_flex()

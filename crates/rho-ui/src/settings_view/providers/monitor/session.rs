@@ -94,7 +94,6 @@ impl Session {
             Ok(reply) => {
                 inspection(&reply).map_or(Availability::Inapplicable, Availability::Available)
             }
-            Err(Error::Unsupported) => Availability::UpdateRequired,
             Err(Error::Denied) => Availability::Inapplicable,
             Err(_) => Availability::Unavailable,
         }

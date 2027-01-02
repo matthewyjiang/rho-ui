@@ -100,7 +100,7 @@ impl SettingsView {
         let reading = head.reading;
         let plugins = match &reading.plugins {
             Answer::Listed(plugins) => plugins,
-            unread => return head.unlisted(unread, "plugins"),
+            unread @ Answer::Failed(_) => return head.unlisted(unread, "plugins"),
         };
         let shown = head.shown();
         let rows = Rows {

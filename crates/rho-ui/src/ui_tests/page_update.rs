@@ -25,7 +25,7 @@ use super::{
     configured::{retype, wait_gone},
     machines::open_add_machine,
     prompts::open_file,
-    updates::{older_daemon, write_updatable_rho},
+    updates::{daemon_with, failing_update, write_updatable_rho},
     *,
 };
 use crate::{
@@ -416,9 +416,13 @@ fn a_page_whose_install_failed_doesnt_restart_into_anothers() {
 fn a_retried_install_still_waits_for_the_rho_updated_with_it() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = write_updatable_rho(dir.path());
-    std::fs::write(dir.path().join("fail"), "").expect("the failure");
     let own = StateDb::in_memory();
-    let mut page = Page::open_with("page-update-rho", &own, older_daemon(), Some(rho));
+    let mut page = Page::open_with(
+        "page-update-rho",
+        &own,
+        daemon_with(failing_update()),
+        Some(rho),
+    );
     page.hears(Ok(status(OfferState::Available)));
     page.ui.wait_until("two updates out", |_, cx, app| {
         entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })

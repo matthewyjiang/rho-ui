@@ -19,23 +19,13 @@ use futures::{
 use gpui_kit::{Context, SharedString};
 use rho_ui_core::{Host, HostError, PrKey, PullRequestChanges, PullRequestId};
 
-use super::{not_connected, MachinePrs, PullRequests};
+use super::{not_connected, PullRequests};
 use crate::machines::MachineId;
 
 /// A read of what a pull request changes: `None` from a forge whose adapter
 /// can't read that, and else why it failed, as people read it.
 pub(crate) type ChangesRead = Shared<Reading>;
 type Reading = LocalBoxFuture<'static, Result<Option<Arc<PullRequestChanges>>, SharedString>>;
-
-/// Whether a machine reads what a forge's pull requests change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OffersChanges {
-    Yes,
-    /// Its forge's adapter said that it can't.
-    Unsupported,
-    /// Its rho is from before it could.
-    No,
-}
 
 /// One connection's reads.
 #[derive(Default)]
@@ -60,23 +50,12 @@ impl Reads {
     }
 }
 
-impl MachinePrs {
-    fn offers_changes(&self, host: &str) -> OffersChanges {
-        if !self.daemon.info().reads_changes() || self.daemon.host().is_none() {
-            OffersChanges::No
-        } else if (self.changes.unsupported).contains(&host.to_ascii_lowercase()) {
-            OffersChanges::Unsupported
-        } else {
-            OffersChanges::Yes
-        }
-    }
-}
-
 impl PullRequests {
-    /// Whether `machine` reads what the pull requests on `host` change;
-    /// `None` while it isn't connected.
-    pub(crate) fn offers_changes(&self, machine: &MachineId, host: &str) -> Option<OffersChanges> {
-        Some(self.machines.get(machine)?.offers_changes(host))
+    /// Whether `machine` is connected and can read what the pull requests on
+    /// `host` change, unless their forge's adapter said that it can't.
+    pub(crate) fn offers_changes(&self, machine: &MachineId, host: &str) -> bool {
+        let entry = self.machines.get(machine);
+        entry.is_some_and(|entry| !(entry.changes.unsupported).contains(&host.to_ascii_lowercase()))
     }
 
     /// Which of `machine`'s connections it has now.
@@ -106,8 +85,7 @@ impl PullRequests {
         if let Some(read) = entry.changes.under_way(&key) {
             return Ok(read);
         }
-        let host = entry.daemon.host().cloned();
-        let host = host.ok_or_else(|| not_connected(machine))?;
+        let host = entry.daemon.host().clone();
         let (answered, answer) = oneshot::channel();
         let read = read(host, id.clone(), limit, answered)
             .boxed_local()

@@ -21,9 +21,7 @@
 //! `fmt` loads and shadows the user's.
 //!
 //! An install takes an absolute path, or a git URL whose last segment
-//! names the plugin. With [`Script::configured`]
-//! [`super::ConfiguredMethods::Unserved`] it is a daemon from before
-//! plugins, which answers `MethodNotFound`.
+//! names the plugin.
 
 use std::{
     collections::BTreeMap,
@@ -35,13 +33,12 @@ use rho_protocol::{
     PluginSource, PluginStatus, PluginTarget, PluginUpdate, PluginUpdateOutcome,
     PluginsInstallParams, PluginsInstallResponse, PluginsListParams, PluginsListResponse,
     PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse,
-    PluginsUpdateParams, PluginsUpdateResponse, RpcError, PLUGINS_INSTALL, PLUGINS_LIST,
-    PLUGINS_REMOVE, PLUGINS_SET_ENABLED, PLUGINS_UPDATE,
+    PluginsUpdateParams, PluginsUpdateResponse, RpcError,
 };
 
 use super::{
     configured::{in_workspace, rho_home},
-    ConfiguredMethods, FakeDaemon, Script, State,
+    FakeDaemon, State,
 };
 use crate::platform;
 
@@ -239,28 +236,15 @@ fn project_packages() -> Vec<Package> {
 /// request names it.
 #[derive(Debug)]
 pub(super) struct FakePlugins {
-    methods: ConfiguredMethods,
     user: Vec<Package>,
     projects: BTreeMap<PathBuf, Vec<Package>>,
 }
 
 impl FakePlugins {
-    pub(super) fn new(script: &Script) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            methods: script.configured,
             user: user_packages(),
             projects: BTreeMap::new(),
-        }
-    }
-
-    /// Refuses every request as a daemon from before plugins would.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        match self.methods {
-            ConfiguredMethods::Served => Ok(()),
-            ConfiguredMethods::Unserved => Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {method}"),
-            )),
         }
     }
 
@@ -542,14 +526,8 @@ fn installed(source: &PluginInstallSource) -> Result<Package, RpcError> {
 
 impl State {
     /// Answers `rho/plugins/list`.
-    pub(super) fn plugins_list(
-        &mut self,
-        params: &PluginsListParams,
-    ) -> Result<PluginsListResponse, RpcError> {
-        self.plugins.served(PLUGINS_LIST)?;
-        Ok(PluginsListResponse::new(
-            self.plugins.list(params.workspace.as_deref()),
-        ))
+    pub(super) fn plugins_list(&mut self, params: &PluginsListParams) -> PluginsListResponse {
+        PluginsListResponse::new(self.plugins.list(params.workspace.as_deref()))
     }
 
     /// Answers `rho/plugins/install`.
@@ -557,7 +535,6 @@ impl State {
         &mut self,
         params: &PluginsInstallParams,
     ) -> Result<PluginsInstallResponse, RpcError> {
-        self.plugins.served(PLUGINS_INSTALL)?;
         let workspace = params.workspace.as_deref();
         let package = installed(&params.source)?;
         let target = PluginTarget::new(package.name.clone(), params.scope);
@@ -591,7 +568,6 @@ impl State {
         &mut self,
         params: &PluginsUpdateParams,
     ) -> Result<PluginsUpdateResponse, RpcError> {
-        self.plugins.served(PLUGINS_UPDATE)?;
         let workspace = params.workspace.as_deref();
         let trusted = trusted(workspace);
         if let Some(target) = &params.plugin {
@@ -635,7 +611,6 @@ impl State {
         &mut self,
         params: &PluginsSetEnabledParams,
     ) -> Result<PluginsSetEnabledResponse, RpcError> {
-        self.plugins.served(PLUGINS_SET_ENABLED)?;
         let workspace = params.workspace.as_deref();
         let package = self.plugins.package_mut(&params.plugin, workspace)?;
         if let Some(error) = &package.error {
@@ -652,7 +627,6 @@ impl State {
         &mut self,
         params: &PluginsRemoveParams,
     ) -> Result<PluginsRemoveResponse, RpcError> {
-        self.plugins.served(PLUGINS_REMOVE)?;
         let workspace = params.workspace.as_deref();
         let target = &params.plugin;
         let root = self.plugins.root_mut(target.scope, workspace)?;

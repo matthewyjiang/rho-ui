@@ -30,7 +30,7 @@ use rho_ui_core::{
     HandoffMove, SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind,
 };
 
-use super::{failed_read, message, message_with_action};
+use super::{failed_read, message};
 use crate::design::{space, TOOL};
 use crate::previews;
 use crate::scroll_keys;
@@ -39,7 +39,6 @@ use crate::sidebar::SidebarView;
 
 use crate::time;
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
-use crate::updates::UpdateRho;
 use crate::words::counted;
 
 /// One text line per level. Leave the rest of the 16 rem minimum panel
@@ -292,18 +291,6 @@ impl Render for HistorySurface {
             )),
             HistoryShown::Waiting => empty(message("Waiting for turn to end…", icon())),
             HistoryShown::Failed => empty(message("Couldn't read history.", icon())),
-            HistoryShown::Unserved => {
-                let update = self.view.upgrade().map(|view| {
-                    let machine = view.read(cx).key().machine;
-                    UpdateRho::new("history", &machine).into_any_element()
-                });
-                empty(message_with_action(
-                    "Rho on the session's machine is too old for a session's history. Update Rho to 3.9 or \
-                     newer.",
-                    icon(),
-                    update,
-                ))
-            }
             HistoryShown::Refused(why) => empty(message(
                 format!("Rho can't show this session's history: {why}"),
                 icon(),

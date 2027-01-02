@@ -321,7 +321,6 @@ impl Daemon {
             Ok(_) => Ok(BrowserSizing::Applied),
             Err(error) => match error.error_code() {
                 Some(ErrorCode::NotDriver) => Ok(BrowserSizing::NotDriver),
-                Some(ErrorCode::MethodNotFound) => Ok(BrowserSizing::Unsupported),
                 _ => Err(error.into()),
             },
         }
@@ -441,8 +440,6 @@ pub enum BrowserSizing {
     Applied,
     /// The agent drives: its tabs keep the daemon's size.
     NotDriver,
-    /// A rho before 3.11, whose tabs keep their size.
-    Unsupported,
 }
 
 /// A person's input to one tab, sent in order ([`Daemon::browser_inputs`]).

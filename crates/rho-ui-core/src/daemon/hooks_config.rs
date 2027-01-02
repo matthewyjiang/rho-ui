@@ -8,8 +8,8 @@
 //! change, each once its turn has ended ([`OpenSessions`]).
 
 use rho_protocol::{
-    methods, ErrorCode, HookConfigChange, HookConfigEntry, HooksConfigGetParams,
-    HooksConfigGetResponse, HooksConfigScope, HooksConfigSetParams, SessionId,
+    methods, HookConfigChange, HookConfigEntry, HooksConfigGetParams, HooksConfigGetResponse,
+    HooksConfigScope, HooksConfigSetParams, SessionId,
 };
 use serde_json::Value;
 
@@ -42,9 +42,6 @@ impl OpenSessions {
 /// Why a change to a hook didn't land.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum HookEditError {
-    /// The daemon predates writing hooks (`rho/hooks/config/*`).
-    #[error("Rho there is too old to change hooks")]
-    TooOld,
     /// The hook isn't in its file any more, as a hand edit or another
     /// client left it.
     #[error("{0} isn't in its hooks file any more")]
@@ -107,8 +104,7 @@ impl HookDraft {
 }
 
 impl Daemon {
-    /// The hooks of `file`, each with what it sets, and its revision;
-    /// `None` from a daemon that predates `rho/hooks/config/get`.
+    /// The hooks of `file`, each with what it sets, and its revision.
     ///
     /// # Errors
     ///
@@ -118,17 +114,12 @@ impl Daemon {
     pub async fn hooks_config(
         &self,
         file: &HooksConfigScope,
-    ) -> Result<Option<HooksConfigGetResponse>, DaemonError> {
+    ) -> Result<HooksConfigGetResponse, DaemonError> {
         let params = HooksConfigGetParams::new(file.clone());
-        match self
+        Ok(self
             .client
             .request::<methods::HooksConfigGet>(&params)
-            .await
-        {
-            Ok(read) => Ok(Some(read)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+            .await?)
     }
 
     /// Writes `draft` to `file`: a new hook, whose name the file must not
@@ -136,8 +127,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon predates writing hooks, a hook added has a name
-    /// the file has, the hook edited is gone or changed since its draft
+    /// Fails if a hook added has a name the file has, the hook edited is gone or changed since its draft
     /// was read, the file changed meanwhile ([`DaemonError::Conflict`]),
     /// rho refuses the file the hook makes, with why, or the connection is
     /// gone.
@@ -209,14 +199,13 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon predates the method, or can't read the file.
+    /// Fails if the daemon can't read the file.
     pub async fn hooks_to_edit(
         &self,
         file: &HooksConfigScope,
     ) -> Result<HooksConfigGetResponse, HookEditError> {
         let read = self.hooks_config(file).await;
-        read.map_err(HookEditError::Unread)?
-            .ok_or(HookEditError::TooOld)
+        read.map_err(HookEditError::Unread)
     }
 
     /// `file`'s revision, and its hook `id`.

@@ -30,12 +30,11 @@ use std::{
 use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task};
 use rho_ui_core::{
     forge_host, Daemon, ForgeDraft, ForgeEditError, ForgeKind, ForgeSource, ForgeState, GhAccount,
-    GhAuth, GhState, GhStatus, Host, ListedForge, TableEntry,
+    GhAuth, ListedForge, TableEntry,
 };
 
 use crate::{
     configured::Unsaved,
-    folders::NoHost,
     machines::MachineId,
     pictures::Signing,
     pull_requests,
@@ -53,20 +52,8 @@ pub(crate) fn login_command(host: &str) -> String {
 #[derive(Debug)]
 pub(crate) enum Listing {
     Listed(Vec<ListedForge>),
-    /// Its rho is from before it chose forges. It still reads pull
-    /// requests with a `gh`, which signs their pictures.
-    Older {
-        gh: Option<OlderGh>,
-    },
     /// The daemon couldn't say, in its own words.
     Failed(SharedString),
-}
-
-/// The `gh` a rho from before [`Listing::Listed`] finds.
-#[derive(Debug)]
-pub(crate) struct OlderGh {
-    program: PathBuf,
-    accounts: Vec<GhAccount>,
 }
 
 /// The entries of a machine's `config.toml`, or why they can't be read.
@@ -244,13 +231,6 @@ impl Forges {
         forges.iter().any(|forge| forge.host == host)
     }
 
-    /// Whether `machine`'s rho is from before it chose forges: it lists none
-    /// and acts on no pull request.
-    pub(crate) fn too_old(&self, machine: &MachineId, cx: &App) -> bool {
-        let forges = self.workspaces.read(cx).forges(machine);
-        matches!(forges, Err(NoHost::Older { .. }))
-    }
-
     /// How `machine` signs in to `host` to fetch its pictures: with its
     /// working `gh`, unless the forge refused that one's token. An adapter
     /// signs nothing. While a list runs, no sign-in so far may become one.
@@ -260,9 +240,6 @@ impl Forges {
         };
         let gh = match listing {
             Listing::Failed(_) => None,
-            Listing::Older { gh } => gh
-                .as_ref()
-                .map(|gh| (gh.program.clone(), gh.accounts.as_slice())),
             Listing::Listed(forges) => {
                 let forge = forges.iter().find(|forge| forge.host == host);
                 forge.and_then(|forge| match (&forge.kind, &forge.state) {
@@ -309,9 +286,7 @@ impl Forges {
     /// forges again if they changed.
     pub(crate) fn follow_config(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.ensure_listed(machine, cx);
-        let workspaces = self.workspaces.read(cx);
-        let daemon = workspaces.daemon(machine).cloned();
-        let Some(daemon) = daemon.filter(|_| workspaces.forges(machine).is_ok()) else {
+        let Some(daemon) = self.workspaces.read(cx).daemon(machine).cloned() else {
             return;
         };
         // Else the list under way is about to read them.
@@ -416,40 +391,26 @@ impl Forges {
     }
 
     fn list(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let workspaces = self.workspaces.read(cx);
-        let forges = workspaces.forges(machine);
-        if matches!(forges, Err(NoHost::Unconnected)) {
+        let Some(daemon) = self.workspaces.read(cx).daemon(machine).cloned() else {
             return;
-        }
-        let older = workspaces.host(machine).ok();
-        let daemon = workspaces.daemon(machine).filter(|_| forges.is_ok());
-        let daemon = daemon.cloned();
+        };
         let listed = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let entries = match daemon {
-                Some(daemon) => Some(read_entries(&daemon).await),
-                None => None,
-            };
+            let entries = read_entries(&daemon).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.machines.get_mut(&listed) {
-                    if let (Some(Ok(old)), Some(Ok(new))) = (&entry.entries, &entries) {
+                    if let (Some(Ok(old)), Ok(new)) = (&entry.entries, &entries) {
                         entry.edited.extend(changed_hosts(old, new));
                     }
-                    entry.entries = entries;
+                    entry.entries = Some(entries);
                     entry.task_reads = false;
                     cx.notify();
                 }
             });
-            let listing = match (forges, older) {
-                (Ok(host), _) => host.forges().await.map_or_else(
-                    |why| Listing::Failed(why.to_string().into()),
-                    Listing::Listed,
-                ),
-                (Err(_), Some(host)) => Listing::Older {
-                    gh: older_gh(&host).await,
-                },
-                (Err(_), None) => Listing::Older { gh: None },
-            };
+            let listing = daemon.host().forges().await.map_or_else(
+                |why| Listing::Failed(why.to_string().into()),
+                Listing::Listed,
+            );
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.machines.get_mut(&listed) {
                     entry.listing = Some(listing);
@@ -513,23 +474,6 @@ fn without_source(why: &str) -> String {
     };
     let kept: Vec<_> = why.lines().filter(|line| !is_quote(line)).collect();
     kept.join("\n")
-}
-
-/// The working `gh` that `host`, whose rho is from before [`Host::forges`],
-/// finds.
-async fn older_gh(host: &Host) -> Option<OlderGh> {
-    let Ok(GhStatus::Found {
-        path,
-        state: GhState::Ready { accounts, .. },
-        ..
-    }) = host.gh_status(None).await
-    else {
-        return None;
-    };
-    Some(OlderGh {
-        program: PathBuf::from(path.as_str()),
-        accounts,
-    })
 }
 
 /// The account a forge uses on `host`; a host can hold several.

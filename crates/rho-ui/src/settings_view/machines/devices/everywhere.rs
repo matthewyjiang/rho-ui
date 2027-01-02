@@ -38,18 +38,16 @@ pub(super) struct Everywhere {
 }
 
 impl Everywhere {
-    /// Revoking `paired`'s client everywhere from `machine`, through its
-    /// `daemon`, which is linked with `linked`; `None` for a device that
-    /// named no client as it paired, a machine linked with none, or one
-    /// whose Rho can't.
+    /// Revoking `paired`'s client everywhere from `machine`, which is
+    /// linked with `linked`; `None` for a device that named no client as it
+    /// paired, or a machine linked with none.
     pub(super) fn of(
         machine: &MachineId,
         paired: &PairedDevice,
         linked: Vec<SharedString>,
-        daemon: Option<&rho_ui_core::Daemon>,
         cx: &App,
     ) -> Option<Self> {
-        if linked.is_empty() || !daemon.is_some_and(|daemon| daemon.info().joins_once()) {
+        if linked.is_empty() {
             return None;
         }
         let client = paired.device.client_id.clone()?;
@@ -276,7 +274,7 @@ fn why(on: &RevokePendingOn) -> Option<String> {
         PendingRevokeState::Waiting { link } => Presence::of_link(link)
             .and_then(Presence::words)
             .map(|words| words::following(&words)),
-        PendingRevokeState::NeedsUpdate => Some("needs Rho 3.19".to_owned()),
+        PendingRevokeState::NeedsUpdate => Some("Rho update required".to_owned()),
         PendingRevokeState::Refused { .. } => Some("refused, tried again soon".to_owned()),
         _ => None,
     }

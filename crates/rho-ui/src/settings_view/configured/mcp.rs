@@ -69,7 +69,7 @@ pub(super) struct McpPage<'a> {
 /// The group: the notice of the latest change, if open, then the servers.
 pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx: &App) -> Section {
     let group = Section::named("MCP servers").about("MCP");
-    if let Some(item) = unlisted(listed, "MCP servers", page.shown) {
+    if let Some(item) = unlisted(listed, "MCP servers") {
         return group.item(item);
     }
     let Answer::Listed(list) = listed else {
@@ -80,10 +80,10 @@ pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx
     let group = group.items(notice::item(state, page, cx));
     let entries = match page.entries {
         Answer::Listed(entries) => Some(entries),
-        Answer::TooOld | Answer::Failed(_) => None,
+        Answer::Failed(_) => None,
     };
     // Its servers list: say why they can't change.
-    let group = group.items(unlisted(page.entries, "servers to change", page.shown));
+    let group = group.items(unlisted(page.entries, "servers to change"));
     let target = entries.map(|entries| edit::Where {
         machine: page.shown.machine.clone(),
         place: page.shown.place(),

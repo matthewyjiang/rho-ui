@@ -30,8 +30,7 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Fails if a folder isn't UTF-8, the daemon refuses the call, as a rho
-    /// before 3.28 does for one folder that isn't absolute, or the
+    /// Fails if a folder isn't UTF-8, the daemon refuses the call, or the
     /// connection is gone.
     pub async fn repos(
         &self,

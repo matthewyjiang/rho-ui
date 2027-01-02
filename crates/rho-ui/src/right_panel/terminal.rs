@@ -8,14 +8,13 @@
 //! ([`rho_ui_core::Shells::open`] says how it runs).
 //!
 //! Each Terminal tab ([`TerminalTab`]) splits into panes ([`TerminalPane`]),
-//! side by side or one above another. Each pane runs one terminal, started
-//! the first time the pane shows. When its shell exits, the pane closes
-//! ([`ShellExited`]), as a terminal window does, though a job it left
-//! running in the background still holds the pseudo-terminal open. A shell
-//! that couldn't start leaves why in its place, with Restart; so does a
-//! machine whose rho is too old to run one. One that stops any other way, as
-//! when its daemon connection goes, keeps its last screen, dimmed and
-//! read-only, under why and Restart ([`pane::PaneShell::Stopped`]).
+//! side by side or one above another. Each pane runs one terminal, started the
+//! first time the pane shows. When its shell exits, the pane closes
+//! ([`ShellExited`]), as a terminal window does, though a job it left running
+//! in the background still holds the pseudo-terminal open. A shell that
+//! couldn't start leaves why in its place, with Restart. One that stops any
+//! other way, as when its daemon connection goes, keeps its last screen,
+//! dimmed and read-only, under why and Restart ([`pane::PaneShell::Stopped`]).
 //! Closing one that runs a program other than a shell asks first
 //! ([`TerminalTab::ask_to_close`]).
 //!
@@ -371,7 +370,7 @@ impl TerminalView {
 
     /// The program other than a shell in the shell's foreground, as its
     /// daemon last named it, which closing the terminal would end. `None`
-    /// for a daemon that names none, as one before rho 3.12 or on Windows.
+    /// for a daemon that names none, as on Windows.
     fn running(&self) -> Option<SharedString> {
         self.foreground
             .clone()

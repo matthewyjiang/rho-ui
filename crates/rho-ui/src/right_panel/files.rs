@@ -629,16 +629,6 @@ impl FilesSurface {
         Some(line.to_owned())
     }
 
-    /// Why the last listing failed, if it did, for UI tests.
-    #[cfg(test)]
-    pub(super) fn failure(&self) -> Option<ReadError> {
-        match &self.status {
-            Status::Failed(why) => Some(why.clone()),
-            Status::Ready { failed } => failed.clone(),
-            Status::Loading => None,
-        }
-    }
-
     /// Where the open file's caret is, from 0, and the file the tree
     /// selects, for UI tests.
     #[cfg(test)]
@@ -1055,13 +1045,7 @@ impl FilesSurface {
         let body = Self::render_preview(open, editor, unsaved, read_only.as_ref(), window, cx);
         let files = self.unsaved.read(cx);
         let edit = files.get(&open.key);
-        let notice = Self::notice(
-            open,
-            edit,
-            read_only,
-            (&self.place.machine, files.kept()),
-            cx,
-        );
+        let notice = Self::notice(open, files, read_only, cx);
         let failed = open.failed.as_ref().map(|why| {
             let retry = cx.listener(|this, _, _, cx| this.reload(cx));
             failed_read("files-open", why.clone(), |button| {

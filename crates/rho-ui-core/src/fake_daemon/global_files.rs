@@ -41,11 +41,6 @@ pub enum GlobalFiles {
     Seeded,
     /// None, as on a machine that never had any.
     Empty,
-    /// Those the module says, but as a daemon from before per-model prompts:
-    /// their methods answer `MethodNotFound`.
-    WithoutModels,
-    /// As a daemon from before them: each method answers `MethodNotFound`.
-    Unserved,
 }
 
 /// The project's template that overrides the user's.
@@ -54,13 +49,11 @@ const PROJECT_TEMPLATE: &str = "release";
 /// The fake's files.
 #[derive(Debug)]
 pub(super) struct FakeGlobalFiles {
-    served: bool,
     instructions: Option<Vec<u8>>,
     /// The folder's files, by name.
     templates: BTreeMap<String, Vec<u8>>,
-    /// The per-model prompts' files, by name; `None` on a daemon from before
-    /// them.
-    models: Option<BTreeMap<String, Vec<u8>>>,
+    /// The per-model prompts' files, by name.
+    models: BTreeMap<String, Vec<u8>>,
     /// `config.toml`'s `[prompt_templates]`.
     configured: BTreeMap<String, String>,
     /// Listed after the rest, as a newer rho might list them.
@@ -110,22 +103,17 @@ fn refusal(name: &str, text: &str) -> Option<String> {
 impl FakeGlobalFiles {
     pub(super) fn new(script: &Script) -> Self {
         let mut files = Self {
-            served: script.global_files != GlobalFiles::Unserved,
             instructions: None,
             templates: BTreeMap::new(),
             models: match script.global_files {
-                GlobalFiles::Seeded => Some(models::seeded()),
-                GlobalFiles::Empty => Some(BTreeMap::new()),
-                GlobalFiles::WithoutModels | GlobalFiles::Unserved => None,
+                GlobalFiles::Seeded => models::seeded(),
+                GlobalFiles::Empty => BTreeMap::new(),
             },
             configured: BTreeMap::new(),
             others: Vec::new(),
             locked: false,
         };
-        if matches!(
-            script.global_files,
-            GlobalFiles::Seeded | GlobalFiles::WithoutModels
-        ) {
+        if script.global_files == GlobalFiles::Seeded {
             files.instructions = Some(
                 b"Keep explanations concise.\nSay what changed and why.\n\
                   Run the tests before you finish.\n"
@@ -151,17 +139,6 @@ impl FakeGlobalFiles {
         files
     }
 
-    /// Refuses `method` as a daemon from before the files would.
-    fn served(&self, method: &str) -> Result<(), RpcError> {
-        if self.served {
-            return Ok(());
-        }
-        Err(RpcError::new(
-            ErrorCode::MethodNotFound,
-            format!("unknown method {method}"),
-        ))
-    }
-
     fn unlocked(&self) -> Result<(), RpcError> {
         if self.locked {
             return Err(conflict("the file is being edited; read it again"));
@@ -171,7 +148,6 @@ impl FakeGlobalFiles {
 
     /// Answers `rho/instructions/file/get`.
     pub(super) fn get_instructions(&self) -> Result<InstructionsFileGetResponse, RpcError> {
-        self.served(rho_protocol::INSTRUCTIONS_FILE_GET)?;
         let path = rho_home().join("AGENTS.md");
         let text = self
             .instructions
@@ -193,7 +169,6 @@ impl FakeGlobalFiles {
         &mut self,
         params: InstructionsFileSetParams,
     ) -> Result<InstructionsFileSetResponse, RpcError> {
-        self.served(rho_protocol::INSTRUCTIONS_FILE_SET)?;
         self.unlocked()?;
         if params.revision != revision(self.instructions.as_deref()) {
             return Err(conflict(
@@ -209,8 +184,7 @@ impl FakeGlobalFiles {
     pub(super) fn list_templates(
         &self,
         params: &PromptTemplatesListParams,
-    ) -> Result<PromptTemplatesListResponse, RpcError> {
-        self.served(rho_protocol::PROMPT_TEMPLATES_LIST)?;
+    ) -> PromptTemplatesListResponse {
         let folder = rho_home().join("prompts");
         let files = self.templates.iter().map(|(file, bytes)| {
             let name = template_name(file);
@@ -245,7 +219,7 @@ impl FakeGlobalFiles {
             .chain(configured)
             .chain(self.others.iter().cloned())
             .collect();
-        Ok(PromptTemplatesListResponse::new(folder, templates))
+        PromptTemplatesListResponse::new(folder, templates)
     }
 
     /// What wins over `file`, of template `name`, for a session in
@@ -295,7 +269,6 @@ impl FakeGlobalFiles {
         &mut self,
         params: PromptTemplatesFileSetParams,
     ) -> Result<PromptTemplatesFileSetResponse, RpcError> {
-        self.served(rho_protocol::PROMPT_TEMPLATES_FILE_SET)?;
         let PromptTemplatesFileSetParams {
             replaces,
             name,
@@ -345,7 +318,6 @@ impl FakeGlobalFiles {
         &mut self,
         params: &PromptTemplatesFileDeleteParams,
     ) -> Result<PromptTemplatesFileDeleteResponse, RpcError> {
-        self.served(rho_protocol::PROMPT_TEMPLATES_FILE_DELETE)?;
         self.unlocked()?;
         self.at(&params.file, &params.revision)?;
         self.templates.remove(&params.file);

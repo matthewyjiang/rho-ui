@@ -1,14 +1,13 @@
 //! Changing what a linked machine may do, in the link inspector: each
 //! control changes its part of the grant alone, through
-//! `rho/mesh/grant/update`, naming the machine by its daemon's id; a mode a
-//! newer Rho names locks its picker alone; and a Rho 3.16 machine, which
-//! changes a grant only with `grant/set`, gets the whole grant
+//! `rho/mesh/grant/update`, naming the machine by its daemon's id; and a
+//! mode a newer Rho names locks its picker alone
 //! (`settings_view/machines/link_inspector.rs`, `machines/links.rs`).
 
-use rho_ui_core::fake_daemon::{Answers, GrantCall, MeshMethods};
+use rho_ui_core::fake_daemon::{Answers, GrantCall};
 use rho_ui_core::{Folders, Grant, GrantChange, PermissionMode};
 
-use super::machine_links::{chip, linking, open_machines, to_details, FOLDER};
+use super::machine_links::{chip, open_machines, to_details, FOLDER};
 use super::*;
 
 /// A second folder a grant may name, as [`FOLDER`].
@@ -19,23 +18,16 @@ const OTHER_FOLDER: &str = if cfg!(windows) {
 };
 
 /// Opens Settings → Machines on this machine, "workstation", linked with
-/// box, whose daemon serves `mesh`, and shows their link in the inspector;
+/// box, and shows their link in the inspector;
 /// shots are named `name`. Answers the two daemons, this machine's first.
-fn open_the_link(name: &'static str, mesh: MeshMethods) -> (Harness, [FakeDaemon; 2]) {
-    open_the_link_allowing(name, mesh, &Grant::default())
+fn open_the_link(name: &'static str) -> (Harness, [FakeDaemon; 2]) {
+    open_the_link_allowing(name, &Grant::default())
 }
 
 /// [`open_the_link`], with box letting this machine do `grant`.
-fn open_the_link_allowing(
-    name: &'static str,
-    mesh: MeshMethods,
-    grant: &Grant,
-) -> (Harness, [FakeDaemon; 2]) {
-    let local = FakeDaemon::start(linking());
-    let remote = FakeDaemon::start(Script {
-        mesh,
-        ..Script::default()
-    });
+fn open_the_link_allowing(name: &'static str, grant: &Grant) -> (Harness, [FakeDaemon; 2]) {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
     local.link_with(&remote);
     remote.allow(&local, grant);
     let mut ui = open_machines(
@@ -51,7 +43,7 @@ fn open_the_link_allowing(
     ui.act(|window, cx| window.click(chip("local", "box"), cx));
     to_details(&mut ui);
     ui.wait_until("box's grant", |window, _, _| {
-        is_visible(window, "grant-sessions-box") || is_visible(window, "grant-kept-box")
+        is_visible(window, "grant-sessions-box")
     });
     (ui, [local, remote])
 }
@@ -97,7 +89,7 @@ fn type_folder(ui: &mut Harness, folder: &str) {
 
 /// The update `change` makes to what this machine, `local`, may do.
 fn update(local: &FakeDaemon, change: GrantChange) -> GrantCall {
-    GrantCall::Update {
+    GrantCall {
         machine: local.daemon_id().to_string(),
         change,
     }
@@ -110,7 +102,7 @@ fn update(local: &FakeDaemon, change: GrantChange) -> GrantCall {
 /// another link's grant.
 #[test]
 fn each_control_changes_only_its_part() {
-    let (mut ui, [local, remote]) = open_the_link("machine-grant-parts", MeshMethods::Served);
+    let (mut ui, [local, remote]) = open_the_link("machine-grant-parts");
     let sent = &remote;
     let calls =
         |count: usize| move |_: &Window, _: &App, _: &RhoApp| sent.grant_calls().len() == count;
@@ -185,7 +177,7 @@ fn each_control_changes_only_its_part() {
 /// another client of box changed meanwhile.
 #[test]
 fn quick_changes_to_two_parts_both_land() {
-    let (mut ui, [local, remote]) = open_the_link("machine-grant-quick", MeshMethods::Served);
+    let (mut ui, [local, remote]) = open_the_link("machine-grant-quick");
     remote.hold(Answers::GrantChanges);
     ui.click("grant-sessions-box");
     ui.wait_until("the switch off at once", |window, _, _| {
@@ -223,7 +215,7 @@ fn quick_changes_to_two_parts_both_land() {
 /// change to another part, asked meanwhile, lands after it.
 #[test]
 fn a_refused_change_says_why_until_its_part_lands() {
-    let (mut ui, [local, remote]) = open_the_link("machine-grant-refused", MeshMethods::Served);
+    let (mut ui, [local, remote]) = open_the_link("machine-grant-refused");
     remote.hold(Answers::GrantChanges);
     add_folder(&mut ui, "relative/folder");
     ui.click("grant-sessions-box");
@@ -257,8 +249,7 @@ fn a_newer_mode_locks_its_picker_alone() {
         up_to: None,
         ..Grant::default()
     };
-    let (mut ui, [local, remote]) =
-        open_the_link_allowing("machine-grant-newer", MeshMethods::Served, &newer);
+    let (mut ui, [local, remote]) = open_the_link_allowing("machine-grant-newer", &newer);
     ui.act(|window, _| {
         assert_eq!(window.find("grant-mode-box").disabled(), Some(true));
         assert!(
@@ -283,7 +274,7 @@ fn a_newer_mode_locks_its_picker_alone() {
 /// its daemon's id.
 #[test]
 fn a_change_just_after_a_rename_lands() {
-    let (mut ui, [local, remote]) = open_the_link("machine-grant-renamed", MeshMethods::Served);
+    let (mut ui, [local, remote]) = open_the_link("machine-grant-renamed");
     remote.hold(Answers::MeshLists);
     remote.call_linked(&local, "workstation-2");
     ui.click("grant-sessions-box");
@@ -294,44 +285,4 @@ fn a_change_just_after_a_rename_lands() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "link-failure"), "nothing failed");
     });
-}
-
-/// Rho 3.16 changes a grant only whole, by the machine's name: Rho UI
-/// sends the grant as shown with the change made.
-#[test]
-fn rho_3_16_takes_the_whole_grant() {
-    let (mut ui, [local, remote]) = open_the_link("machine-grant-set", MeshMethods::SetOnly);
-    ui.click("grant-sessions-box");
-    ui.wait_until("box to keep it", |_, _, _| !remote.grant_calls().is_empty());
-    assert_eq!(
-        remote.grant_calls(),
-        [GrantCall::Set {
-            machine: local.machine_name(),
-            grant: Grant {
-                sessions: false,
-                ..Grant::default()
-            },
-        }]
-    );
-}
-
-/// On Rho 3.16, a grant with a mode a newer Rho names, which Rho UI can't
-/// send back whole, is read-only.
-#[test]
-fn rho_3_16_keeps_a_newer_mode_read_only() {
-    let newer = Grant {
-        up_to: None,
-        ..Grant::default()
-    };
-    let (mut ui, _daemons) =
-        open_the_link_allowing("machine-grant-set-newer", MeshMethods::SetOnly, &newer);
-    ui.act(|window, _| {
-        assert_eq!(
-            window.find("grant-kept-box").label(),
-            Some("Set by a newer Rho. Update Rho on box to change it.")
-        );
-        assert!(!is_visible(window, "grant-sessions-box"));
-    });
-    ui.settle();
-    ui.shot("newer");
 }

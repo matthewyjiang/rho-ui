@@ -999,7 +999,7 @@ pub struct SessionList {
     /// Logical groups for moves, never part of the session rows.
     holders: HashMap<SessionKey, Row>,
     /// Each machine's live bots ([`Self::set_bots`]).
-    bots: BTreeMap<MachineId, BTreeMap<Option<BotId>, Bot>>,
+    bots: BTreeMap<MachineId, BTreeMap<BotId, Bot>>,
     /// The machines that haven't said yet what bot they have
     /// ([`Self::await_bots`]).
     bots_awaited: HashSet<MachineId>,
@@ -1286,15 +1286,9 @@ impl SessionList {
             (Some(Activity::Queued(None)), Some(Activity::Queued(place))) => {
                 Activity::Queued(place)
             }
-            // A question moves to the person once its holder's turn ends
-            // without answering it. rho 3.12's stream says so
-            // (`InputHolderChanged`); an earlier daemon's says it only in
-            // the jobs. And of a wait its view found under way, the jobs may
-            // know since when.
-            (
-                Some(Activity::Asking | Activity::Waiting(None)),
-                Some(waiting @ Activity::Waiting(_)),
-            ) => waiting,
+            // Of a wait its view found under way, the jobs may know since
+            // when.
+            (Some(Activity::Waiting(None)), Some(waiting @ Activity::Waiting(_))) => waiting,
             (Some(activity), _) => activity,
             (None, _) if self.put_off.get(id).is_some_and(|it| it.row == *id) => {
                 Activity::Waiting(None)
@@ -1490,8 +1484,7 @@ impl SessionList {
             let row = &self.rows[ix];
             let job = self.jobs.get(&row.id);
             let parent = match (&row.parent, job) {
-                // The saved list of a rho from before parents, or one that
-                // hasn't listed the session yet, may not say.
+                // The saved list may not have the session yet.
                 (None, _) => self.parent(&row.id, None, row.parent_address.as_ref(), None),
                 // Its job says more of it than the saved list does.
                 (Some(parent), _) => Some(Parent {
@@ -3177,7 +3170,7 @@ mod tests {
                 Some(now),
             ),
             ("dated turn", works(Some(300)), ago(300), ago(300)),
-            ("an older daemon's turn", works(None), None, Some(now)),
+            ("an undated turn", works(None), None, Some(now)),
         ];
         for (case, job, found, begun) in cases {
             let since = |list: &SessionList| match list.row(&id("a")).map(|row| row.activity) {

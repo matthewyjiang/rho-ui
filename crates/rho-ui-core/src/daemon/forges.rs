@@ -16,9 +16,6 @@ use crate::forge_draft::{ForgeDraft, ForgeProblem};
 /// Why a change to a forge didn't land.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ForgeEditError {
-    /// The daemon predates `rho/config/table/*`.
-    #[error("Rho there is too old to change its forges.")]
-    TooOld,
     /// The entry edited isn't in `config.toml` any more, as a hand edit or
     /// another client left it.
     #[error("{0} isn't in config.toml any more. Close this and add it again.")]
@@ -109,8 +106,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon can't read `config.toml`, is too old or can't be
-    /// asked.
+    /// Fails if the daemon can't read `config.toml` or can't be asked.
     pub async fn forge_entries(&self) -> Result<Vec<TableEntry>, ForgeEditError> {
         Ok(self.forges_table().await?.entries)
     }
@@ -166,7 +162,6 @@ impl Daemon {
 
     async fn forges_table(&self) -> Result<TableRead, ForgeEditError> {
         let read = self.config_table(ConfigTable::Forges).await;
-        read.map_err(ForgeEditError::Unread)?
-            .ok_or(ForgeEditError::TooOld)
+        read.map_err(ForgeEditError::Unread)
     }
 }

@@ -407,6 +407,7 @@ fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
     ui.click("settings-back");
     ui.settle();
     open_settings_page(&mut ui, "Machines");
+    super::machines::show_machine_list(&mut ui);
     ui.settle();
     ui.act(|window, _| {
         for id in ["machines-add", "machines-pair", "machine-row-local"] {

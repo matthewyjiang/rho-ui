@@ -41,7 +41,6 @@ use crate::{
     machines::{MachineId, Machines},
     rho_settings::RhoSettings,
     time,
-    updates::UpdateRho,
 };
 
 /// How often each connected machine's devices are read while Settings is
@@ -120,9 +119,6 @@ impl From<Result<Vec<PairedDevice>, DeviceError>> for Read {
 /// Why a machine listed, paired or unpaired no device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Problem {
-    /// Its Rho is from before paired devices; that stays so until it
-    /// connects again, to an updated daemon.
-    Unserved,
     /// It has no bridge running that a device could reach, in the daemon's
     /// words, which say what to do there.
     NoBridge(SharedString),
@@ -133,7 +129,6 @@ enum Problem {
 impl From<DeviceError> for Problem {
     fn from(error: DeviceError) -> Self {
         match error {
-            DeviceError::Unserved => Self::Unserved,
             DeviceError::NoBridge(why) => Self::NoBridge(why.into()),
             DeviceError::Daemon(error) => Self::Failed(error.to_string().into()),
         }
@@ -163,10 +158,6 @@ impl Problem {
     /// failed. [`Problem::NoBridge`]'s details go under it.
     fn words(&self, label: &str, doing: &Doing) -> String {
         match (self, doing) {
-            (Self::Unserved, Doing::Read | Doing::Pair) => {
-                format!("Update Rho on {label} to pair devices.")
-            }
-            (Self::Unserved, _) => format!("Update Rho on {label} to revoke devices."),
             (Self::NoBridge(_), _) => format!("{label} isn't listening for devices."),
             (Self::Failed(why), Doing::Read) => format!("Couldn't read its devices: {why}"),
             (Self::Failed(why), Doing::Pair) => format!("Couldn't pair: {why}"),
@@ -199,7 +190,8 @@ impl DeviceFields {
                 // The first turn fills the table with the machines already
                 // connected as Settings opens, which the observer never saw.
                 this.follow_connections(cx);
-                for machine in this.machines.devices.due() {
+                let due: Vec<MachineId> = this.machines.devices.machines.keys().cloned().collect();
+                for machine in due {
                     this.read_devices(&machine, cx);
                 }
             });
@@ -233,16 +225,6 @@ impl DeviceFields {
 
     fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
         self.rho_settings.read(cx).daemon(machine)
-    }
-
-    /// Each connected machine whose devices a read may change: all but
-    /// those whose Rho serves none.
-    fn due(&self) -> Vec<MachineId> {
-        self.machines
-            .iter()
-            .filter(|(_, known)| !matches!(known.read, Some(Read::Failed(Problem::Unserved))))
-            .map(|(machine, _)| machine.clone())
-            .collect()
     }
 }
 
@@ -312,11 +294,7 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let read = daemon.devices().await;
             // A failed read keeps what the last one found.
-            let revokes = if daemon.info().joins_once() {
-                daemon.revokes().await.ok()
-            } else {
-                Some(Vec::new())
-            };
+            let revokes = daemon.revokes().await.ok();
             let _ = this.update(cx, |this, cx| {
                 this.devices_read(&machine, connection, read.into(), revokes, cx);
             });
@@ -425,11 +403,6 @@ impl SettingsView {
                     let notes = known.map_or(&[][..], |known| &known.bridge_notes);
                     rows.push(listening_row(machine, url, notes, &label, cx));
                 }
-                let daemon = devices.daemon(machine, cx);
-                // Unknown without a daemon: warn, as an older one would.
-                let revokes = daemon
-                    .as_ref()
-                    .is_some_and(|daemon| daemon.info().revokes_on_the_bridge());
                 let names: Vec<SharedString> =
                     linked.iter().map(|(_, name)| name.clone()).collect();
                 rows.extend(listed.iter().map(|device| {
@@ -437,27 +410,19 @@ impl SettingsView {
                         machine: machine.clone(),
                         machine_label: label.clone(),
                         device: device.clone(),
-                        revokes,
                     };
-                    let everywhere = everywhere::Everywhere::of(
-                        machine,
-                        device,
-                        names.clone(),
-                        daemon.as_ref(),
-                        cx,
-                    );
+                    let everywhere = everywhere::Everywhere::of(machine, device, names.clone(), cx);
                     let origin = everywhere::origin(machine, device, devices, machines, cx);
                     let revoke = everywhere::revoke_button(unpair, everywhere, &view, cx);
                     device_row(machine, device, revoke, origin, cx)
                 }));
             }
-            // A machine whose Rho serves no devices, or that has no bridge,
-            // says so once the user pairs a device there: most machines
+            // A machine that has no bridge says so once the user pairs a device there: most machines
             // have none, and their devices go without saying.
             Some(Read::Failed(problem @ Problem::Failed(_))) => {
                 let words = problem.words(&label, &Doing::Read);
                 let id = SharedString::from(format!("devices-problem-{machine}"));
-                rows.push(problem_line(id, machine, problem, &words, cx));
+                rows.push(problem_line(id, problem, &words, cx));
             }
             Some(Read::Failed(_)) | None => {}
         }
@@ -474,7 +439,7 @@ impl SettingsView {
         if let Some((doing, problem)) = known.and_then(|known| known.failed.as_ref()) {
             let words = problem.words(&label, doing);
             let id = SharedString::from(format!("devices-failed-{machine}"));
-            rows.push(problem_line(id, machine, problem, &words, cx));
+            rows.push(problem_line(id, problem, &words, cx));
             // A bridge that didn't start in time stays installed, so it may
             // listen yet.
             if *doing == Doing::TurnOnBridge && machines.bridge_url(machine).is_some() {
@@ -687,14 +652,11 @@ struct Unpair {
     machine: MachineId,
     machine_label: SharedString,
     device: PairedDevice,
-    /// Whether the machine's daemon deletes the device's token where its
-    /// bridge reads it, so the device loses access at once.
-    revokes: bool,
 }
 
 impl Unpair {
-    /// What unpairing does: the device loses access, or may keep it where
-    /// the machine's Rho is older; and this device needs pairing again.
+    /// What unpairing does: the device loses access, and this device needs
+    /// pairing again.
     fn effect(&self) -> String {
         let (name, label) = (&self.device.device.name, &self.machine_label);
         let who = if self.device.this_device {
@@ -702,11 +664,7 @@ impl Unpair {
         } else {
             name.as_str()
         };
-        let mut effect = if self.revokes {
-            format!("{who} loses access to {label} within seconds.")
-        } else {
-            format!("Rho on {label} is older: {who} may keep access until Rho there is updated.")
-        };
+        let mut effect = format!("{who} loses access to {label} within seconds.");
         if self.device.this_device {
             effect.push_str(" Rho UI needs a new pairing string to reach it again.");
         }
@@ -793,28 +751,20 @@ fn confirm_unpair(
     });
 }
 
-/// `machine`'s `problem`, said as `words`, in a line `id` names: muted for
-/// what the user can fix there, with the daemon's own words under it where
-/// the machine has no bridge, or what updates its Rho where that is older;
-/// in the danger colour for a failure.
-fn problem_line(
-    id: SharedString,
-    machine: &MachineId,
-    problem: &Problem,
-    words: &str,
-    cx: &App,
-) -> AnyElement {
+/// `problem`, said as `words`, in a line `id` names: muted for what the
+/// user can fix on the machine, with the daemon's own words under it; in
+/// the danger colour for a failure.
+fn problem_line(id: SharedString, problem: &Problem, words: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let color = match problem {
-        Problem::Unserved | Problem::NoBridge(_) => theme.muted_foreground,
+        Problem::NoBridge(_) => theme.muted_foreground,
         Problem::Failed(_) => theme.danger,
     };
     let details = match problem {
         Problem::NoBridge(why) => Some(why.clone()),
-        Problem::Unserved | Problem::Failed(_) => None,
+        Problem::Failed(_) => None,
     };
     let (said, code) = code_spans::parse(words);
-    let update = matches!(problem, Problem::Unserved).then(|| UpdateRho::new(&id, machine));
     v_flex()
         .gap_1()
         .text_sm()
@@ -826,7 +776,6 @@ fn problem_line(
                 .text_color(color)
                 .child(code_spans::styled(said, code, cx)),
         )
-        .children(update)
         .children(details.map(|why| {
             div()
                 .text_xs()
@@ -840,35 +789,26 @@ fn problem_line(
 mod tests {
     use super::*;
 
-    /// Unpair's question warns of what the brief asks: this device losing
-    /// its own way in, and an older machine that may let the device keep
-    /// access.
+    /// Unpair's question warns of this device losing its own way in.
     #[test]
     fn unpairing_says_who_loses_access_and_when() {
-        let unpair = |this_device, revokes| Unpair {
+        let unpair = |this_device| Unpair {
             machine: MachineId::local(),
             machine_label: "box".into(),
             device: PairedDevice {
                 device: Device::new("Pixel-7"),
                 this_device,
             },
-            revokes,
         };
-        for (this_device, revokes, effect) in [
-            (false, true, "Pixel-7 loses access to box within seconds."),
+        for (this_device, effect) in [
+            (false, "Pixel-7 loses access to box within seconds."),
             (
-                true,
                 true,
                 "This device loses access to box within seconds. \
                  Rho UI needs a new pairing string to reach it again.",
             ),
-            (
-                false,
-                false,
-                "Rho on box is older: Pixel-7 may keep access until Rho there is updated.",
-            ),
         ] {
-            assert_eq!(unpair(this_device, revokes).effect(), effect);
+            assert_eq!(unpair(this_device).effect(), effect);
         }
     }
 }

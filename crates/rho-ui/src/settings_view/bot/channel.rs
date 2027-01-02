@@ -180,7 +180,6 @@ impl ChannelRow {
                 .gap_4()
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
-                // An older Rho has none.
                 .children((!settings.is_empty()).then(|| v_flex().children(settings)))
                 .child(self.people(options, cx))
                 .child(self.can_read(options, cx))
@@ -197,8 +196,7 @@ impl ChannelRow {
             .into_any_element()
     }
 
-    /// What the owner switches on or off here, but for what this Rho is too
-    /// old to change.
+    /// What the owner switches on or off here.
     fn switches(&self) -> impl Iterator<Item = Toggle> + '_ {
         let work = self.channel.work_approval.as_ref().map(|approval| Toggle {
             id: "work-approval",
@@ -246,8 +244,7 @@ impl ChannelRow {
             on: allowed,
             change: BotChannelChange::ShellAccess(!allowed),
         });
-        let switches = [work, posts, web, shell].into_iter().flatten();
-        switches.filter(|_| self.key.id.is_some())
+        [work, posts, web, shell].into_iter().flatten()
     }
 
     fn switch(&self, toggle: Toggle, options: &RenderOptions, cx: &App) -> Div {

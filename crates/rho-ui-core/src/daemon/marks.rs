@@ -5,11 +5,9 @@
 //! [`Daemon::mark_session`] sets one, and a change made elsewhere reaches
 //! the clients attached to the session as [`crate::SessionUpdate::mark_changed`].
 
-use rho_protocol::{
-    methods, DaemonFeature, ErrorCode, NewSessionMark, Place, SessionMarkParams, SessionPlaceParams,
-};
+use rho_protocol::{methods, NewSessionMark, Place, SessionMarkParams, SessionPlaceParams};
 
-use super::{Daemon, DaemonError, DaemonInfo, RowPlace, SessionId, SessionSummary};
+use super::{Daemon, DaemonError, RowPlace, SessionId, SessionSummary};
 
 /// A saved session's mark, as its daemon keeps it. Every time is Unix
 /// seconds on the daemon's clock, that of
@@ -75,47 +73,20 @@ impl SessionMark {
     }
 }
 
-/// Which rows a daemon keeps in the order the user gives them. Each keeps
-/// what the ones before it do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum KeepsOrder {
-    /// None: it takes a place and drops it without a word.
-    Never,
-    /// Pinned sessions, until their next mark, and bots.
-    Pinned,
-    /// Every session, whatever its mark, and it says when each was made.
-    Always,
-}
-
-impl DaemonInfo {
-    /// Which rows it keeps in the user's order.
-    pub fn keeps_order(&self) -> KeepsOrder {
-        if self.features.contains(&DaemonFeature::SessionPlace) {
-            KeepsOrder::Always
-        } else if self.features.contains(&DaemonFeature::CustomOrder) {
-            KeepsOrder::Pinned
-        } else {
-            KeepsOrder::Never
-        }
-    }
-}
-
 impl SessionSummary {
     /// How the user marked the session, as its daemon keeps it; `None`
-    /// while it has no mark, and from a daemon that keeps none.
+    /// while it has no mark.
     pub fn mark(&self) -> Option<SessionMark> {
         self.mark
     }
 
     /// Where the user put the session among the others, as its daemon keeps
-    /// it; `None` while they never moved it, and from a daemon that keeps no
-    /// order ([`DaemonInfo::keeps_order`]).
+    /// it; `None` while they never moved it.
     pub fn place(&self) -> Option<&RowPlace> {
         self.place.as_ref()
     }
 
-    /// When the session was made, in Unix seconds; `None` from a daemon that
-    /// doesn't keep every session's place ([`KeepsOrder::Always`]).
+    /// When the session was made, in Unix seconds, if its daemon knows.
     pub fn created(&self) -> Option<u64> {
         self.created
     }
@@ -131,8 +102,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon is from before marks, doesn't know the session,
-    /// or the connection is gone.
+    /// Fails if the daemon doesn't know the session or the connection is
+    /// gone.
     pub async fn mark_session(
         &self,
         id: &SessionId,
@@ -143,8 +114,7 @@ impl Daemon {
     }
 
     /// Pins session `id` at `place` among the pinned ones, or moves it there
-    /// if it is pinned, on a daemon that keeps an order
-    /// ([`DaemonInfo::keeps_order`]).
+    /// if it is pinned.
     ///
     /// # Errors
     ///
@@ -155,8 +125,7 @@ impl Daemon {
             .await
     }
 
-    /// Puts session `id` at `place` among the others, whatever its mark, on a
-    /// daemon that keeps that ([`KeepsOrder::Always`]).
+    /// Puts session `id` at `place` among the others, whatever its mark.
     ///
     /// # Errors
     ///
@@ -170,16 +139,9 @@ impl Daemon {
     }
 
     async fn send_mark(&self, params: SessionMarkParams) -> Result<(), DaemonError> {
-        match self
-            .client
+        self.client
             .request::<methods::SessionMarkMethod>(&params)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Err(
-                DaemonError::Refused("its machine's Rho is from before session marks".to_owned()),
-            ),
-            Err(error) => Err(error.into()),
-        }
+            .await?;
+        Ok(())
     }
 }

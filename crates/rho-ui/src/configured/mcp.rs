@@ -297,10 +297,10 @@ impl Configured {
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<Result<Vec<McpServerEntry>, SharedString>>> {
         let daemon = self.entry(machine)?.daemon.clone();
-        Some(cx.spawn(async move |_, _| match daemon.mcp_config().await {
-            Ok(Some(read)) => Ok(read.servers),
-            Ok(None) => Err(McpEditError::TooOld.to_string().into()),
-            Err(why) => Err(why.to_string().into()),
+        Some(cx.spawn(async move |_, _| {
+            let read = daemon.mcp_config().await;
+            read.map(|read| read.servers)
+                .map_err(|why| why.to_string().into())
         }))
     }
 

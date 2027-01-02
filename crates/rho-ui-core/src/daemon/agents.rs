@@ -40,8 +40,7 @@ pub enum AgentError {
     #[error("{0}")]
     Invalid(String),
     /// Any other failure: the file changed since it was read, or another
-    /// rho holds its edit lock ([`DaemonError::Conflict`]), a model the agent can't take, a daemon
-    /// from before agents, or the connection is gone.
+    /// rho holds its edit lock ([`DaemonError::Conflict`]), a model the agent can't take, or the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
 }
@@ -63,8 +62,7 @@ impl From<ClientError> for AgentError {
 
 impl Daemon {
     /// Every agent a session in `workspace` would load, highest precedence
-    /// first, and the definition files rho skipped. `None` from a daemon
-    /// older than `rho/agents/*`, which will never have them.
+    /// first, and the definition files rho skipped.
     ///
     /// # Errors
     ///
@@ -72,16 +70,12 @@ impl Daemon {
     pub async fn agents(
         &self,
         workspace: Option<&Path>,
-    ) -> Result<Option<AgentsListResponse>, DaemonError> {
+    ) -> Result<AgentsListResponse, DaemonError> {
         let params = AgentsListParams::new(
             workspace.map(Path::to_path_buf),
             ClientEnvironment::clone(&self.environment),
         );
-        match self.client.request::<methods::AgentsList>(&params).await {
-            Ok(list) => Ok(Some(list)),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        Ok(self.client.request::<methods::AgentsList>(&params).await?)
     }
 
     /// Runs agent `id` on `model` at `reasoning`, or the agent's own level
