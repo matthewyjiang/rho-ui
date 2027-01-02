@@ -264,6 +264,8 @@ fn an_update_that_starts_checking_commands_says_so() {
     let mut preview = review(&next);
     preview.update = Some(ExtensionUpdate::new(
         build.definition.clone().unwrap(),
+        None,
+        None,
         true,
         true,
     ));
